@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import builtins
 import importlib.util
 import io
 import json
@@ -26,7 +27,7 @@ import pytest
 
 from context_foundation import autoindex
 from context_foundation.config import load_config
-from context_foundation.indexer import build_index
+from context_foundation.indexer import BuildError, build_index
 from context_foundation.render import HARD_MAX_BYTES
 
 from conftest import CORPUS, write_config
@@ -131,6 +132,152 @@ def test_unchanged_corpus_is_not_rewritten(built, auto_on):
     assert not list((ws / ".cf").glob("index.db.tmp-*"))
 
 
+def test_snapshot_is_not_rebuilt_when_a_source_is_removed(tmp_path, corpus_copy, auto_on):
+    ws = tmp_path / "ws"
+    _build(ws, corpus_copy, snapshot=True, revision="branch-42")
+    cfg = load_config(ws / ".cf" / "config.toml")
+    before = _build_id(ws)
+    (corpus_copy / "engine" / "Core" / "JobScheduler.cpp").unlink()
+
+    assert autoindex.run(cfg) == "skipped"
+    assert _build_id(ws) == before
+    assert "保存用索引" in autoindex.read_state(cfg)["message"]
+
+
+def test_snapshot_build_does_not_race_auto_update(tmp_path, corpus_copy, auto_on, sleeper):
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus_copy))
+    other = sleeper()
+    lock = ws / ".cf" / autoindex.LOCK_NAME
+    lock.write_text(str(other.pid), encoding="ascii")
+
+    with pytest.raises(BuildError, match="索引作成か自動更新"):
+        build_index(cfg, snapshot=True, progress=False, log=lambda s: None)
+    assert lock.read_text(encoding="ascii") == str(other.pid)
+    assert not cfg.index_path.exists()
+
+
+def test_build_keeps_previous_index_if_lock_is_lost(built, monkeypatch):
+    from context_foundation import indexer
+
+    ws, cfg, corpus = built
+    before = _build_id(ws)
+    original = indexer.IndexWriter.finish
+
+    def finish(writer):
+        original(writer)
+        (ws / ".cf" / autoindex.LOCK_NAME).unlink()
+
+    monkeypatch.setattr(indexer.IndexWriter, "finish", finish)
+    with pytest.raises(BuildError, match="ロックが失われました"):
+        build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    assert _build_id(ws) == before
+
+
+def test_build_rechecks_for_snapshot_before_replacing(built, tmp_path, monkeypatch):
+    from context_foundation import indexer
+
+    ws, cfg, corpus = built
+    saved_ws = tmp_path / "saved"
+    _build(saved_ws, corpus, snapshot=True, revision="branch-42")
+    saved = saved_ws / ".cf" / "index.db"
+    saved_id = _build_id(saved_ws)
+    original = indexer.IndexWriter.finish
+
+    def finish(writer):
+        original(writer)
+        shutil.copyfile(saved, cfg.index_path)
+
+    monkeypatch.setattr(indexer.IndexWriter, "finish", finish)
+    with pytest.raises(BuildError, match="--replace-snapshot"):
+        build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    assert _build_id(ws) == saved_id and autoindex._is_snapshot(cfg.index_path)
+
+
+def test_snapshot_cannot_be_replaced_without_explicit_consent(tmp_path, corpus_copy):
+    ws = tmp_path / "ws"
+    _build(ws, corpus_copy, snapshot=True, revision="branch-42")
+    cfg = load_config(ws / ".cf" / "config.toml")
+    before = _build_id(ws)
+    (corpus_copy / "engine" / "Core" / "JobScheduler.cpp").unlink()
+
+    with pytest.raises(BuildError, match="--replace-snapshot"):
+        build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    assert _build_id(ws) == before
+    build_index(cfg, use_embedding=False, snapshot=True, replace_snapshot=True, revision="branch-43",
+                progress=False, log=lambda s: None)
+    assert _build_id(ws) != before and autoindex._is_snapshot(cfg.index_path)
+
+
+def test_unreadable_snapshot_metadata_blocks_replacement(tmp_path, corpus_copy, auto_on):
+    ws = tmp_path / "ws"
+    _build(ws, corpus_copy, snapshot=True, revision="branch-42")
+    cfg = load_config(ws / ".cf" / "config.toml")
+    before = _build_id(ws)
+    with closing(sqlite3.connect(cfg.index_path)) as db:
+        db.execute("UPDATE meta SET value = 'invalid json' WHERE key = 'revision'")
+        db.commit()
+    (corpus_copy / "engine" / "Core" / "JobScheduler.cpp").unlink()
+
+    assert autoindex.run(cfg) == "failed"
+    assert "保存用か確認できません" in autoindex.read_state(cfg)["message"]
+    with pytest.raises(BuildError, match="--replace-snapshot"):
+        build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    assert _build_id(ws) == before
+    build_index(cfg, use_embedding=False, replace_snapshot=True, progress=False, log=lambda s: None)
+    assert _build_id(ws) != before
+
+
+def test_pending_snapshot_is_not_discarded_by_auto_or_manual_index(built, tmp_path, auto_on):
+    ws, cfg, corpus = built
+    saved_ws = tmp_path / "saved"
+    _build(saved_ws, corpus, snapshot=True, revision="branch-42")
+    pending = cfg.index_path.with_name(cfg.index_path.name + ".new")
+    shutil.copyfile(saved_ws / ".cf" / "index.db", pending)
+    before, saved_bytes = _build_id(ws), pending.read_bytes()
+    (corpus / "engine" / "Core" / "JobScheduler.cpp").unlink()
+
+    assert autoindex.run(cfg) == "failed"
+    assert "置き換え待ちの保存用索引" in autoindex.read_state(cfg)["message"]
+    with pytest.raises(BuildError, match="--replace-snapshot"):
+        build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    assert _build_id(ws) == before and pending.read_bytes() == saved_bytes
+
+
+@pytest.mark.parametrize("blocked", ["directory", "file"])
+def test_auto_update_and_snapshot_keep_index_if_source_is_unreadable(built, auto_on, monkeypatch, blocked):
+    from context_foundation import ingest
+
+    ws, cfg, corpus = built
+    before = _build_id(ws)
+    _edit(corpus)
+    original = os.scandir
+
+    def scandir(path):
+        if os.path.basename(str(path)) == "Core":
+            raise PermissionError("denied")
+        return original(path)
+
+    if blocked == "directory":
+        monkeypatch.setattr(ingest.os, "scandir", scandir)
+        expected = "一覧できないフォルダ"
+    else:
+        original_open = builtins.open
+
+        def open_file(path, *args, **kwargs):
+            if str(path).endswith("JobScheduler.cpp"):
+                raise PermissionError("denied")
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", open_file)
+        expected = "読めないファイル"
+    assert autoindex.run(cfg) == "failed"
+    assert expected in autoindex.read_state(cfg)["message"]
+    with pytest.raises(BuildError, match=expected):
+        build_index(cfg, use_embedding=False, snapshot=True, progress=False, log=lambda s: None)
+    assert _build_id(ws) == before
+
+
 def test_changed_corpus_is_updated_and_equals_a_full_build(built, auto_on, tmp_path):
     ws, cfg, corpus = built
     before = _build_id(ws)
@@ -194,6 +341,40 @@ def test_a_live_lock_means_busy_and_is_left_alone(built, auto_on, sleeper):
     assert _build_id(ws) == before
 
 
+@pytest.mark.parametrize("alive", [True, None])
+def test_old_live_or_unknown_lock_is_not_taken_over(built, auto_on, monkeypatch, alive):
+    from context_foundation import sysinfo
+
+    ws, cfg, corpus = built
+    lock = ws / ".cf" / autoindex.LOCK_NAME
+    lock.write_text("12345", encoding="ascii")
+    old = time.time() - 48 * 3600
+    os.utime(lock, (old, old))
+    monkeypatch.setattr(sysinfo, "pid_alive", lambda pid: alive)
+    assert not autoindex.lock_is_stale(lock)
+    assert autoindex.run(cfg) == "busy"
+    with pytest.raises(BuildError, match="索引作成か自動更新"):
+        build_index(cfg, snapshot=True, progress=False, log=lambda s: None)
+    assert lock.read_text(encoding="ascii") == "12345"
+
+
+def test_lock_with_reused_pid_is_taken_over(built, auto_on, monkeypatch):
+    from context_foundation import sysinfo
+
+    ws, cfg, corpus = built
+    lock = ws / ".cf" / autoindex.LOCK_NAME
+    lock.write_text("12345|linux:old", encoding="ascii")
+    old = time.time() - 48 * 3600
+    os.utime(lock, (old, old))
+    monkeypatch.setattr(sysinfo, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(sysinfo, "process_start_id", lambda pid: "linux:new")
+
+    assert autoindex.lock_is_stale(lock)
+    assert autoindex._take_lock(lock)
+    assert lock.read_text(encoding="ascii") == f"{os.getpid()}|linux:new"
+    autoindex._release_lock(lock, False)
+
+
 def test_a_stale_lock_is_taken_over_and_released(built, auto_on):
     ws, cfg, corpus = built
     lock = ws / ".cf" / autoindex.LOCK_NAME
@@ -237,7 +418,7 @@ def test_a_failure_keeps_the_previous_index(built, auto_on, tmp_path):
     assert autoindex.run(broken) == "failed"
     assert _build_id(ws) == before and _dump(ws) == dump
     st = autoindex.read_state(broken)
-    assert st["result"] == "failed" and st["message"].endswith("前の索引はそのまま使えます)")
+    assert st["result"] == "failed" and st["message"].endswith("前の索引は変更していません)")
     assert not (ws / ".cf" / autoindex.LOCK_NAME).exists()
 
 
@@ -339,7 +520,7 @@ def test_hook_starts_a_detached_process_and_answers(hook, monkeypatch, capsys):
     else:
         assert kw["start_new_session"] is True
     assert (ws / ".cf" / "auto-index.log").is_file()
-    assert (ws / ".cf" / "auto-index.lock").read_text(encoding="ascii") == str(os.getpid())
+    assert (ws / ".cf" / "auto-index.lock").read_text(encoding="ascii").split("|", 1)[0] == str(os.getpid())
 
 
 def test_hook_does_not_start_twice(hook, monkeypatch, capsys):
@@ -356,12 +537,67 @@ def test_hook_does_not_start_while_a_lock_is_held(hook, monkeypatch, capsys, sle
     assert "additionalContext" in json.loads(out) and not FakePopen.started
 
 
+@pytest.mark.parametrize("alive", [True, None])
+def test_hook_keeps_old_live_or_unknown_lock(hook, monkeypatch, capsys, alive):
+    mod, ws = hook
+    lock = ws / ".cf" / autoindex.LOCK_NAME
+    lock.write_text("12345", encoding="ascii")
+    old = time.time() - 48 * 3600
+    os.utime(lock, (old, old))
+    monkeypatch.setattr(mod, "_pid_alive", lambda pid: alive)
+    _session_start(monkeypatch, mod, ws, capsys)
+    assert not FakePopen.started and lock.exists()
+
+
+def test_hook_recovers_lock_after_pid_reuse(hook, monkeypatch, capsys):
+    mod, ws = hook
+    lock = ws / ".cf" / autoindex.LOCK_NAME
+    lock.write_text("12345|linux:old", encoding="ascii")
+    monkeypatch.setattr(mod, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(mod, "_process_start_id", lambda pid: "linux:new")
+
+    _session_start(monkeypatch, mod, ws, capsys)
+
+    assert len(FakePopen.started) == 1
+    assert lock.read_text(encoding="ascii") == f"{os.getpid()}|linux:new"
+
+
+def test_hook_log_does_not_truncate_a_hard_link_target(hook, monkeypatch, capsys, tmp_path):
+    mod, ws = hook
+    target = tmp_path / "important.txt"
+    target.write_text("keep this", encoding="utf-8")
+    log = ws / ".cf" / autoindex.LOG_NAME
+    os.link(target, log)
+    _session_start(monkeypatch, mod, ws, capsys)
+    assert len(FakePopen.started) == 1
+    assert target.read_text(encoding="utf-8") == "keep this"
+    assert not os.path.samefile(target, log)
+
+
+def test_hook_refuses_a_log_replaced_before_exclusive_create(hook, monkeypatch, capsys, tmp_path):
+    mod, ws = hook
+    target = tmp_path / "important.txt"
+    target.write_text("keep this", encoding="utf-8")
+    log = ws / ".cf" / autoindex.LOG_NAME
+    original = os.open
+
+    def open_raced(path, flags, *args):
+        if Path(path) == log:
+            os.link(target, log)
+        return original(path, flags, *args)
+
+    monkeypatch.setattr(mod.os, "open", open_raced)
+    _session_start(monkeypatch, mod, ws, capsys)
+    assert not FakePopen.started and target.read_text(encoding="utf-8") == "keep this"
+    assert not (ws / ".cf" / autoindex.LOCK_NAME).exists()
+
+
 def test_hook_takes_over_a_stale_lock(hook, monkeypatch, capsys):
     mod, ws = hook
     lock = ws / ".cf" / "auto-index.lock"
     lock.write_text(str(dead_pid()), encoding="ascii")
     _session_start(monkeypatch, mod, ws, capsys)
-    assert len(FakePopen.started) == 1 and lock.read_text(encoding="ascii") == str(os.getpid())
+    assert len(FakePopen.started) == 1 and lock.read_text(encoding="ascii").split("|", 1)[0] == str(os.getpid())
     assert not (ws / ".cf" / "auto-index.lock.break").exists()
 
 
@@ -485,6 +721,7 @@ def test_a_real_session_start_updates_the_index_in_the_background(built, auto_on
     assert (ws / ".cf" / "auto-index.log").is_file()
 
     _edit(corpus)
+    time.sleep(1.05)                                               # started の精度は秒
     r, seconds = _session_hint_process(ws)
     assert r.returncode == 0 and seconds < 10
     st = _wait_done(ws, started_after=st["started"])

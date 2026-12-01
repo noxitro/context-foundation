@@ -1,7 +1,7 @@
 [
  {
   "name": "search",
-  "description": "Find where something is implemented or documented in this workspace. Searches a local index of the code and design docs by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature and text - usually enough to answer and cite without opening files. Call it before grep.",
+  "description": "Find where something is implemented or documented. Searches local indexes and returns passages with scope, signature and text. Pass referenced directories to search their indexes; call before grep.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -27,6 +27,18 @@
     "source_id": {
      "type": "string",
      "description": "Limit to one source (see status)."
+    },
+    "directory": {
+     "type": "string",
+     "description": "One target directory, relative to the session workspace or absolute."
+    },
+    "directories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "description": "Several directories, relative to the session workspace or absolute."
     }
    },
    "required": [
@@ -41,10 +53,48 @@
  },
  {
   "name": "status",
-  "description": "Index version, sources, passage counts and build time.",
+  "description": "Index version, sources, passage counts and build time; pass `directory` for another index.",
   "inputSchema": {
    "type": "object",
-   "properties": {},
+   "properties": {
+    "directory": {
+     "type": "string",
+     "description": "Optional target directory; use its nearest .cf index. Relative to workspace."
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "references",
+  "description": "List reference indexes in external and optional keyword hints for choosing directories. No vectors or source files are loaded.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Optional English terms or identifiers for keyword hints."
+    },
+    "directory": {
+     "type": "string",
+     "description": "Parent directory; default is workspace/external."
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Page offset, default 0."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30,
+     "description": "Page size, default 20."
+    }
+   },
    "additionalProperties": false
   },
   "annotations": {

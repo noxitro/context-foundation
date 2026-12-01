@@ -69,6 +69,12 @@ def keyword_coverage(db, tokens: list[str]) -> float:
     return found / len(tokens)
 
 
+def revision_label(revision: object) -> str:
+    value = str(revision or "unknown").encode("utf-8", "replace").decode("utf-8")
+    suffix = " (truncated; use JSON status for the full revision)" if len(value) > 80 else ""
+    return json.dumps(value[:80], ensure_ascii=False) + suffix
+
+
 class Searcher:
     """索引 1 つに対する検索。作ったまま使い回すと、モデルとベクトルを読み込んだまま保つ(MCP サーバーと評価で使う)。"""
 
@@ -96,14 +102,15 @@ class Searcher:
         self._glossary = glossary
 
     @classmethod
-    def from_config(cls, cfg: Config, embedder: Embedder | None = None) -> "Searcher":
+    def from_config(cls, cfg: Config, embedder: Embedder | None = None, *,
+                    workspace: Path | None = None) -> "Searcher":
         try:
             glossary = Glossary.load(resolve_workspace_file(cfg.cf_dir, cfg.search.glossary),
                                      cfg.search.builtin_glossary)
         except GlossaryError as e:
             raise ConfigError(str(e)) from None
         return cls(cfg.index_path, cfg.search, cfg.embedding, embedder, glossary,
-                   source_roots={s.id: s.root for s in cfg.sources}, workspace=cfg.workspace)
+                   source_roots={s.id: s.root for s in cfg.sources}, workspace=workspace or cfg.workspace)
 
     # --- 索引の読み込み ---
     def _refresh(self) -> None:
@@ -186,7 +193,8 @@ class Searcher:
         m = self.meta()
         emb = m.get("embedding") or {}
         return {"created_at": m.get("created_at"), "files": m["stats"]["files"], "chunks": m["stats"]["chunks"],
-                "embedding_model": emb.get("model"), "sources": [s["id"] for s in m.get("sources", [])]}
+                "embedding_model": emb.get("model"), "sources": [s["id"] for s in m.get("sources", [])],
+                "revision": m.get("revision", ""), "snapshot": m.get("snapshot") is True}
 
     # --- 検索 ---
     def _keyword(self, db, tokens: list[str], limit: int, sources: list[str] | None) -> list[tuple[int, float]]:
@@ -248,6 +256,11 @@ class Searcher:
         self._refresh()
         meta = self._meta
         notes: list[str] = []
+        if meta.get("snapshot") is True:
+            revision = revision_label(meta.get("revision"))
+            notes.append(f"Snapshot index, revision {revision}: passages are from "
+                         "index time; source files and their current version were not checked. Restore and verify "
+                         "the correct version before relying on current file contents.")
         timings: dict = {"load_ms": 0.0}
         known = [s["id"] for s in meta.get("sources", [])]
         sources = [s for s in (source_ids or []) if s]
@@ -350,7 +363,9 @@ class Searcher:
                 passages.append(p)
             if self._reranker and passages:
                 passages = list(self._reranker(query, passages))[:top_k]
-            if check_stale and passages:
+            if meta.get("snapshot") is True and any(_outside_root(p["path"]) for p in passages):
+                raise IndexError_("Snapshot index contains a path outside its source root; refusing to return it.")
+            if check_stale and passages and meta.get("snapshot") is not True:
                 self._mark_stale(db, passages, meta, notes)
             timings["fetch_ms"] = round((time.perf_counter() - t) * 1000, 1)
 
@@ -440,6 +455,7 @@ class Searcher:
             "index_path": str(self.index_path), "index_bytes": self.index_path.stat().st_size,
             "schema_version": m.get("schema_version"), "tool_version": m.get("tool_version"),
             "created_at": m.get("created_at"), "revision": m.get("revision", ""),
+            "snapshot": m.get("snapshot") is True,
             "sources": sources, "stats": m.get("stats", {}),
             "embedding": m.get("embedding"), "timings": m.get("timings", {}),
             "chunk_config": m.get("chunk_config", {}),

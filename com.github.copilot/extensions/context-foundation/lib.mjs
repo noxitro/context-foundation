@@ -27,10 +27,10 @@ export function lastCwd(events) {
   return cwd;
 }
 
-// 作業フォルダから親へさかのぼって、設定(.cf\config.toml)のあるフォルダ。無ければ ""(ctxf.py の find_config と同じ探し方)
+// 作業フォルダから親へさかのぼって、索引か旧設定のあるフォルダ。
 export function findWorkspace(start) {
   for (let d = resolve(start); ; d = dirname(d)) {
-    if (existsSync(join(d, ".cf", "config.toml"))) return d;
+    if (existsSync(join(d, ".cf", "config.toml")) || existsSync(join(d, ".cf", "index.db"))) return d;
     if (dirname(d) === d) return "";
   }
 }
@@ -53,15 +53,15 @@ export function parseIndexArgs(arg) {
 // 何をするか。{ action: "index", workspace, full } か { action: "init", workspace, folders, full } か
 // { action: "choose", workspace, full } か { error }。
 // - 作業フォルダか親に設定があれば、その索引を作り直す(フォルダを並べたら断る。設定を黙って書き換えない)
-// - 無ければ、並べたフォルダで作業フォルダに設定を作ってから索引を作る。並べていなければ、フォルダを選ばせる(choose)
+// - 無ければ、並べたフォルダで索引を作る。並べていなければ、フォルダを選ばせる(choose)
 export function planIndex(arg, cwd) {
   const { full, folders } = parseIndexArgs(arg);
   const ws = findWorkspace(cwd);
   if (ws) {
     if (folders.length) {
       return {
-        error: `設定がすでにあります(${join(ws, ".cf", "config.toml")})。フォルダを並べずに /context-index と打つと、` +
-          "その設定で索引を作り直します。検索するフォルダを変えるなら、設定ファイルの [[source]] を直してください",
+        error: `索引または設定がすでにあります(${join(ws, ".cf")})。フォルダを並べずに /context-index と打つと、` +
+          "以前の設定で索引を作り直します。対象の変更には ctxf index --reconfigure を使ってください",
       };
     }
     return { action: "index", workspace: ws, full };
@@ -108,7 +108,7 @@ export function folderSchema(names) {
       folders: {
         type: "array",
         title: "検索するフォルダ",
-        description: "エンジンのソース・参考にするアプリ・設計文書など。後から .cf\\config.toml の [[source]] で直せます",
+        description: "エンジンのソース・参考にするアプリ・設計文書など。設定は索引に保存されます",
         minItems: 1,
         items: { type: "string", enum: [...names, WHOLE_WORKSPACE] },
         default: [...names],

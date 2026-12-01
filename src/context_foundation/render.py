@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 from . import __version__, command_hint
-from .search import SearchResponse
+from .search import SearchResponse, revision_label
 
 # Copilot CLI が道具の結果を退かせる大きさ(既定 20,480 バイト)の手前
 HARD_MAX_BYTES = 18_000
@@ -244,6 +244,9 @@ def status_agent(st: dict) -> str:
               if any(s.get("folder") for s in st.get("sources", [])) else ""),
            "modes: " + ", ".join(st.get("modes", []))
            + (f"; embedding model {emb.get('model')} ({emb.get('dim')} dims)" if emb else "; no embeddings")]
+    if st.get("snapshot"):
+        revision = revision_label(st.get("revision"))
+        out.append(f"snapshot: revision {revision}; index-time contents, not automatically updated or verified")
     # 索引に入らなかったフォルダ(0.4.0 から meta にある項目。無ければ何も出さない)
     ed = stats.get("excluded_dirs") or {}
     if ed.get("files"):
@@ -353,6 +356,8 @@ def status_human(st: dict) -> str:
            f"  使える検索: {' / '.join(st.get('modes', []))}",
            "  埋め込みモデル: " + (f"{emb.get('model')}({emb.get('dim')} 次元、{emb.get('vector_dtype')})" if emb
                               else "なし(keyword だけ)")]
+    if st.get("snapshot"):
+        out.append("  保存用索引: 作成時の内容。自動更新せず、検索時にソースの現在の版を確認しません")
     for s in st.get("sources", []):
         out.append(f"  source {s['id']}: {s['files']:,} ファイル / {s['chunks']:,} passage  ({s.get('root')})"
                    + (f"(索引を作ったときは {s['indexed_root']})" if s.get("indexed_root") else ""))

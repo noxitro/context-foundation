@@ -277,7 +277,6 @@ def session_hint(mcp=False):
 # セッションの始まりの差分更新(0.4.6 から)。名前と決まりは src/context_foundation/autoindex.py と同じ
 AUTO_INDEX_LOCK, AUTO_INDEX_LOG = "auto-index.lock", "auto-index.log"
 AUTO_LOCK_GRACE_SECONDS = 60             # 中身(pid)をまだ書いていないロックを、使われているとみなす秒数
-AUTO_LOCK_MAX_AGE_SECONDS = 24 * 3600    # pid が生きていても(番号が使い回されることがある)、古いとみなす秒数
 # Windows: 窓を出さない・Ctrl+C を受けない・低い優先度・hook を呼んだプロセスのジョブから外す
 _CREATE_NO_WINDOW, _CREATE_NEW_PROCESS_GROUP, _BELOW_NORMAL_PRIORITY_CLASS = 0x08000000, 0x200, 0x4000
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -295,7 +294,12 @@ def _start_auto_index(index, py):
             return None
         cf = os.path.dirname(index)
         config = os.path.join(cf, "config.toml")
-        if not _auto_update_enabled(config) or _index_build_running(index):
+        if os.path.isfile(config):
+            enabled = _auto_update_enabled(config)
+        else:
+            config = index
+            enabled = _auto_update_enabled_index(index)
+        if not enabled or _index_build_running(index):
             return None
         lock = os.path.join(cf, AUTO_INDEX_LOCK)
         fd = _take_auto_index_lock(lock)
@@ -305,10 +309,13 @@ def _start_auto_index(index, py):
         return None
     child = None
     try:
+        log_path = os.path.join(cf, AUTO_INDEX_LOG)
         try:
-            log = open(os.path.join(cf, AUTO_INDEX_LOG), "wb")
-        except OSError:
-            log = subprocess.DEVNULL
+            os.unlink(log_path)
+        except FileNotFoundError:
+            pass
+        log_fd = os.open(log_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        log = os.fdopen(log_fd, "wb")
         try:
             env = dict(os.environ, CF_AUTO_INDEX_LOCKED="1")
             argv = [py, "-I", os.path.abspath(__file__), "--run", "auto-index", "--config", config]
@@ -323,11 +330,16 @@ def _start_auto_index(index, py):
             else:
                 child = subprocess.Popen(argv, start_new_session=True, **kw)
         finally:
-            if log is not subprocess.DEVNULL:
-                log.close()
-        os.write(fd, str(child.pid).encode("ascii"))
+            log.close()
+        identity = _process_start_id(child.pid)
+        owner = f"{child.pid}|{identity}" if identity else str(child.pid)
+        os.write(fd, owner.encode("ascii"))
         return child.pid
-    except BaseException:
+    except BaseException as e:
+        try:
+            sys.stderr.write(f"context-foundation: auto-index could not start: {e}\n")
+        except (OSError, ValueError):
+            pass
         return None
     finally:
         try:
@@ -356,6 +368,25 @@ def _auto_update_enabled(config):
     return (index.get("auto_update", True) if isinstance(index, dict) else True) is True
 
 
+def _auto_update_enabled_index(index):
+    """索引に保存された設定を読み取る。壊れている場合は自動更新しない。"""
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    try:
+        with closing(sqlite3.connect(Path(index).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT value FROM meta WHERE key = 'config'").fetchone()
+        stored = json.loads(row[0]) if row else None
+        if not isinstance(stored, dict) or stored.get("version") != 1:
+            return False
+        data = stored.get("data")
+        settings = data.get("index") if isinstance(data, dict) else None
+        return isinstance(settings, dict) and settings.get("auto_update") is True
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
+
+
 def _index_build_running(index):
     """手動の索引づくり(<索引>.tmp-<pid> のプロセスが生きている。生死が分からないときも)が動いているか。"""
     head = os.path.basename(index) + ".tmp-"
@@ -381,12 +412,16 @@ def _auto_index_lock_held(lock):
         return False
     except OSError:
         return True
-    if not (text.isascii() and text.isdigit() and len(text) <= 10):
+    pid_text, separator, identity = text.partition("|")
+    if not (pid_text.isascii() and pid_text.isdigit() and len(pid_text) <= 10):
         return age <= AUTO_LOCK_GRACE_SECONDS
-    if age > AUTO_LOCK_MAX_AGE_SECONDS:
-        return False
-    alive = _pid_alive(int(text))
-    return alive is True or (alive is None and age <= LOCK_STALE_SECONDS)
+    pid = int(pid_text)
+    if separator and identity.isascii() and identity and not any(c.isspace() for c in identity):
+        current = _process_start_id(pid)
+        if current is not None and current != identity:
+            return False
+    alive = _pid_alive(pid)
+    return alive is not False
 
 
 def _take_auto_index_lock(lock):
@@ -477,6 +512,56 @@ def _pid_alive(pid):
         return False
     except OSError:
         return None
+
+
+def _process_start_id(pid):
+    """PID が同じ別プロセスかを見分ける識別子。取得できない OS・権限では None。"""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FileTime(ctypes.Structure):
+                _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.GetProcessTimes.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileTime),
+                                            ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
+                                            ctypes.POINTER(FileTime)]
+            k32.GetProcessTimes.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                created = FileTime()
+                exited, kernel, user = FileTime(), FileTime(), FileTime()
+                if not k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                           ctypes.byref(kernel), ctypes.byref(user)):
+                    return None
+                ticks = (created.high << 32) | created.low
+                return f"windows:{ticks:x}"
+            finally:
+                k32.CloseHandle(handle)
+        except (AttributeError, OSError):
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as f:
+                stat = f.read()
+            fields = stat[stat.rfind(")") + 2:].split()
+            if len(fields) <= 19 or not fields[19].isdigit():
+                return None
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+                boot_id = f.read().strip()
+            return f"linux:{boot_id}:{fields[19]}" if boot_id else None
+        except OSError:
+            return None
+    return None
 
 
 def _lock_is_stale(lock):

@@ -3,9 +3,9 @@
 // /context-index [full] [<フォルダ> ...]
 //     作業中のフォルダの索引(.cf\index.db)を作る・作り直す。利用者が打つコマンドなので、打ったことを同意とみなす
 //     (エージェントからは呼べない。MCP サーバーは読み取り専用のまま)。
-//     - 作業フォルダか親に設定(.cf\config.toml)があれば、ctxf.py index でその索引を作り直す。変わっていない
+//     - 作業フォルダか親に索引または旧設定があれば、ctxf.py index でその索引を作り直す。変わっていない
 //       passage の埋め込みは使い回す。full を付けると、使い回さずにすべて埋め込み直す(--full)
-//     - 無ければ、並べたフォルダで作業フォルダに設定を作り(ctxf.py init)、続けて索引を作る。並べていなければ、
+//     - 無ければ、並べたフォルダで索引を作る。並べていなければ、
 //       作業フォルダの直下のフォルダから選ばせる(複数選べるダイアログ。出せないホストでは使い方を出す)
 //     - この PC の用意(setup)ができていなければ、何も作らずに、用意の仕方を出す(大きな取得は、利用者が自分で始める)
 //     裏で動かし、走っている間は進み具合をときどき出し、終わったらそう出す。ログは .cf\context-index.log。
@@ -25,7 +25,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  chooseFallback, dataHome, failureMessage, findWorkspace, folderChoices, folderSchema, hasLocalVenv, initSources, joinOptions,
+  chooseFallback, dataHome, failureMessage, findWorkspace, folderChoices, folderSchema, hasLocalVenv, joinOptions,
   keywordOnly, lastCwd, loadSdk, makeNotifier, parseProgress, parseSetupArgs, parseSetupProgress, pickedFolders, planIndex,
   pluginRoot, progressNote, SETUP_HELP, setupFailureMessage, setupProgressNote, setupRuntimeFolder,
 } from "./lib.mjs";
@@ -42,20 +42,6 @@ function run(args, log) {
     const p = spawn(PYTHON, ["-I", ...args], { stdio: ["ignore", fd, fd], windowsHide: true });
     p.on("error", (err) => { closeSync(fd); done({ code: null, error: err }); });
     p.on("exit", (code) => { closeSync(fd); done({ code }); });
-  });
-}
-
-// 出力を受け取る版(init。ctxf.py はパイプにも UTF-8 で出す)
-function runText(args) {
-  return new Promise((done) => {
-    const p = spawn(PYTHON, ["-I", ...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    let out = "";
-    p.stdout.setEncoding("utf8");
-    p.stderr.setEncoding("utf8");
-    p.stdout.on("data", (s) => { out += s; });
-    p.stderr.on("data", (s) => { out += s; });
-    p.on("error", (err) => done({ code: null, error: err, out }));
-    p.on("close", (code) => done({ code, out }));
   });
 }
 
@@ -147,27 +133,17 @@ async function indexCommand(ctx) {
     const ws = plan.workspace;
     running = `索引づくり(${ws})`;
     const t0 = Date.now();
-    let made = "";
-    if (plan.action === "init") {
-      // 用意ができていなければ、入口が init の前に 4 で終わる(設定は作らない)
-      const r = await runText([ctxf, "init", "--workspace", ws, ...plan.folders]);
-      if (r.code !== 0) {
-        await tell(`context-foundation: ${r.error ? cannotStart(r)
-          : r.code === 4 ? failureMessage(4, r.out, "", setup)
-            : `設定を作れませんでした(終了コード ${r.code})\n${r.out.trim()}`}`, "error");
-        return;
-      }
-      made = `設定を作りました(${join(ws, ".cf", "config.toml")}。source: ${initSources(r.out).join("、")})。` +
-        "Perforce を使うなら、.cf を .p4ignore に足してください(索引には、ソースの本文の写しが入ります)。\n";
-    }
     const dir = join(ws, ".cf");
+    mkdirSync(dir, { recursive: true });
     const log = join(dir, "context-index.log");
     const first = plan.action === "init" || !existsSync(join(dir, "index.db"));
     const what = first ? "初めての索引" : plan.full ? "作り直し。すべて埋め込み直す" : "作り直し。変わっていない passage の埋め込みは使い回す";
-    await tell(`context-foundation: ${made}索引づくりを始めました(${what}、${ws})。` +
+    await tell(`context-foundation: 索引づくりを始めました(${what}、${ws})。` +
       (first ? "大きなコードでは数十分かかります(約 8,000 ファイルで 30 分ほど)。" : "") +
       `裏で動かすので、作業を続けてかまいません。ログ: ${log}`);
-    const args = [ctxf, "index", "--config", ws, ...(plan.full ? ["--full"] : [])];
+    const args = plan.action === "init"
+      ? [ctxf, "index", "--workspace", ws, ...plan.folders, ...(plan.full ? ["--full"] : [])]
+      : [ctxf, "index", "--config", ws, ...(plan.full ? ["--full"] : [])];
     const stop = watchProgress(log, t0);
     const r = await run(args, log).finally(stop);
     const sec = Math.round((Date.now() - t0) / 1000);

@@ -508,7 +508,9 @@ def iter_candidates(source: SourceConfig, stats: IngestStats, sources: list[Sour
             try:
                 is_dir = e.is_dir()
             except OSError:
-                is_dir = False
+                if counter is None:
+                    stats.skip_dir("unreadable_dir", rel_dir + e.name)
+                continue
             (dirs if is_dir else files).append(e)
         dirs.sort(key=lambda e: e.name)
         files.sort(key=lambda e: e.name)

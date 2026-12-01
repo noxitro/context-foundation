@@ -10,7 +10,8 @@ Copilot のセッションが始まると、hook(入口 ctxf.py の session-hint
      途中のファイルに書いて最後に置き換えるので、検索中に流しても安全。止まったときは、前の索引をそのまま残す
   3. 結果を .cf/auto-index.json に残す(status に出す)。経過は .cf/auto-index.log(hook が毎回書き直す)
 
-同時に 1 つだけ: .cf/auto-index.lock(O_EXCL で作り、中に pid を書く。hook が作って、このプロセスに渡す)。
+同時に 1 つだけ: .cf/auto-index.lock(O_EXCL で作り、中に pid と取得できる場合はプロセス開始識別子を書く。
+hook が作って、このプロセスに渡す)。
 手動の索引づくり(<索引>.tmp-<pid> のプロセスが生きている)の間は始めない。何が起きても例外を外に出さない
 (セッションを止めない)。
 """
@@ -33,11 +34,8 @@ STATE_NAME = "auto-index.json"
 # hook がロックを取って、このプロセスを始めたときに立てる環境変数(ロックを取り直さず、終わりに消す)
 LOCKED_ENV = "CF_AUTO_INDEX_LOCKED"
 # ロックの決まり(入口 ctxf.py の _auto_index_lock_held と同じ)。中身(pid)をまだ書いていないロックは、この秒数
-# までは使われているとみなす。pid の生死が分からないときと、pid が生きていても(別のプロセスが同じ pid を使って
-# いることがある)、この秒数より古いロックは古いとみなす
+# までは使われているとみなす。pid が生きているか、生死が分からないときは、古さだけでは消さない
 EMPTY_LOCK_GRACE_SECONDS = 60
-UNKNOWN_LOCK_STALE_SECONDS = 6 * 3600
-LOCK_MAX_AGE_SECONDS = 24 * 3600
 MESSAGE_MAX_CHARS = 200
 
 
@@ -57,31 +55,42 @@ def _short(s: str) -> str:
 
 # ---- ロック ----
 
+def _lock_owner(text: str) -> tuple[int | None, str | None]:
+    pid_text, separator, identity = text.strip().partition("|")
+    if not pid_text.isascii() or not pid_text.isdigit() or len(pid_text) > 10:
+        return None, None
+    identity = identity if separator and identity.isascii() and identity and not any(c.isspace() for c in identity) \
+        else None
+    return int(pid_text), identity
+
+
 def _lock_pid(text: str) -> int | None:
-    text = text.strip()
-    return int(text) if text.isascii() and text.isdigit() and len(text) <= 10 else None
+    return _lock_owner(text)[0]
 
 
 def lock_is_stale(path: Path) -> bool:
     """ロックが古い(作ったプロセスがもう無い)か。読めなければ古いとはみなさない(消さない)。"""
-    from .sysinfo import pid_alive
+    from .sysinfo import pid_alive, process_start_id
 
     try:
         age = time.time() - path.stat().st_mtime
         text = path.read_text(encoding="ascii", errors="replace")
     except OSError:
         return False
-    pid = _lock_pid(text)
+    pid, identity = _lock_owner(text)
     if pid is None:
         return age > EMPTY_LOCK_GRACE_SECONDS
-    if age > LOCK_MAX_AGE_SECONDS:
-        return True
     alive = pid_alive(pid)
-    return alive is False or (alive is None and age > UNKNOWN_LOCK_STALE_SECONDS)
+    if identity:
+        current = process_start_id(pid)
+        if current is not None and current != identity:
+            return True
+    return alive is False
 
 
 def _take_lock(path: Path) -> bool:
-    """ロックを O_EXCL で作り、この pid を書く。古いロックは、消す役の印(<ロック>.break。これも O_EXCL)を取った
+    """ロックを O_EXCL で作り、この pid と取得できるプロセス開始識別子を書く。古いロックは、消す役の印
+    (<ロック>.break。これも O_EXCL)を取った
     ときだけ、もう一度確かめてから消して作り直す(入口 ctxf.py の _take_auto_index_lock と同じ)。"""
     flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
     try:
@@ -118,7 +127,12 @@ def _take_lock(path: Path) -> bool:
             except OSError:
                 pass
     try:
-        os.write(fd, str(os.getpid()).encode("ascii"))
+        from .sysinfo import process_start_id
+
+        pid = os.getpid()
+        identity = process_start_id(pid)
+        text = f"{pid}|{identity}" if identity else str(pid)
+        os.write(fd, text.encode("ascii"))
     finally:
         os.close(fd)
     return True
@@ -130,18 +144,41 @@ def release_hook_lock(cf_dir: Path) -> None:
         _release_lock(cf_dir / LOCK_NAME, True)
 
 
+def _owns_lock(path: Path, from_hook: bool) -> bool:
+    from .sysinfo import process_start_id
+
+    try:
+        text = path.read_text(encoding="ascii", errors="replace")
+        age = time.time() - path.stat().st_mtime
+    except OSError:
+        return False
+    pid, identity = _lock_owner(text)
+    mine = {os.getpid()}
+    if from_hook and hasattr(os, "getppid"):
+        mine.add(os.getppid())
+    if pid in mine:
+        if identity is None:
+            return True
+        current = process_start_id(pid)
+        return current is not None and current == identity
+    return from_hook and pid is None and not text.strip() and age <= EMPTY_LOCK_GRACE_SECONDS
+
+
 def _release_lock(path: Path, from_hook: bool) -> None:
     """自分のロック(中の pid がこのプロセスか、hook が始めた親(Windows の仮想環境の python.exe は、本体を子として
     始める))だけを消す。"""
+    from .sysinfo import process_start_id
+
     try:
         text = path.read_text(encoding="ascii", errors="replace")
     except OSError:
         return
-    pid = _lock_pid(text)
+    pid, identity = _lock_owner(text)
     mine = {os.getpid()}
     if hasattr(os, "getppid"):
         mine.add(os.getppid())
-    if (pid in mine) or (pid is None and not text.strip() and from_hook):
+    owns = pid in mine and (identity is None or process_start_id(pid) == identity)
+    if owns or (pid is None and not text.strip() and from_hook):
         try:
             path.unlink()
         except OSError:
@@ -208,7 +245,8 @@ def check_current(cfg: Config) -> tuple[str | None, int]:
     checked = 0
     for src in cfg.sources:
         try:
-            for c in iter_candidates(src, IngestStats(), cfg.sources, count_excluded=False):
+            scan_stats = IngestStats()
+            for c in iter_candidates(src, scan_stats, cfg.sources, count_excluded=False):
                 checked += 1
                 got = known.pop((c.source_id, c.path), None)
                 where = f"{c.source_id}:{c.path}"
@@ -225,6 +263,8 @@ def check_current(cfg: Config) -> tuple[str | None, int]:
                     except OSError:
                         continue
                     return f"読めなかったファイルが読めるようになりました({where} など)", checked
+            if scan_stats.skipped_dirs.get("unreadable_dir"):
+                return f"一覧できないフォルダがあります({src.id}:{scan_stats.dir_examples['unreadable_dir'][0]})", checked
         except OSError as e:          # ルートが無い(FileNotFoundError)など
             return f"source {src.id} を歩けません({_short(str(e))})", checked
     if known:
@@ -322,6 +362,10 @@ def run(cfg: Config) -> str:
         pid = running_index_build(cfg.index_path)
         if pid is not None:
             result, message = "busy", f"手動の索引づくり(pid {pid})が動いていたので、始めませんでした"
+        elif _is_snapshot(cfg.index_path):
+            result, message = "skipped", "保存用索引は自動更新しません。更新するときは明示的に索引を作ってください"
+        elif _is_snapshot(cfg.index_path.with_name(cfg.index_path.name + ".new")):
+            result, message = "failed", "置き換え待ちの保存用索引(.new)があります。確認するまで自動更新しません"
         else:
             reason, checked = check_current(cfg)
             if reason is None:
@@ -332,7 +376,7 @@ def run(cfg: Config) -> str:
                 message = _update(cfg, reason)
                 result = "updated"
     except BaseException as e:           # 何が起きても止めない(前の索引はそのまま残る)
-        message = _short(str(e) or type(e).__name__) + "(前の索引はそのまま使えます)"
+        message = _short(str(e) or type(e).__name__) + "(前の索引は変更していません)"
     finally:
         seconds = round(time.time() - t0, 1)
         state.update({"state": "done", "finished": _now(), "seconds": seconds, "result": result,
@@ -343,6 +387,24 @@ def run(cfg: Config) -> str:
     return result
 
 
+def _is_snapshot(path: Path) -> bool:
+    from .indexer import BuildError
+    from .store import IndexError_, open_readonly, read_meta
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        raise BuildError(f"索引を確認できません: {path}: {e}") from e
+    try:
+        with closing(open_readonly(path)) as db:
+            return read_meta(db, check_version=False).get("snapshot") is True
+    except (IndexError_, sqlite3.Error, OSError, ValueError) as e:
+        raise BuildError("索引が保存用か確認できません。確認のうえ上書きするには "
+                         f"`index --replace-snapshot` を明示してください: {path}: {e}") from e
+
+
 def _update(cfg: Config, reason: str) -> str:
     """差分更新。前の索引に埋め込みが無ければ、keyword だけで作る(勝手に長い埋め込みを始めない)。
     前の索引に埋め込みがあってモデルが無ければ、索引を書く前に止まる(ModelUnavailable。前の索引は残る)。"""
@@ -350,7 +412,7 @@ def _update(cfg: Config, reason: str) -> str:
 
     use_embedding = None if previous_had_embeddings(cfg.index_path) else False
     res = build_index(cfg, use_embedding=use_embedding, require_embedding=False, progress=False, log=_say,
-                      reuse=True)
+                      reuse=True, _lock_held=True, _fail_on_unreadable=True)
     st, tm = res["stats"], res["timings"]
     return (f"{reason}。{st['files']:,} ファイル(分け直し {tm.get('chunked_files', 0):,}・"
             f"埋め込み {tm.get('embedded_passages', 0):,} passage)で作り直しました")

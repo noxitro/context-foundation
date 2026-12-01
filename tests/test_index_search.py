@@ -495,6 +495,30 @@ def test_deleted_file_is_marked_apart_from_changed_and_its_text_is_not_shown(tmp
     assert "※索引の後に消えたファイル" in to_human(resp)
 
 
+def test_snapshot_rejects_paths_outside_the_source_root(tmp_path, corpus_copy):
+    import sqlite3
+    from contextlib import closing
+
+    from context_foundation.store import IndexError_
+
+    cfg = load_config(write_config(tmp_path, corpus_copy))
+    build_index(cfg, use_embedding=False, snapshot=True, progress=False, log=lambda s: None)
+    with closing(sqlite3.connect(str(cfg.index_path))) as db:
+        db.execute("UPDATE chunks SET path = '../outside.cpp' WHERE path = 'Core/JobScheduler.cpp'")
+        db.commit()
+    with pytest.raises(IndexError_, match="outside its source root"):
+        Searcher.from_config(cfg).search("job scheduler steal", mode="keyword")
+
+
+def test_snapshot_revision_is_bounded_in_agent_output(tmp_path, corpus_copy):
+    cfg = load_config(write_config(tmp_path, corpus_copy))
+    build_index(cfg, use_embedding=False, snapshot=True, revision="v" * 3000, progress=False, log=lambda s: None)
+    response = Searcher.from_config(cfg).search("job scheduler steal", mode="keyword")
+    output = to_agent(response, max_bytes=1000)
+    assert len(output.encode("utf-8")) <= 1000
+    assert "truncated; use JSON status" in output and response.index["revision"] == "v" * 3000
+
+
 def test_output_without_stale_passages_has_no_stale_lines(searcher):
     out = to_agent(searcher.search("job scheduler steal", mode="keyword", top_k=3))
     assert "stale:" not in out and "[changed since index]" not in out and "do not cite them" not in out

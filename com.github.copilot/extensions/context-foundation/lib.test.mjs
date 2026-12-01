@@ -47,17 +47,20 @@ test("splitArgs と parseIndexArgs: 引用符・full・./full", () => {
   assert.deepEqual(parseIndexArgs("./full"), { full: false, folders: ["./full"] });
 });
 
-test("findWorkspace は親へさかのぼって .cf\\config.toml を探す", () => {
+test("findWorkspace は親へさかのぼって旧設定または索引を探す", () => {
   const root = tree();
   assert.equal(findWorkspace(join(root, "indexed", "deep", "er")), join(root, "indexed"));
   assert.equal(findWorkspace(join(root, "ws", "sub")), "");
+  mkdirSync(join(root, "ws", ".cf"));
+  writeFileSync(join(root, "ws", ".cf", "index.db"), "");
+  assert.equal(findWorkspace(join(root, "ws", "sub")), join(root, "ws"));
 });
 
 test("planIndex: 設定があれば作り直し、無ければフォルダを並べて init、並べていなければ選ばせる", () => {
   const root = tree();
   assert.deepEqual(planIndex("", join(root, "indexed", "deep")), { action: "index", workspace: join(root, "indexed"), full: false });
   assert.deepEqual(planIndex("full", join(root, "indexed")), { action: "index", workspace: join(root, "indexed"), full: true });
-  assert.match(planIndex("Engine", join(root, "indexed")).error, /設定がすでにあります/);  // 設定を黙って書き換えない
+  assert.match(planIndex("Engine", join(root, "indexed")).error, /すでにあります/);  // 設定を黙って書き換えない
   const ws = join(root, "ws");
   assert.deepEqual(planIndex("", ws), { action: "choose", workspace: ws, full: false });
   assert.deepEqual(planIndex("full", ws), { action: "choose", workspace: ws, full: true });

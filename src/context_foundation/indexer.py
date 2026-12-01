@@ -525,9 +525,41 @@ class _ChunkReuse:
             self.db = None
 
 
+def _check_snapshot_replacement(dest: Path, replace_snapshot: bool) -> None:
+    from .autoindex import _is_snapshot
+
+    if not replace_snapshot and any(_is_snapshot(path) for path in (dest, _pending_path(dest))):
+        raise BuildError("保存用索引は上書きしません。ソース全体がそろっていることを確認し、"
+                         "`index --replace-snapshot` を明示してください")
+
+
 def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Embedder | None = None,
                 require_embedding: bool = False, progress: bool = True, log=None, revision: str = "",
-                reuse: bool = True) -> dict:
+                reuse: bool = True, snapshot: bool = False, replace_snapshot: bool = False,
+                _lock_held: bool = False, _fail_on_unreadable: bool = False) -> dict:
+    """索引を作る。snapshot=True は、元のソースを外した後も残す固定索引にする。"""
+    from .autoindex import LOCK_NAME, _release_lock, _take_lock
+
+    cfg.cf_dir.mkdir(parents=True, exist_ok=True)
+    lock = cfg.cf_dir / LOCK_NAME
+    if not _lock_held and not _take_lock(lock):
+        raise BuildError(f"別の索引作成か自動更新が動いています: {lock}。終わってから実行してください")
+    try:
+        _check_snapshot_replacement(cfg.index_path, replace_snapshot)
+        return _build_index(cfg, use_embedding=use_embedding, embedder=embedder,
+                            require_embedding=require_embedding, progress=progress, log=log,
+                            revision=revision, reuse=reuse, snapshot=snapshot,
+                            _fail_on_unreadable=_fail_on_unreadable or snapshot,
+                            replace_snapshot=replace_snapshot, _lock_held=_lock_held)
+    finally:
+        if not _lock_held:
+            _release_lock(lock, False)
+
+
+def _build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Embedder | None = None,
+                 require_embedding: bool = False, progress: bool = True, log=None, revision: str = "",
+                 reuse: bool = True, snapshot: bool = False, _fail_on_unreadable: bool = False,
+                 replace_snapshot: bool = False, _lock_held: bool = False) -> dict:
     """索引を作り直し、統計(meta に入れたものと同じ)を返す。
 
     use_embedding: None なら設定([embedding] enabled)に従う。
@@ -631,6 +663,12 @@ def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Emb
                 if total_files % 500 == 0:
                     writer.commit()
                 say(f"  取り込み中: {total_files:,} ファイル / {total_chunks:,} passage")
+            if _fail_on_unreadable and ingest_stats.skipped_dirs.get("unreadable_dir"):
+                example = ingest_stats.dir_examples["unreadable_dir"][0]
+                raise BuildError(f"一覧できないフォルダがあります: {src.id}:{example}。索引は置き換えていません")
+            if _fail_on_unreadable and ingest_stats.skipped.get("unreadable"):
+                example = ingest_stats.examples["unreadable"][0]
+                raise BuildError(f"読めないファイルがあります: {src.id}:{example}。索引は置き換えていません")
             per_source[src.id] = {"id": src.id, "root": str(src.root), "files": s_files, "lines": s_lines,
                                   "chunks": s_chunks}
         writer.add_skipped(ingest_stats.unindexed)
@@ -782,6 +820,8 @@ def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Emb
         writer.set_meta("stats", stats)
         writer.set_meta("sources", list(per_source.values()))
         writer.set_meta("embedding", embedding_meta)
+        from .config import config_data
+        writer.set_meta("config", {"version": 1, "data": config_data(cfg)})
         writer.set_meta("chunk_config", {"max_bytes": cfg.chunk.max_bytes, "min_bytes": cfg.chunk.min_bytes,
                                          "line_window": cfg.chunk.line_window, "macro_hints": cfg.chunk.macro_hints})
         writer.set_meta("tool_version", __version__)
@@ -789,6 +829,8 @@ def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Emb
         writer.set_meta("config_digest", config_digest(cfg))   # 自動の差分更新が、設定を変えたかを見分ける(0.4.6 から)
         writer.set_meta("created_at", time.strftime("%Y-%m-%dT%H:%M:%S%z"))
         writer.set_meta("revision", revision)     # コーパスの版(コミットやチェンジリストの番号。利用者が渡す)
+        if snapshot:
+            writer.set_meta("snapshot", True)
         # 作るたびに変わる印。検索の途中で作り直されたかを見分ける(0.4.0 から。0.3 までの索引には無い)
         writer.set_meta("build_id", uuid.uuid4().hex)
         timings = {"ingest_chunk_seconds": round(t_chunk - t_start, 2),
@@ -808,6 +850,11 @@ def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Emb
         with closing(sqlite3.connect(str(tmp))) as db:
             db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('timings', ?)", (json.dumps(timings),))
             db.commit()
+        from .autoindex import LOCKED_ENV, LOCK_NAME, _owns_lock
+
+        if not _owns_lock(cfg.cf_dir / LOCK_NAME, _lock_held and os.environ.get(LOCKED_ENV) == "1"):
+            raise BuildError("索引のロックが失われました。前の索引を残しました")
+        _check_snapshot_replacement(dest, replace_snapshot)
         _replace(tmp, dest)
     except ReplaceError:
         raise                   # できた索引は <索引>.new に残した(消さない)

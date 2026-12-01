@@ -55,7 +55,7 @@ def main(args) -> int:
             path = find_config(args.config)
             if path is None:
                 issues.append(Issue(Path(args.cases).name, 0, "error",
-                                    "--check-corpus には設定(.cf/config.toml)が要ります。--config で指定してください"))
+                                    "--check-corpus には索引(.cf/index.db)が要ります。--config で指定してください"))
             else:
                 issues += check_corpus(records, Path(args.cases).name, load_config(path))
     for path in args.results:

@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, MODES, ConfigError, config_template, load_config
+from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, ConfigError, load_config, new_config
 
 
 def _state_file() -> Path:
@@ -151,13 +151,15 @@ def wizard_index() -> int:
     ws = _pick_workspace("")
     cf_dir = ws / CONFIG_DIR_NAME
     cfg_path = cf_dir / CONFIG_FILE_NAME
-    if cfg_path.is_file():
-        cfg = load_config(cfg_path)
-        print(f"設定があります: {cfg_path}")
+    index_path = cf_dir / INDEX_FILE_NAME
+    existing = cfg_path if cfg_path.is_file() else index_path
+    if existing.is_file():
+        cfg = load_config(existing)
+        print(f"設定があります: {existing}")
         for s in cfg.sources:
             print(f"  source {s.id}: {s.root}")
         if not yes("この設定で索引を作り直しますか"):
-            print("やめました。設定を変えるときは、上のファイルを編集してから、もう一度実行してください")
+            print("やめました。設定を変えるときは、index --reconfigure を使ってください")
             return 0
     else:
         print("検索したいフォルダを、1 つずつ入れてください(エンジンのソース、参考にするアプリ、設計文書 など)。")
@@ -182,12 +184,15 @@ def wizard_index() -> int:
             sources.append((sid, root))
             first = False
         cf_dir.mkdir(exist_ok=True)
-        (cf_dir / ".gitignore").write_text("*\n", encoding="utf-8")   # 索引と設定を git に入れない
-        cfg_path.write_text(config_template(sources), encoding="utf-8")
-        print(f"設定を書きました: {cfg_path}")
-        print("  (除外するフォルダを足すときなどは、このファイルを編集します。Perforce を使うときは、"
-              ".cf を .p4ignore に足してください)")
-        cfg = load_config(cfg_path)
+        try:
+            with (cf_dir / ".gitignore").open("x", encoding="utf-8") as ignore:
+                ignore.write("*\n")
+        except FileExistsError:
+            pass
+        cfg = new_config(ws, [root for _, root in sources])
+        for source, (sid, _) in zip(cfg.sources, sources):
+            source.id = sid
+        print("設定は索引に保存します。Perforce を使うときは、.cf を .p4ignore に足してください")
 
     use_embedding = None
     if cfg.embedding.enabled and not _offer_model(cfg.embedding):
@@ -216,11 +221,13 @@ def wizard_search() -> int:
 
     print("== context-foundation: 検索を試す")
     ws = _pick_workspace("")
-    cfg_path = ws / CONFIG_DIR_NAME / CONFIG_FILE_NAME
-    if not cfg_path.is_file():
-        print(f"設定がありません: {cfg_path}\n先に index.bat で索引を作ってください")
+    cf_dir = ws / CONFIG_DIR_NAME
+    cfg_path = cf_dir / CONFIG_FILE_NAME
+    target = cfg_path if cfg_path.is_file() else cf_dir / INDEX_FILE_NAME
+    if not target.is_file():
+        print(f"索引がありません: {target}\n先に index.bat で索引を作ってください")
         return 3
-    cfg = load_config(cfg_path)
+    cfg = load_config(target)
     searcher = Searcher.from_config(cfg)
     try:
         modes = searcher.status()["modes"]
