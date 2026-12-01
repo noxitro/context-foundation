@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import stat
 import subprocess
 import sys
 import time
+import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -79,12 +83,14 @@ def test_mcp_handshake_and_tool_list(mcp):
     mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})      # 通知には返事が無い
     assert mcp.call("ping")["result"] == {}
     tools = mcp.call("tools/list")["result"]["tools"]
-    assert [t["name"] for t in tools] == ["search", "status"]                 # ツールはこの 2 つだけ
+    assert [t["name"] for t in tools] == ["search", "status", "references"]
     search = tools[0]
-    assert set(search["inputSchema"]["properties"]) == {"query", "top_k", "mode", "source_id"}
+    assert set(search["inputSchema"]["properties"]) == {"query", "top_k", "mode", "source_id",
+                                                       "directory", "directories"}
     assert search["inputSchema"]["required"] == ["query"] and search["annotations"]["readOnlyHint"] is True
+    assert set(tools[1]["inputSchema"]["properties"]) == {"directory"}
     # ツールの定義は、使わない回でも毎回モデルに送られるので、小さく保つ
-    assert len(json.dumps(tools)) < 1600
+    assert len(json.dumps(tools)) < 2400
 
 
 def test_mcp_search_and_status(mcp):
@@ -100,6 +106,289 @@ def test_mcp_search_and_status(mcp):
     assert not is_error and "modes: hybrid, keyword, semantic" in text
     # source ごとのフォルダも出す(このテストのコーパスは作業フォルダの外なので、絶対のパス)
     assert f"engine = {CORPUS / 'engine'} (7 files" in text and "Open source:path as <root>/<path>" in text
+
+
+def test_mcp_uses_nearest_index_for_directory_and_reports_missing_index(tmp_path):
+    from context_foundation.config import load_config
+    from context_foundation.indexer import build_index
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    build_index(load_config(write_config(workspace)), use_embedding=False, progress=False, log=lambda s: None)
+
+    nox = workspace / "external" / "Nox"
+    nox_corpus = tmp_path / "nox-corpus"
+    for source in ("engine", "app", "docs"):
+        (nox_corpus / source).mkdir(parents=True)
+    (nox_corpus / "docs" / "NoxOnly.md").write_text(
+        "NoxMarkSearchNeedle locates the project-only search fixture.", encoding="utf-8")
+    build_index(load_config(write_config(nox, nox_corpus)), use_embedding=False,
+                progress=False, log=lambda s: None)
+
+    missing = workspace / "external" / "Missing"
+    write_config(missing)
+    inherited = workspace / "external" / "Inherited"
+    inherited.mkdir(parents=True)
+    server = Mcp(workspace)
+    try:
+        server.call("initialize", {"protocolVersion": "2025-06-18"})
+        for directory in ("external/Nox", str(nox)):
+            is_error, text = server.tool("search", {
+                "query": "NoxMarkSearchNeedle", "mode": "keyword", "directory": directory})
+            assert not is_error and "NoxOnly.md" in text
+        is_error, text = server.tool("status", {"directory": "external/Nox"})
+        assert not is_error and f"docs = {nox_corpus / 'docs'}" in text
+        is_error, text = server.tool("search", {"query": "NoxMarkSearchNeedle", "mode": "keyword"})
+        assert not is_error and "NoxOnly.md" not in text
+        is_error, text = server.tool("search", {
+            "query": "job scheduler steal", "mode": "keyword", "directory": "external/Inherited"})
+        assert not is_error and "Core/JobScheduler.cpp" in text
+        is_error, text = server.tool("search", {
+            "query": "NoxMarkSearchNeedle", "mode": "keyword", "directory": "external/Missing"})
+        assert is_error and "No context-foundation index yet" in text
+        assert str(missing / ".cf" / "index.db") in text
+        is_error, text = server.tool("search", {
+            "query": "x", "directory": str(tmp_path / "not-a-directory")})
+        assert is_error and "`directory` does not exist" in text
+    finally:
+        server.close()
+
+
+def test_snapshot_searches_indexed_content_after_source_removal(tmp_path, corpus_copy):
+    workspace = tmp_path / "workspace"
+    write_config(workspace, corpus_copy)
+    result = run_cli("index", "--quiet", "--no-embed", "--snapshot", "--revision", "branch-42", cwd=workspace)
+    assert result.returncode == 0, result.stderr
+    (corpus_copy / "engine" / "Core" / "JobScheduler.cpp").unlink()
+    refused = run_cli("index", "--quiet", "--no-embed", cwd=workspace)
+    assert refused.returncode != 0 and "--replace-snapshot" in refused.stderr
+
+    server = Mcp(workspace)
+    try:
+        is_error, text = server.tool("search", {"query": "job scheduler steal", "mode": "keyword"})
+        assert not is_error
+        assert "engine:Core/JobScheduler.cpp" in text and "thread_local std::minstd_rand rng" in text
+        assert 'Snapshot index, revision "branch-42"' in text
+        assert "were not checked" in text and "[file no longer exists]" not in text
+        is_error, status = server.tool("status")
+        assert not is_error and 'snapshot: revision "branch-42"' in status
+    finally:
+        server.close()
+
+
+def test_reference_catalog_finds_keyword_hints_without_loading_vectors(tmp_path, monkeypatch):
+    from context_foundation.config import load_config
+    from context_foundation.indexer import build_index
+    from context_foundation.mcp_server import _State, call_tool
+    from context_foundation.search import Searcher
+
+    workspace = tmp_path / "workspace"
+    write_config(workspace)
+    external = workspace / "external"
+    for name, body in (("app-a", "AudioMixer sound playback."),
+                       ("app-b", "InputBuffer keyboard input buffering.")):
+        project = external / name
+        project.mkdir(parents=True)
+        (project / "README.md").write_text(body, encoding="utf-8")
+        (project / ".cf").mkdir()
+        (project / ".cf" / "config.toml").write_text(
+            "[[source]]\nid = 'app'\nroot = '.'\n", encoding="utf-8")
+        build_index(load_config(project / ".cf" / "config.toml"), snapshot=True, revision=f"{name}-branch",
+                    progress=False, log=lambda s: None)
+        (project / "README.md").unlink()
+    unindexed = external / "app-c"
+    unindexed.mkdir()
+
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Searcher, "_load_vectors", lambda self: pytest.fail("catalog must not load vectors"))
+    is_error, text = call_tool(_State(None), "references", {"query": "InputBuffer keyboard"})
+    assert not is_error
+    assert text.index("app-b") < text.index("app-a")
+    assert "keyword hints" in text and "README.md" in text
+    assert 'revision "app-b-branch"' in text
+    assert "no keyword hint" in text and "app-c" in text and "not indexed" in text
+    assert "unmatched references may still be useful" in text
+    assert not (unindexed / ".cf").exists()
+
+    is_error, first = call_tool(_State(None), "references", {"limit": 2})
+    assert not is_error and "app-a" in first and "app-b" in first and "offset 2" in first
+    is_error, last = call_tool(_State(None), "references", {"offset": 2})
+    assert not is_error and "app-c" in last and "app-a" not in last
+    for arguments in ({"offset": -1}, {"offset": True}, {"limit": 0}, {"query": ""}, {"directory": None}):
+        assert call_tool(_State(None), "references", arguments)[0] is True
+    assert call_tool(_State("some-config"), "references", {})[0] is True
+
+
+@pytest.mark.parametrize("linked_part", [".cf", "config.toml", "cache", "index.db"])
+def test_reference_catalog_rejects_links_before_inspecting_target(tmp_path, monkeypatch, linked_part):
+    from context_foundation.mcp_server import _State, call_tool
+
+    workspace = tmp_path / "workspace"
+    cf = workspace / "external" / "app" / ".cf"
+    (cf / "cache").mkdir(parents=True)
+    (cf / "config.toml").write_text(
+        f"[[source]]\nid = 'app'\nroot = '.'\n[index]\npath = '{Path('cache') / 'index.db'}'\n",
+        encoding="utf-8")
+    linked = {".cf": cf, "config.toml": cf / "config.toml",
+              "cache": cf / "cache", "index.db": cf / "cache" / "index.db"}[linked_part]
+    original_lstat, original_is_file, original_resolve = Path.lstat, Path.is_file, Path.resolve
+
+    def lstat(path, *args, **kwargs):
+        if path == linked:
+            return types.SimpleNamespace(st_mode=stat.S_IFLNK, st_file_attributes=0)
+        return original_lstat(path, *args, **kwargs)
+
+    def is_file(path, *args, **kwargs):
+        if path == linked:
+            pytest.fail("link target was checked")
+        return original_is_file(path, *args, **kwargs)
+
+    def resolve(path, *args, **kwargs):
+        if path == linked:
+            pytest.fail("link target was resolved")
+        return original_resolve(path, *args, **kwargs)
+
+    monkeypatch.chdir(workspace)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(Path, "is_file", is_file)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    is_error, text = call_tool(_State(None), "references", {})
+    assert not is_error and "cannot read index" in text and "リパースポイント" in text
+
+
+def test_reference_catalog_rejects_a_real_index_directory_junction(tmp_path, monkeypatch):
+    from context_foundation.mcp_server import _State, call_tool
+
+    workspace = tmp_path / "workspace"
+    cf = workspace / "external" / "app" / ".cf"
+    cf.mkdir(parents=True)
+    target = tmp_path / "other"
+    target.mkdir()
+    (cf / "config.toml").write_text(
+        f"[[source]]\nid = 'app'\nroot = '.'\n[index]\npath = '{Path('cache') / 'index.db'}'\n",
+        encoding="utf-8")
+    link = cf / "cache"
+    if os.name == "nt":
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+    monkeypatch.chdir(workspace)
+    is_error, text = call_tool(_State(None), "references", {})
+    assert not is_error and "cannot read index" in text and "リパースポイント" in text
+
+
+def test_mcp_searches_only_selected_indexes_and_labels_overlapping_source_ids(tmp_path, monkeypatch):
+    from context_foundation.config import load_config
+    from context_foundation.indexer import build_index
+    from context_foundation.mcp_server import _State
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    projects = []
+    for name in ("Nox", "Engine", "Unused"):
+        project = workspace / "references" / name
+        project.mkdir(parents=True)
+        (project / "Search.md").write_text(f"SharedSearchMarker belongs to {name}.", encoding="utf-8")
+        (project / ".cf").mkdir()
+        (project / ".cf" / "config.toml").write_text(
+            "[[source]]\nid = 'project'\nroot = '.'\n", encoding="utf-8")
+        build_index(load_config(project / ".cf" / "config.toml"),
+                    use_embedding=False, progress=False, log=lambda s: None)
+        projects.append(project)
+    (projects[0] / "subdirectory").mkdir()
+    unbuilt = workspace / "references" / "Unbuilt"
+    (unbuilt / ".cf").mkdir(parents=True)
+    (unbuilt / ".cf" / "config.toml").write_text(
+        "[[source]]\nid = 'project'\nroot = '.'\n", encoding="utf-8")
+
+    server = Mcp(workspace)
+    try:
+        server.call("initialize", {"protocolVersion": "2025-06-18"})
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "mode": "keyword",
+            "directories": ["references/Nox", "references/Engine", "references/Nox/subdirectory"]})
+        assert not is_error
+        assert "index1.project:Search.md" in text and "index2.project:Search.md" in text
+        assert "index1.project = references/Nox" in text and "index2.project = references/Engine" in text
+        assert "index3" not in text and "Unused" not in text
+        assert "scores across indexes are not compared" in text
+        assert len(text.encode("utf-8")) <= HARD_MAX_BYTES
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "mode": "keyword", "top_k": 1,
+            "directories": ["references/Nox", "references/Engine"]})
+        assert not is_error and "Showing 1 of 2 candidates" in text
+
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "mode": "keyword", "directory": "references/Nox"})
+        assert not is_error and "roots: project = references/Nox" in text
+        is_error, text = server.tool("status", {"directory": "references/Nox"})
+        assert not is_error and "project = references/Nox" in text
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "mode": "keyword",
+            "directories": ["references/Nox", "references/NotFound", "references/Unbuilt"]})
+        assert not is_error and "Search.md" in text and "not searched: references/NotFound" in text
+        assert "not searched: references/Unbuilt" in text and not (unbuilt / ".cf" / "index.db").exists()
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "directories": ["references/Unbuilt"]})
+        assert is_error and "references/Unbuilt" in text
+        for directories in ([], ["references/Nox", 1], "references/Nox"):
+            is_error, text = server.tool("search", {"query": "x", "directories": directories})
+            assert is_error and "`directories`" in text
+        is_error, text = server.tool("search", {
+            "query": "x", "directory": "references/Nox", "directories": ["references/Engine"]})
+        assert is_error and "not both" in text
+        with closing(sqlite3.connect(projects[1] / ".cf" / "index.db")) as db:
+            db.execute("DROP TABLE chunks_fts")
+            db.commit()
+        is_error, text = server.tool("search", {
+            "query": "SharedSearchMarker", "mode": "keyword",
+            "directories": ["references/Nox", "references/Engine"]})
+        assert not is_error and "Search.md" in text
+        assert "not searched: references/Engine" in text and "chunks_fts" in text
+    finally:
+        server.close()
+
+    monkeypatch.chdir(workspace)
+    state = _State(None)
+    state.searcher("references/Nox")
+    state.searcher("references/Engine")
+    assert len(state.searchers) == 1
+    assert next(iter(state.searchers)) == str((projects[1] / ".cf" / "config.toml").resolve())
+
+
+def test_mcp_reuses_a_junction_target_index(tmp_path):
+    from context_foundation.config import load_config
+    from context_foundation.indexer import build_index
+
+    workspace = tmp_path / "workspace"
+    (workspace / "external").mkdir(parents=True)
+    target = tmp_path / "target"
+    target.mkdir()
+    (target / "Search.md").write_text("JunctionSearchMarker is here.", encoding="utf-8")
+    (target / ".cf").mkdir()
+    (target / ".cf" / "config.toml").write_text("[[source]]\nid = 'nox'\nroot = '.'\n", encoding="utf-8")
+    build_index(load_config(target / ".cf" / "config.toml"), use_embedding=False,
+                progress=False, log=lambda s: None)
+    link = workspace / "external" / "Nox"
+    if os.name == "nt":
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+    server = Mcp(workspace)
+    try:
+        is_error, text = server.tool("references", {"query": "JunctionSearchMarker"})
+        assert not is_error and "Nox" in text and "nox:Search.md" in text
+        is_error, text = server.tool("search", {
+            "query": "JunctionSearchMarker", "mode": "keyword", "directory": "external/Nox"})
+        assert not is_error and "nox:Search.md" in text and f"roots: nox = {target}" in text
+    finally:
+        server.close()
 
 
 def test_mcp_errors(mcp):
@@ -489,7 +778,30 @@ def test_tools_appear_with_a_notification_when_an_index_is_built(indexed_workspa
         reader.start()
         reader.join(timeout=20)
         assert got and json.loads(got[0]) == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status"]
+        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
+    finally:
+        server.close()
+
+
+def test_tools_are_offered_when_only_references_have_an_index(indexed_workspace, tmp_path, outside_any_workspace):
+    """作業フォルダに索引が無くても、external の下に参照用の索引があれば、道具と、参照を探す指示を出す。"""
+    import shutil
+    from context_foundation import mcp_server
+    ws = tmp_path / "project"
+    (ws / "external").mkdir(parents=True)
+    server = Mcp(ws)
+    try:
+        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        assert init["instructions"] == mcp_server.INSTRUCTIONS_NO_INDEX
+        assert server.call("tools/list")["result"]["tools"] == []
+        shutil.copytree(indexed_workspace / ".cf", ws / "external" / "Engine" / ".cf")
+    finally:
+        server.close()
+    server = Mcp(ws)
+    try:
+        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        assert init["instructions"] == mcp_server.INSTRUCTIONS_REFERENCES
+        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
     finally:
         server.close()
 

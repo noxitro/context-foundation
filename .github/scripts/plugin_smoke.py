@@ -78,6 +78,17 @@ def check(ok: bool, what: str, detail: str = "") -> None:
         raise SystemExit(1)
 
 
+def stored_roots(workspace: Path) -> list[str]:
+    """索引(.cf/index.db)に持たせた設定の、検索するフォルダ(source の root)を並べて返す。"""
+    import sqlite3
+    from contextlib import closing
+
+    index = (workspace / ".cf" / "index.db").resolve()
+    with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT value FROM meta WHERE key = 'config'").fetchone()
+    return sorted(s["root"] for s in json.loads(row[0])["data"]["source"])
+
+
 def mcp_call(proc: subprocess.Popen, mid: int, method: str, params: dict | None = None) -> dict:
     proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}) + "\n")
                      .encode("utf-8"))
@@ -153,8 +164,9 @@ def main() -> int:
         names = [t["name"] for t in tools["result"]["tools"]]
         reply = mcp_call(proc, 3, "tools/call", {"name": "search", "arguments": {"query": QUESTION}})
         text = reply["result"]["content"][0]["text"]
-        check(hello["result"]["serverInfo"]["name"] == "context-foundation" and names == ["search", "status"],
-              "MCP サーバーが挨拶に答え、道具を 2 つ出す", json.dumps(names))
+        check(hello["result"]["serverInfo"]["name"] == "context-foundation"
+              and names == ["search", "status", "references"],
+              "MCP サーバーが挨拶に答え、道具を 3 つ出す", json.dumps(names))
         check(reply["result"]["isError"] is False and EXPECTED_PATH in text,
               "MCP の search が、環境変数の作業フォルダの索引から答える", text)
     finally:
@@ -204,20 +216,18 @@ def main() -> int:
         shutil.copytree(corpus / "engine", ws3 / "engine")
         shutil.copytree(corpus / "docs", ws3 / "docs")
         p = run([node, work / "drive.mjs", ext, "context-index", ""], env=dict(dlg_env, FAKE_CWD=str(ws3)), timeout=600)
-        made = (ws3 / ".cf" / "config.toml").read_text(encoding="utf-8") if (ws3 / ".cf" / "config.toml").is_file() else ""
         check(p.returncode == 0 and "(1/2)" in p.stdout and "(2/2)" in p.stdout and "索引ができました" in p.stdout
-              and "埋め込みは" in p.stdout and "root = 'docs'" in made and "root = 'engine'" in made
-              and (ws3 / ".cf" / "index.db").is_file(),
-              "/context-index が、フォルダを選ばせ、確かめてから、設定と索引を作る(ダイアログ)", p.stdout + p.stderr)
+              and "埋め込みは" in p.stdout and stored_roots(ws3) == ["docs", "engine"]
+              and not (ws3 / ".cf" / "config.toml").exists(),
+              "/context-index が、フォルダを選ばせ、確かめてから、設定を持つ索引を作る(ダイアログ)", p.stdout + p.stderr)
         # 検索するフォルダを変える: することを選び、engine だけを選び直し、確かめに「はい」(初めの値)と答える
         change = json.dumps([{"action": "検索するフォルダを変える"}, {"folders": ["engine"]}, {}], ensure_ascii=False)
         p = run([node, work / "drive.mjs", ext, "context-index", ""],
                 env=dict(dlg_env, FAKE_CWD=str(ws3), FAKE_ANSWERS=change), timeout=600)
-        made = (ws3 / ".cf" / "config.toml").read_text(encoding="utf-8")
-        check(p.returncode == 0 and "外す: docs" in p.stdout and "検索するフォルダを替えました(外した: docs" in p.stdout
-              and "索引ができました" in p.stdout and "root = 'docs'" not in made and "root = 'engine'" in made
-              and (ws3 / ".cf" / "config.toml.bak").is_file(),
-              "/context-index が、検索するフォルダを選び直させ、設定の source だけを書き直して、索引を作り直す",
+        check(p.returncode == 0 and "外す: docs" in p.stdout and "検索するフォルダを替えます(外す: docs" in p.stdout
+              and "索引ができました" in p.stdout and stored_roots(ws3) == ["engine"]
+              and not (ws3 / ".cf" / "config.toml").exists(),
+              "/context-index が、検索するフォルダを選び直させ、索引に持たせた設定の source だけを替えて、索引を作り直す",
               p.stdout + p.stderr)
         # 索引の無い作業フォルダで用意をすると、終わりに、続けて索引を作るかを尋ねる(初めの値は「索引を作る」)
         ws4 = work / "workspace4"

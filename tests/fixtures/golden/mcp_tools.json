@@ -1,7 +1,7 @@
 [
  {
   "name": "search",
-  "description": "Find where something is implemented or documented in this workspace. Searches a local index of the code and design docs by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, text and the other names in the same file. Call it before grep, unless the question already names the exact identifier; then, before answering, check the related names that matter.",
+  "description": "Find where something is implemented or documented. Searches local indexes of the code and design docs by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, text and the other names in the same file. Call it before grep, unless the question already names the exact identifier; then, before answering, check the related names that matter.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -27,6 +27,18 @@
     "source_id": {
      "type": "string",
      "description": "Limit to one source (see status)."
+    },
+    "directory": {
+     "type": "string",
+     "description": "Target directory (relative to the workspace, or absolute)."
+    },
+    "directories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "description": "Several target directories."
     }
    },
    "required": [
@@ -41,10 +53,48 @@
  },
  {
   "name": "status",
-  "description": "Index version, sources, passage counts and build time.",
+  "description": "Index version, sources, passage counts and build time; pass `directory` for another index.",
   "inputSchema": {
    "type": "object",
-   "properties": {},
+   "properties": {
+    "directory": {
+     "type": "string",
+     "description": "Target directory (relative to the workspace, or absolute)."
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "references",
+  "description": "List indexes under external, with keyword hints for choosing which to search.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Optional English terms or identifiers for keyword hints."
+    },
+    "directory": {
+     "type": "string",
+     "description": "Parent directory; default is workspace/external."
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Page offset, default 0."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30,
+     "description": "Page size, default 20."
+    }
+   },
    "additionalProperties": false
   },
   "annotations": {

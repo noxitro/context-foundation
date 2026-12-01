@@ -1,12 +1,12 @@
 // lib.mjs の単体テスト(node --test。tests/test_plugin.py から流す)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  chooseFallback, commandHandler, dataHome, escapeMarkdown, failureMessage, findConfig, folderChoices, folderSchema, hasLocalVenv, indexFile, MAX_FOLDER_CHOICES, pickedFolders, WHOLE_WORKSPACE, initSources, joinOptions, keywordOnly, lastCwd, loadSdk, logTail,
+  chooseFallback, commandHandler, dataHome, escapeMarkdown, failureMessage, findConfig, folderChoices, folderSchema, hasLocalVenv, indexFile, isStoredConfig, MAX_FOLDER_CHOICES, pickedFolders, WHOLE_WORKSPACE, initSources, joinOptions, keywordOnly, lastCwd, loadSdk, logTail,
   makeNotifier, modelFolderPrompt, modelFolderSchema, modelMissing, modelUseResult, parseIndexArgs, pickedModelFolder, parseProgress, parseSetupProgress, planIndex, pluginRoot, progressNote, repairCommand,
   ACCEL_RETRY, accelPrompt, accelSchema, askAccel, choiceSchema, modelNotUsedReason, REINDEX_AFTER_MODEL, setupStartText, setupWhat, CPU_CHOICE, pickedYes, SETUP_NO, SETUP_YES, currentModelFolder, GPU_CHOICE, modelChoice, modelStepPrompt, pickedAccel, setupArgs, setupConfirmText,
   setupStatus, setupSteps, SDK_NAMES, setupFailureMessage, setupProgressNote, setupRuntimeFolder, splitArgs, wantDialog, workspaceOf,
@@ -75,6 +75,26 @@ test("findConfig は CF_CONFIG を先に見る(ctxf.py の find_config と同じ
   assert.equal(workspaceOf(join(flat, "config.toml")), flat);
 });
 
+test("設定を索引に持たせた作業フォルダ(.cf\\index.db だけ)も、設定として見つける", () => {
+  const root = tree();
+  const db = join(root, "ws", ".cf", "index.db");
+  mkdirSync(join(root, "ws", ".cf"));
+  writeFileSync(db, "");
+  assert.equal(findConfig(join(root, "ws", "sub")), db);
+  assert.equal(workspaceOf(db), join(root, "ws"));
+  assert.equal(isStoredConfig(db), true);
+  assert.equal(isStoredConfig(join(root, "indexed", ".cf", "config.toml")), false);
+  assert.equal(indexFile(db), db);                                           // 設定が索引そのもの
+  // 同じ .cf に両方あれば config.toml が先(ctxf.py の find_config と同じ)
+  const both = join(root, "indexed", ".cf");
+  writeFileSync(join(both, "index.db"), "");
+  assert.equal(findConfig(join(root, "indexed")), join(both, "config.toml"));
+  // CF_CONFIG は、索引のファイルでも、それを持つフォルダ(作業フォルダか .cf)でも指せる
+  assert.equal(findConfig(root, { CF_CONFIG: db }), db);
+  assert.equal(findConfig(root, { CF_CONFIG: join(root, "ws") }), db);
+  assert.equal(findConfig(root, { CF_CONFIG: join(root, "ws", ".cf") }), db);
+});
+
 test("indexFile は [index] path を読む(無ければ index.db)", () => {
   const cfg = join("W", ".cf", "config.toml");
   const at = (name) => join("W", ".cf", name);
@@ -96,6 +116,13 @@ test("planIndex: 設定があれば作り直し、無ければフォルダを並
   assert.deepEqual(planIndex("", join(root, "indexed", "deep")), { action: "index", workspace: join(root, "indexed"), config, full: false });
   assert.deepEqual(planIndex("full", join(root, "indexed")), { action: "index", workspace: join(root, "indexed"), config, full: true });
   assert.match(planIndex("Engine", join(root, "indexed")).error, /設定がすでにあります/);  // 設定を黙って書き換えない
+  // 設定を索引に持たせた作業フォルダ: その索引を作り直す。フォルダを替えるのは、index --reconfigure
+  const db = join(root, "ws", ".cf", "index.db");
+  mkdirSync(join(root, "ws", ".cf"));
+  writeFileSync(db, "");
+  assert.deepEqual(planIndex("", join(root, "ws", "sub")), { action: "index", workspace: join(root, "ws"), config: db, full: false });
+  assert.match(planIndex("Engine", join(root, "ws")).error, /索引がすでにあります.*--reconfigure/);
+  rmSync(join(root, "ws", ".cf"), { recursive: true });
   const ws = join(root, "ws");
   assert.deepEqual(planIndex("", ws), { action: "choose", workspace: ws, full: false });
   assert.deepEqual(planIndex("full", ws), { action: "choose", workspace: ws, full: true });
@@ -450,6 +477,11 @@ test("確かめの文: 初めての索引は入れるフォルダ・置き場・
   // 控えの名前は、設定ファイルの名前に .bak(CF_CONFIG で別の名前の設定を使っているとき)
   assert.match(changeConfirmText(2, 2, { ...plan, backup: "D:\\cfg\\my.toml.bak" }), /前の設定は my\.toml\.bak に残します/);
   assert.doesNotMatch(changeConfirmText(2, 2, { ...plan, remove: [] }), /- 外す/);
+  // 設定を索引に持たせているとき: 書き直す設定ファイルも控えも無い
+  const stored = { ...plan, config: "C:\\w\\.cf\\index.db" };
+  assert.match(changeConfirmText(2, 2, stored), /索引\(C:\\w\\\.cf\\index\.db\)に持たせた設定の検索するフォルダだけを替えます/);
+  assert.doesNotMatch(changeConfirmText(2, 2, stored), /\.bak|\[\[source\]\]/);
+  assert.equal(changedText(plan, true), "検索するフォルダを替えます(足す: Tools、外す: D:\\shared\\docs)。\n");
   assert.equal(changedText({ ...plan, add: [], remove: [] }), "");
   assert.equal(changedText({ ...plan, result: "changed", backup: "C:\\w\\.cf\\config.toml.bak" }),
     "検索するフォルダを替えました(足した: Tools、外した: D:\\shared\\docs。前の設定: C:\\w\\.cf\\config.toml.bak)。\n");

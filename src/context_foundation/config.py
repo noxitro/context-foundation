@@ -1,9 +1,10 @@
-"""設定ファイル(.cf/config.toml)の読み込みと、置き場所の探し方。
+"""設定(.cf/index.db 内、または旧形式の .cf/config.toml)の読み込みと探索。
 
 設定と索引は、作業フォルダの `.cf` フォルダに置く。探し方は次の順:
   1. 引数で渡されたパス(`--config`。ファイルか、`.cf` フォルダか、その親フォルダ)
   2. 環境変数 `CF_CONFIG`
-  3. 作業フォルダから親へさかのぼって、最初に見つかった `.cf/config.toml`
+  3. 作業フォルダから親へさかのぼって、最初に見つかった `.cf/config.toml` または `.cf/index.db`
+     同じ `.cf` に両方ある場合は、旧形式との互換のため `config.toml` を優先する
 
 git には頼らない(Perforce などの作業フォルダでも同じ)。
 """
@@ -11,8 +12,10 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
+import stat
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 CONFIG_DIR_NAME = ".cf"
@@ -42,6 +45,7 @@ class IndexConfig:
     max_file_bytes: int = 1_000_000
     max_line_chars: int = 5_000        # これより長い行があるファイルは、生成物(minify など)として除く
     skip_generated: bool = True
+    auto_update: bool = True           # Copilot のセッションの始まりに、差分更新を裏で流す(0.4.6 から)
 
 
 @dataclass
@@ -121,14 +125,15 @@ def _resolve_explicit(explicit: str) -> Path:
     if p.is_file():
         return p.resolve()
     if p.is_dir():
-        for cand in (p / CONFIG_FILE_NAME, p / CONFIG_DIR_NAME / CONFIG_FILE_NAME):
+        for cand in (p / CONFIG_FILE_NAME, p / INDEX_FILE_NAME,
+                     p / CONFIG_DIR_NAME / CONFIG_FILE_NAME, p / CONFIG_DIR_NAME / INDEX_FILE_NAME):
             if cand.is_file():
                 return cand.resolve()
-    raise ConfigError(f"設定ファイルが見つかりません: {explicit}")
+    raise ConfigError(f"設定または索引が見つかりません: {explicit}")
 
 
 def find_config(explicit: str | None = None, start: str | os.PathLike | None = None) -> Path | None:
-    """設定ファイルの場所を返す。見つからなければ None(explicit を渡して見つからなければ ConfigError)。"""
+    """設定または索引の場所を返す。explicit を渡して見つからなければ ConfigError。"""
     if explicit:
         return _resolve_explicit(explicit)
     env = os.environ.get("CF_CONFIG")
@@ -136,9 +141,10 @@ def find_config(explicit: str | None = None, start: str | os.PathLike | None = N
         return _resolve_explicit(env)
     d = Path(start or os.getcwd()).resolve()
     while True:
-        cand = d / CONFIG_DIR_NAME / CONFIG_FILE_NAME
-        if cand.is_file():
-            return cand
+        for name in (CONFIG_FILE_NAME, INDEX_FILE_NAME):
+            cand = d / CONFIG_DIR_NAME / name
+            if cand.is_file():
+                return cand
         if d.parent == d:
             return None
         d = d.parent
@@ -182,12 +188,29 @@ def _check_keys(table: dict, allowed: set[str], where: str) -> None:
         raise ConfigError(f"設定 [{where}] に知らない項目があります: {', '.join(unknown)}")
 
 
-def _index_file(value: str, cf_dir: Path) -> Path:
+def _reject_path_link(path: Path) -> None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & \
+            getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+        raise ConfigError(f"参照一覧ではリンクやリパースポイントを読みません: {path}")
+
+
+def _index_file(value: str, cf_dir: Path, *, reject_links: bool = False) -> Path:
     """[index] path を確かめる。索引は .cf の中にだけ置ける(作業フォルダの外のファイルを、索引で上書きしないため)。"""
     p = Path(value)
     parts = Path(os.path.normpath(value)).parts if value else ()
     if not parts or p.is_absolute() or p.drive or p.root or ".." in parts:
         raise ConfigError(f"[index] path は .cf の中のファイル名にしてください(絶対パスと .. は使えません): {value!r}")
+    if reject_links:
+        if ".." in p.parts:
+            raise ConfigError("[index] path に .. を含む索引は参照一覧では読みません")
+        current = cf_dir
+        for part in p.parts:
+            current = current / part
+            _reject_path_link(current)
     target = cf_dir / p
     try:
         inside = target.parent.resolve().is_relative_to(cf_dir.resolve())
@@ -198,8 +221,97 @@ def _index_file(value: str, cf_dir: Path) -> Path:
     return p
 
 
-def load_config(path: str | os.PathLike) -> Config:
+def config_data(cfg: Config) -> dict:
+    """設定を索引に保存できる形にする。作業フォルダ内の source は移動に備えて相対パスにする。"""
+    sources = []
+    for source in cfg.sources:
+        data = asdict(source)
+        try:
+            data["root"] = str(source.root.relative_to(cfg.workspace)) or "."
+        except ValueError:
+            data["root"] = str(source.root)
+        sources.append(data)
+    index = asdict(cfg.index)
+    index["path"] = str(index["path"])
+    embedding = {key: value for key, value in asdict(cfg.embedding).items() if value is not None}
+    return {"source": sources, "index": index, "chunk": asdict(cfg.chunk),
+            "embedding": embedding, "search": asdict(cfg.search)}
+
+
+def new_config(workspace: Path, folders: list[str]) -> Config:
+    workspace = Path(workspace).resolve()
+    if not workspace.is_dir():
+        raise ConfigError(f"作業フォルダがありません: {workspace}")
+    used: set[str] = set()
+    sources = []
+    picked: list[Path] = []
+    for raw in folders:
+        path = Path(raw).expanduser()
+        # リンク・ジャンクションは解決しない(external/Engine のようなものを、そのパスで持つ)
+        path = Path(os.path.normpath(workspace / path if not path.is_absolute() else path))
+        if not path.is_dir():
+            raise ConfigError(f"フォルダがありません: {path}")
+        sid = source_id_for(path, used)
+        used.add(sid)
+        sources.append(SourceConfig(sid, path))
+        picked.append(path)
+    if not sources:
+        raise ConfigError("検索するフォルダを指定してください")
+    # 渡したフォルダの中のリンク・ジャンクションは、索引づくりがたどらないので、それを root にした source に足す
+    for sid, root in linked_sources(picked, workspace, used):
+        sources.append(SourceConfig(sid, Path(os.path.normpath(workspace / root))))
+    return Config(workspace / CONFIG_DIR_NAME / INDEX_FILE_NAME, workspace, sources)
+
+
+def apply_overrides(cfg: Config, settings: list[str]) -> Config:
+    """Apply TOML-valued SECTION.KEY=VALUE overrides to a copy of the saved settings."""
+    data = config_data(cfg)
+    for setting in settings:
+        key, separator, raw = setting.partition("=")
+        section, dot, name = key.strip().partition(".")
+        if not separator or not dot or not section or not name or not raw.strip():
+            raise ConfigError(f"--set は SECTION.KEY=VALUE の形で指定してください: {setting!r}")
+        source_id, _, source_key = name.rpartition(".")
+        try:
+            # source は source.<ID>.<設定名>=値。ID に "." があっても、設定名は最後の "." の後ろ
+            value = (tomllib.loads(f"value = {raw.strip()}") if section == "source"
+                     else tomllib.loads(f"{name} = {raw.strip()}"))
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"--set の値が TOML として読めません({setting!r}): {e}") from e
+        if section == "source":
+            if not source_id:
+                raise ConfigError(f"--set の source は source.<ID>.<設定名>=値 の形で指定してください: {setting!r}")
+            source = next((row for row in data["source"] if row["id"] == source_id), None)
+            if source is None:
+                raise ConfigError(f"--set の source ID がありません: {source_id}")
+            if source_key not in {"root", "include", "exclude", "default_excludes"}:
+                raise ConfigError(f"--set で変更できない source 設定です: {source_key}")
+            source[source_key] = value["value"]
+        elif section in {"index", "chunk", "embedding", "search"}:
+            if section == "index" and name == "path":
+                raise ConfigError("--set では索引の保存場所(index.path)を変更できません")
+            data.setdefault(section, {}).update(value)
+        else:
+            raise ConfigError(f"--set の設定区分が不正です: {section}")
+    return _config_from_data(data, cfg.config_path)
+
+
+def load_config(path: str | os.PathLike, *, reject_index_links: bool = False) -> Config:
     path = Path(path).resolve()
+    if path.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        from .store import IndexError_, load_meta
+
+        try:
+            metadata = load_meta(path)
+        except (IndexError_, sqlite3.Error, OSError, ValueError, TypeError) as e:
+            raise ConfigError(f"索引の設定を読めません({path}): {e}") from e
+        stored = metadata.get("config")
+        if not isinstance(stored, dict) or stored.get("version") != 1 or not isinstance(stored.get("data"), dict):
+            raise ConfigError(f"索引に設定がありません: {path}。以前の .cf/config.toml を戻してください")
+        cfg = _config_from_data(stored["data"], path, reject_index_links=reject_index_links)
+        if cfg.index_path.resolve() != path:
+            raise ConfigError(f"索引に記録されたパスが実際の索引と違います: {path}")
+        return cfg
     try:
         # 先頭の BOM は読み飛ばす(Windows のメモ帳や PowerShell 5.1 が、UTF-8 で保存すると付ける。TOML は BOM を認めない)
         with open(path, "rb") as f:
@@ -212,7 +324,10 @@ def load_config(path: str | os.PathLike) -> Config:
         raise ConfigError(f"設定ファイルが UTF-8 ではありません({path})。UTF-8 で保存し直してください") from None
     except OSError as e:
         raise ConfigError(f"設定ファイルを開けません({path}): {e.strerror or e}") from None
+    return _config_from_data(data, path, reject_index_links=reject_index_links)
 
+
+def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = False) -> Config:
     _check_keys(data, {"source", "index", "chunk", "embedding", "search"}, "全体")
     cf_dir = path.parent
     workspace = cf_dir.parent if cf_dir.name == CONFIG_DIR_NAME else cf_dir
@@ -246,12 +361,13 @@ def load_config(path: str | os.PathLike) -> Config:
     cfg = Config(config_path=path, workspace=workspace, sources=sources)
 
     t = data.get("index", {})
-    _check_keys(t, {"path", "max_file_bytes", "max_line_chars", "skip_generated"}, "index")
+    _check_keys(t, {"path", "max_file_bytes", "max_line_chars", "skip_generated", "auto_update"}, "index")
     cfg.index = IndexConfig(
-        path=_index_file(_take(t, "path", str, INDEX_FILE_NAME), cf_dir),
+        path=_index_file(_take(t, "path", str, INDEX_FILE_NAME), cf_dir, reject_links=reject_index_links),
         max_file_bytes=_take(t, "max_file_bytes", int, 1_000_000),
         max_line_chars=_take(t, "max_line_chars", int, 5_000),
-        skip_generated=_take(t, "skip_generated", bool, True))
+        skip_generated=_take(t, "skip_generated", bool, True),
+        auto_update=_take(t, "auto_update", bool, True))
 
     t = data.get("chunk", {})
     _check_keys(t, {"max_bytes", "min_bytes", "line_window", "macro_hints", "attribute_macros"}, "chunk")
@@ -449,6 +565,9 @@ def config_template(sources: list[tuple[str, str]], embedding_enabled: bool = Tr
     for sid, root in sources:
         out += _source_block(sid, root)
     out += [
+        "[index]",
+        "# auto_update = false   # Copilot のセッションの始まりに、索引の差分更新を裏で流さない(既定は流す)",
+        "",
         "[embedding]",
         f"enabled = {'true' if embedding_enabled else 'false'}        # false にすると keyword(BM25)だけで動く",
         "",

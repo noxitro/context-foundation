@@ -34,7 +34,7 @@ def answers(monkeypatch, tmp_path):
     return queue
 
 
-def test_index_wizard_writes_config_and_builds_the_index(answers, tmp_path, capsys):
+def test_index_wizard_builds_the_index_without_a_config_file(answers, tmp_path, capsys):
     ws = tmp_path / "work"
     shutil.copytree(CORPUS / "engine", ws / "engine")
     outside = tmp_path / "elsewhere" / "design docs"
@@ -46,15 +46,14 @@ def test_index_wizard_writes_config_and_builds_the_index(answers, tmp_path, caps
         "",                      # 終わり(埋め込みモデルは尋ねずに取得しない → keyword だけ)
     ]
     assert wizard_main(Namespace(action="index")) == 0
-    cfg = load_config(ws / ".cf" / "config.toml")
+    cfg = load_config(ws / ".cf" / "index.db")
     assert [(s.id, s.root) for s in cfg.sources] == [("engine", ws / "engine"), ("docs", outside)]
-    text = (ws / ".cf" / "config.toml").read_text(encoding="utf-8")
-    assert "root = 'engine'" in text                   # 作業フォルダの中は、相対パスで書く
+    assert not (ws / ".cf" / "config.toml").exists()
     assert (ws / ".cf" / ".gitignore").read_text(encoding="utf-8") == "*\n"
     s = Searcher.from_config(cfg)
     assert s.status()["modes"] == ["keyword"] and s.status()["stats"]["files"] == 11
     out = capsys.readouterr().out
-    assert "keyword(BM25)だけの検索になります" in out and "設定を書きました" in out
+    assert "keyword(BM25)だけの検索になります" in out and "設定は索引に保存します" in out
 
     # 2 回目は、設定があるので、作り直すかだけを尋ねる
     answers += ["", "n"]
@@ -73,9 +72,11 @@ def test_index_wizard_keeps_a_linked_folder_as_typed(answers, tmp_path):
         pytest.skip(f"ここではフォルダのリンクを作れない: {e}")
     answers += [str(ws), str(ws / "external" / "Engine"), "", ""]
     assert wizard_main(Namespace(action="index")) == 0
-    cfg = load_config(ws / ".cf" / "config.toml")
+    cfg = load_config(ws / ".cf" / "index.db")
     assert [(s.id, s.root) for s in cfg.sources] == [("Engine", ws / "external" / "Engine")]
-    assert f"root = '{Path('external') / 'Engine'}'" in (ws / ".cf" / "config.toml").read_text(encoding="utf-8")
+    assert not (ws / ".cf" / "config.toml").exists()
+    from context_foundation.config import config_data
+    assert config_data(cfg)["source"][0]["root"] == str(Path("external") / "Engine")
 
 
 def test_index_wizard_adds_linked_folders_inside_the_entered_ones(answers, tmp_path, capsys):
@@ -89,7 +90,7 @@ def test_index_wizard_adds_linked_folders_inside_the_entered_ones(answers, tmp_p
         pytest.skip(f"ここではフォルダのリンクを作れない: {e}")
     answers += [str(ws), str(ws), "", ""]   # 作業フォルダ、検索したいフォルダ(作業フォルダ全体)、呼び名、終わり
     assert wizard_main(Namespace(action="index")) == 0
-    cfg = load_config(ws / ".cf" / "config.toml")
+    cfg = load_config(ws / ".cf" / "index.db")
     assert [(s.id, s.root) for s in cfg.sources] == [("work", ws), ("Engine", ws / "external" / "Engine")]
     assert "source Engine として足しました" in capsys.readouterr().out
 
