@@ -530,6 +530,15 @@ def test_hook_does_not_start_twice(hook, monkeypatch, capsys):
     assert len(FakePopen.started) == 1
 
 
+def test_hook_recognizes_a_live_lock_with_a_long_identity(hook, monkeypatch, capsys, sleeper):
+    mod, ws = hook
+    identity = "linux:" + "0123abcd-" * 4 + "0123:987654321"
+    monkeypatch.setattr(mod, "_process_start_id", lambda pid: identity)
+    (ws / ".cf" / "auto-index.lock").write_text(f"{sleeper().pid}|{identity}", encoding="ascii")
+    _session_start(monkeypatch, mod, ws, capsys)
+    assert not FakePopen.started
+
+
 def test_hook_does_not_start_while_a_lock_is_held(hook, monkeypatch, capsys, sleeper):
     mod, ws = hook
     (ws / ".cf" / "auto-index.lock").write_text(str(sleeper().pid), encoding="ascii")

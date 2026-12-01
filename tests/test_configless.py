@@ -148,7 +148,7 @@ def test_snapshot_reference_keeps_external_source_after_removal(tmp_path):
         error, text = server.tool("references", {"query": "SnapshotNeedle"})
         assert not error and "ref-app" in text and "change-123" in text
         error, text = server.tool("search", {
-            "query": "SnapshotNeedle", "directory": "external\\ref-app", "mode": "keyword"})
+            "query": "SnapshotNeedle", "directory": "external/ref-app", "mode": "keyword"})
         assert not error and "design.md" in text and "change-123" in text
     finally:
         server.close()

@@ -450,7 +450,7 @@ def _auto_index_lock_held(lock):
     try:
         age = time.time() - os.path.getmtime(lock)
         with open(lock, "rb") as f:
-            text = f.read(32).decode("ascii", "replace").strip()
+            text = f.read(256).decode("ascii", "replace").strip()
     except FileNotFoundError:
         return False
     except OSError:
