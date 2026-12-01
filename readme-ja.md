@@ -643,7 +643,8 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
   できます(`ctxf` の呼び方は上の「コマンド」):
 
   ```powershell
-  ctxf index --workspace .\external\ref-app1 E:\checkout\ref-app1 --snapshot --revision "branch-A@12345"
+  ctxf index --workspace .\external\ref-app1 E:\checkout\ref-app1 `
+    --snapshot --revision "branch-A@12345"
   ```
 
   この例では `.cf` は `sandbox\external\ref-app1` に残り、ソース側を
