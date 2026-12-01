@@ -1,8 +1,9 @@
 """埋め込み(意味検索のベクトル)を、手元の CPU で計算する。
 
 - モデルは ONNX の形のものを onnxruntime で動かす(PyTorch は使わない)。外部の API は呼ばない
-- モデルの取得は、明示的に頼まれたときだけ(`ctxf model download`、索引づくりの `--download`)。
-  検索のときには取得しない。モデルが無ければ、呼び出し側が keyword だけに切り替える
+- モデルの取得は、利用者が明示的に頼んだときだけ(`ctxf model download`、索引づくりの `--download`)。
+  setup・検索・索引づくりでは取得しない(PyPI の外の OSS なので、使ってよいかは利用者の環境で確かめる)。
+  モデルが無ければ「インストールされていません」と知らせ、呼び出し側が keyword だけに切り替える
 - モデルは設定で差し替えられる。既定の候補は、下の MODEL_PRESETS(入手先・版・ライセンス・大きさを固定)
 - 索引づくりの埋め込みは、入っている onnxruntime に GPU の実行先があれば、GPU で計算する(GPU_PROVIDERS)。
   検索のときの質問の埋め込みは、いつも CPU(短い文 1 つなので速さは変わらず、GPU のセッションは作るのが遅い)
@@ -13,7 +14,7 @@ import hashlib
 import json
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,56 @@ from .config import EmbeddingConfig
 
 class ModelUnavailable(Exception):
     """モデルが手元に無い・読めない。文面は利用者に見せる。"""
+
+
+class EmbedRunError(RuntimeError):
+    """埋め込みの計算(モデルの実行)が誤りになった。文面は、わけを 1 行にしたもの(利用者に見せる)。"""
+
+
+ERROR_TEXT_LIMIT = 500
+
+
+def error_text(e: BaseException) -> str:
+    """誤りのわけを、1 行の文にして返す。
+
+    onnxruntime は、OS が返した誤りの文を UTF-8 として読む。Windows の文は、その PC の文字コード(日本語の
+    Windows なら cp932)なので、読めずに UnicodeDecodeError になり、もとのわけが見えなくなる(DirectML の実行の
+    誤りで起きた)。そのときは、UnicodeDecodeError が持っている元のバイト列を、その PC の文字コードで読み直す。
+    """
+    raw = getattr(e, "object", None)
+    if isinstance(e, UnicodeDecodeError) and isinstance(raw, (bytes, bytearray)):
+        import locale
+        try:
+            text = bytes(raw).decode("mbcs" if os.name == "nt" else locale.getpreferredencoding(False), "replace")
+        except LookupError:
+            text = bytes(raw).decode("utf-8", "replace")
+    elif isinstance(e, EmbedRunError):
+        text = str(e)                      # すでに、わけを 1 行にしてある(型の名前は足さない)
+    else:
+        text = f"{type(e).__name__}: {e}"
+    text = " ".join(text.split())
+    if len(text) <= ERROR_TEXT_LIMIT:
+        return text
+    # 頭と末尾を残す(DirectML の誤りの文は、頭に場所、末尾に誤りの番号と OS の文が来る)
+    head = ERROR_TEXT_LIMIT // 3
+    return text[:head] + "…" + text[-(ERROR_TEXT_LIMIT - head):]
+
+
+def _why(e: BaseException) -> str:
+    """誤りのわけの 1 行目(知らせに添える短い形)。"""
+    if isinstance(e, EmbedRunError):
+        return str(e)
+    first = (str(e).strip().splitlines() or [""])[0][:200]
+    return f"{type(e).__name__}: {first}"
+
+
+def _join_reasons(reasons: list[str]) -> str:
+    """続けて起きた誤りのわけを、起きた順に並べる(同じ文は 1 度だけ)。始めのわけを、後のわけで消さない。"""
+    seen: list[str] = []
+    for r in reasons:
+        if r and r not in seen:
+            seen.append(r)
+    return " → ".join(seen)
 
 
 @dataclass(frozen=True)
@@ -89,6 +140,7 @@ class ModelSpec:
     files: dict[str, tuple[int, str]]
     model_dir: str                 # 利用者が置いたフォルダ(空なら取得先のキャッシュ)
     cache_dir: str
+    model_dir_source: str = ""     # model_dir の出どころ: "config"([embedding] model_dir)/ "user"(`model use`)
 
 
 def data_home() -> Path:
@@ -112,22 +164,129 @@ def default_cache_dir() -> Path:
     return Path.home() / ".cache" / "context-foundation" / "models"     # 0.1 と同じ場所(Windows 以外)
 
 
-def resolve_model(cfg: EmbeddingConfig) -> ModelSpec:
-    name = cfg.model or DEFAULT_MODEL
+USER_SETTINGS_FILE = "settings.json"
+USE_HINT = 'model use "<フォルダ>"'
+
+
+def user_settings_path() -> Path:
+    """利用者ごとの設定(どの作業フォルダにも効く)。`model use` で覚えたモデルの名前・フォルダ・ONNX のファイルを
+    書く。環境変数 CF_SETTINGS で、ファイルの場所を変えられる(テストが、利用者の設定を読まないため)。"""
+    env = os.environ.get("CF_SETTINGS")
+    return Path(env) if env else data_home() / USER_SETTINGS_FILE
+
+
+class SettingsUnreadable(ModelUnavailable):
+    """利用者ごとの設定のファイルが、読めない形になっている。上書きしない。"""
+
+
+def _read_user_settings(strict: bool = False) -> dict:
+    """利用者ごとの設定。無ければ {}。壊れていれば、strict なら SettingsUnreadable、そうでなければ {}
+    (検索や索引づくりは、設定が無いものとして動く。書き換えるときだけ止める)。"""
+    path = user_settings_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        if strict:
+            raise SettingsUnreadable(f"利用者ごとの設定 {path} を読めません({e})") from None
+        return {}
+    try:
+        d = json.loads(text)
+    except ValueError:
+        d = None
+    if not isinstance(d, dict):
+        if strict:
+            raise SettingsUnreadable(f"利用者ごとの設定 {path} が JSON の形ではないので、上書きしません。"
+                                     "中身を直すか、ファイルを消してから、もう一度実行してください")
+        return {}
+    return d
+
+
+def _str_map(d: dict, key: str) -> dict[str, str]:
+    m = d.get(key)
+    if not isinstance(m, dict):
+        return {}
+    return {k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, str) and v}
+
+
+def user_model_dirs() -> dict[str, str]:
+    """`model use` で覚えた、モデルの名前 → 手元のフォルダ。"""
+    return _str_map(_read_user_settings(), "model_dirs")
+
+
+def user_model(st: dict | None = None) -> str:
+    """`model use` で最後に選んだモデルの名前(作業フォルダの設定に model が無いときに使う)。既定の候補のモデル
+    だけ(ほかのモデルは、作業フォルダの設定の pooling などが要る)。無ければ ""。"""
+    st = _read_user_settings() if st is None else st
+    name = st.get("model")
+    ok = isinstance(name, str) and name in MODEL_PRESETS and name in _str_map(st, "model_dirs")
+    return name if ok else ""
+
+
+def save_user_model_dir(name: str, folder: str | None, onnx_file: str = "") -> Path:
+    """モデル name の手元のフォルダを覚え、使うモデルにする(folder が None なら忘れる)。onnx_file は、既定と
+    違う名前の ONNX を使うとき(フォルダからの相対パス)。書いた設定ファイルの場所を返す。"""
+    st = _read_user_settings(strict=True)
+    dirs, onnx = _str_map(st, "model_dirs"), _str_map(st, "onnx_files")
+    if folder is None:
+        dirs.pop(name, None)
+        onnx.pop(name, None)
+        if st.get("model") == name:
+            st.pop("model")
+    else:
+        dirs[name] = folder
+        if onnx_file:
+            onnx[name] = onnx_file
+        else:
+            onnx.pop(name, None)
+        if name in MODEL_PRESETS:      # 既定の候補でないモデルは、作業フォルダの設定(pooling など)が要るので選ばない
+            st["model"] = name
+    st["model_dirs"], st["onnx_files"] = dirs, onnx
+    path = user_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def resolve_model(cfg: EmbeddingConfig, user_settings: bool = True) -> ModelSpec:
+    """設定([embedding])と既定値から、使うモデルを決める。
+
+    - モデル: 設定の model、`model use` で選んだモデル(設定に model_dir も onnx_file も無いときだけ)、既定の
+      モデルの順
+    - フォルダ: 設定の model_dir、`model use` で覚えたフォルダ、取得先のキャッシュの順
+    - ONNX のファイル: 設定の onnx_file、`model use` で覚えたもの(フォルダの設定が無いときだけ)、既定の順
+
+    user_settings が False なら、`model use` で覚えたものを読まない(`model use` が、覚え直すモデルを決めるとき)。"""
+    st = _read_user_settings() if user_settings else {}
+    dirs = _str_map(st, "model_dirs")
+    # 設定がフォルダか ONNX を名指ししているときは、そのモデルは設定の model(無ければ既定のモデル)。`model use` で
+    # 選んだモデルの設定(pooling・接頭辞・ファイルの名前)を、別のモデルのフォルダに当てない
+    chosen = "" if cfg.model_dir or cfg.onnx_file else user_model(st)
+    name = cfg.model or chosen or DEFAULT_MODEL
     p = MODEL_PRESETS.get(name)
-    if p is None and not (cfg.pooling and (cfg.model_dir or cfg.onnx_file)):
+    model_dir, source = cfg.model_dir, ("config" if cfg.model_dir else "")
+    user_onnx = ""
+    if not model_dir:
+        model_dir = dirs.get(name, "")
+        source = "user" if model_dir else ""
+        user_onnx = _str_map(st, "onnx_files").get(name, "") if model_dir else ""
+    onnx_file = cfg.onnx_file or user_onnx
+    if p is None and not (cfg.pooling and (model_dir or onnx_file)):
         raise ModelUnavailable(
             f"モデル {name} は既定の候補にありません。[embedding] に pooling(cls / mean)と、"
             "onnx_file か model_dir を書いてください")
     return ModelSpec(
         name=name, repo=p.repo if p else name, revision=cfg.revision or (p.revision if p else "main"),
-        onnx_file=cfg.onnx_file or (p.onnx_file if p else "onnx/model.onnx"),
+        onnx_file=onnx_file or (p.onnx_file if p else "onnx/model.onnx"),
         tokenizer_file=p.tokenizer_file if p else "tokenizer.json",
         pooling=cfg.pooling or (p.pooling if p else "mean"),
         query_prefix=cfg.query_prefix if cfg.query_prefix is not None else (p.query_prefix if p else ""),
         passage_prefix=cfg.passage_prefix if cfg.passage_prefix is not None else (p.passage_prefix if p else ""),
         max_tokens=cfg.max_tokens, dim=p.dim if p else 0, license=p.license if p else "",
-        files=dict(p.files) if p else {}, model_dir=cfg.model_dir, cache_dir=cfg.cache_dir)
+        files=dict(p.files) if p else {}, model_dir=model_dir, cache_dir=cfg.cache_dir, model_dir_source=source)
 
 
 def model_folder(spec: ModelSpec) -> Path:
@@ -144,11 +303,18 @@ def model_files(spec: ModelSpec) -> tuple[Path, Path]:
     if not onnx.is_file() and (folder / Path(spec.onnx_file).name).is_file():
         onnx = folder / Path(spec.onnx_file).name     # フォルダの直下に置かれた場合
     missing = [str(x) for x in (onnx, tok) if not x.is_file()]
+    if missing and spec.model_dir_source == "user":
+        redo = command_hint(USE_HINT)
+        raise ModelUnavailable(
+            f"`model use` で覚えたフォルダ {folder} に、埋め込みモデルのファイルがありません: " + ", ".join(missing) +
+            f"\nフォルダを確かめて `{redo}` をやり直すか、"
+            f"`{command_hint('model forget')}` で外してください。モデル無しでも keyword(BM25)の検索は使えます")
     if missing:
         raise ModelUnavailable(
-            "埋め込みモデルが手元にありません: " + ", ".join(missing) +
-            f"\n取得するには `{command_hint('model download')}`。"
-            "モデル無しでも keyword(BM25)の検索は使えます")
+            "埋め込みモデルがインストールされていません: " + ", ".join(missing) +
+            "\nこのモデルは PyPI の外の OSS なので、setup では入れません。入手先とライセンスを確かめ、この PC で"
+            f"使ってよければ `{command_hint('model download')}` で取得します。すでに手元にあれば "
+            f"`{command_hint(USE_HINT)}` でそのフォルダを指定します。モデル無しでも keyword(BM25)の検索は使えます")
     return onnx, tok
 
 
@@ -178,6 +344,15 @@ def download_model(spec: ModelSpec, log=print) -> Path:
 
     送るのは、取得するファイルの名前だけ(利用者のソースや質問は送らない)。
     """
+    if spec.model_dir_source == "user":
+        try:
+            model_files(spec)
+            log(f"`model use` で指定したフォルダにあります: {spec.model_dir}")
+            return Path(spec.model_dir)
+        except ModelUnavailable:
+            pass
+        raise ModelUnavailable(f"`model use` で手元のフォルダ({spec.model_dir})を使うように覚えているので、取得しません。"
+                               f"取得するときは、先に `{command_hint('model forget')}` で外してください")
     if spec.model_dir:
         raise ModelUnavailable("[embedding] model_dir を指定しているときは、取得しません(そのフォルダに置いてください)")
     from huggingface_hub import hf_hub_download
@@ -208,6 +383,152 @@ def download_model(spec: ModelSpec, log=print) -> Path:
     return folder
 
 
+def _hf_snapshots(folder: Path, revision: str) -> list[Path]:
+    """Hugging Face のキャッシュの形(models--<組織>--<名前>/snapshots/<コミット>/)なら、その snapshot の
+    フォルダ(revision と同じものを先に、ほかは新しい順)。"""
+    snaps = folder / "snapshots"
+    if not snaps.is_dir():
+        return []
+    try:
+        found = [d for d in snaps.iterdir() if d.is_dir()]
+    except OSError:
+        return []
+    found.sort(key=lambda d: (d.name != revision, -d.stat().st_mtime))
+    return found
+
+
+def _find_onnx(base: Path, max_depth: int = 6, max_dirs: int = 5000, max_files: int = 200) -> tuple[list[Path], bool]:
+    """base の下の .onnx ファイルと、上限で打ち切ったか(深さ・見るフォルダの数・見つける数に上限。ドライブの根を
+    渡されても待たせない)。"""
+    found: list[Path] = []
+    seen = 0
+    for root, dirs, files in os.walk(base, followlinks=True):
+        seen += 1
+        depth = len(Path(root).relative_to(base).parts)
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".")) if depth < max_depth else []
+        found += [Path(root) / f for f in sorted(files) if f.lower().endswith(".onnx")]
+        if seen >= max_dirs or len(found) >= max_files:
+            return found[:max_files], True
+    return found, False
+
+
+@dataclass(frozen=True)
+class LocatedModel:
+    folder: Path
+    onnx_file: str = ""            # 既定と違う ONNX を使うとき(フォルダからの相対パス)。"" なら spec のもの
+
+
+def locate_model_folder(given: str, spec: ModelSpec) -> LocatedModel:
+    """利用者が入れたパスから、spec のモデル(ONNX と tokenizer.json)が入ったフォルダを探す。渡せるのは、モデルの
+    フォルダ・その中のファイル(model.onnx や、量子化したものなど別の名前の .onnx)・Hugging Face のキャッシュの
+    フォルダ(models--<組織>--<名前>)・それらの上のフォルダ(下にモデルが 1 つだけあるとき)。既定の名前の ONNX が
+    無く、tokenizer.json の隣に .onnx が 1 つだけあれば、それを使う。見つからなければ ModelUnavailable。"""
+    p = Path(given.strip().strip('"').strip("'")).expanduser()
+    if not p.exists():
+        raise ModelUnavailable(f"そのパスはありません: {p}")
+    named = p.absolute()                # Hugging Face のキャッシュの .onnx は blobs/ へのリンク。名前は、たどる前に見る
+    p = p.resolve()
+    inner = Path(spec.onnx_file)
+
+    def holds_model(folder: Path) -> bool:
+        try:
+            model_files(replace(spec, model_dir=str(folder), model_dir_source="check"))
+            return True
+        except ModelUnavailable:
+            return False
+
+    def own_onnx(folder: Path, onnx: Path) -> LocatedModel:
+        # 既定の場所(onnx/model.onnx)そのものでなければ、名前を覚える。直下の model.onnx を名指ししたのに、隣の
+        # onnx/model.onnx が使われないように
+        rel = onnx.relative_to(folder).as_posix()
+        return LocatedModel(folder, "" if rel == inner.as_posix() else rel)
+
+    if p.is_file() and named.suffix.lower() == ".onnx":   # 使う ONNX のファイルを名指しした
+        for c in (named.parent, named.parent.parent):
+            if (c / spec.tokenizer_file).is_file():
+                found = own_onnx(c, named)
+                return LocatedModel(c.resolve(), found.onnx_file)
+        raise ModelUnavailable(f"{named} の隣にも 1 つ上のフォルダにも、{spec.tokenizer_file} がありません")
+    # ファイルを渡されたら、リンクをたどる前の場所から探す(Hugging Face のキャッシュの snapshot の中のファイルは、
+    # blobs/ へのリンク。たどると、利用者が選んだ snapshot が分からなくなる)
+    cands = [named.parent, named.parent.parent] if p.is_file() else [p]
+    for c in list(cands):
+        cands += _hf_snapshots(c, spec.revision)
+    for c in cands:
+        if holds_model(c):
+            return LocatedModel(c.resolve())
+    # tokenizer.json はあるが、既定の名前の ONNX が無い: 隣(onnx フォルダを含む)の .onnx が 1 つだけなら、それを使う
+    for c in cands:
+        if (c / spec.tokenizer_file).is_file():
+            near = _find_onnx(c, max_depth=1)[0]
+            if len(near) == 1:
+                found = own_onnx(c, near[0])
+                return LocatedModel(c.resolve(), found.onnx_file)
+            if near:
+                raise ModelUnavailable(
+                    f"{c} に、{inner.as_posix()} が無く、ほかの ONNX が {len(near)} つあります: " +
+                    ", ".join(f.relative_to(c).as_posix() for f in near[:10]) +
+                    "。使う ONNX のファイルのパスを渡してください")
+    # 上のフォルダ(D:\models など)を渡されたとき: 下にある ONNX から、モデルの入ったフォルダを探す
+    base, below = cands[0], []
+    onnx, truncated = _find_onnx(base)
+    for f in onnx:
+        for d in ((f.parent.parent,) if f.parent.name == inner.parent.name and inner.parent.name else ()) + (f.parent,):
+            if d not in below and holds_model(d):
+                below.append(d)
+    # 同じ Hugging Face のキャッシュの、いくつもの snapshot は、1 つ(spec の版のもの、無ければ新しいもの)にまとめる
+    picked: list[Path] = []
+    for d in below:
+        if d.parent.name == "snapshots":
+            d = next(x for x in _hf_snapshots(d.parent.parent, spec.revision) if x in below)
+        if d not in picked:
+            picked.append(d)
+    if len(picked) == 1:
+        return LocatedModel(picked[0])
+    if picked:
+        raise ModelUnavailable(f"{base} の下に、モデル {spec.name} の入ったフォルダが {len(picked)} つあります。"
+                               "使うものを 1 つ選んで、そのフォルダを渡してください: " +
+                               ", ".join(str(d) for d in picked[:10]))
+    msg = (f"{base} に、モデル {spec.name} のファイルが見つかりません。要るのは {inner.as_posix()}"
+           f"(フォルダの直下に {inner.name} でもよい)と {spec.tokenizer_file} です")
+    if onnx:
+        msg += ("。このフォルダの下にある ONNX: " + ", ".join(f.relative_to(base).as_posix() for f in onnx[:10]) +
+                "。別の名前の ONNX(量子化したものなど)を使うときは、その .onnx のファイルのパスを渡します"
+                f"({spec.tokenizer_file} が、その隣か 1 つ上のフォルダに要ります)")
+    if truncated:
+        msg += "。フォルダが多いので、途中までしか探していません。モデルの入ったフォルダを、もっと近くで渡してください"
+    raise ModelUnavailable(msg)
+
+
+def size_notes(spec: ModelSpec) -> list[str]:
+    """既定の候補のモデルなら、手元のファイルの大きさを、控えてある値と比べる。違うものの説明の並び。"""
+    notes = []
+    for path, name in zip(model_files(spec), (spec.onnx_file, spec.tokenizer_file)):
+        want = spec.files.get(name)
+        if want and path.stat().st_size != want[0]:
+            notes.append(f"{path.name} の大きさ({path.stat().st_size:,} バイト)が、{spec.name} の版 {spec.revision[:12]} "
+                         f"の値({want[0]:,} バイト)と違います。別の版か、別のモデルかもしれません")
+    return notes
+
+
+def check_model(spec: ModelSpec) -> tuple[int, list[str]]:
+    """モデルを読み込んで、文を 1 つ埋め込んでみる。(次元, 気づいたことの並び) を返す。読めなければ ModelUnavailable。
+    既定の候補のモデルなら、ファイルの大きさと次元を、控えてある値と比べる(違っても誤りにはしない)。"""
+    notes = size_notes(spec)
+    try:
+        emb = OnnxEmbedder(replace(spec, dim=0))
+        dim = len(emb.embed_query("test"))
+    except ModelUnavailable:
+        raise
+    except Exception as e:
+        raise ModelUnavailable(f"モデルを読み込めませんでした({_why(e)})。ファイルが壊れているか、"
+                               "ONNX の形ではないようです") from None
+    if spec.dim and dim != spec.dim:     # 索引のベクトルの長さが合わなくなるので、--yes でも覚えない
+        raise ModelUnavailable(f"埋め込みの次元が {dim} で、{spec.name} の {spec.dim} と違います。別のモデルのよう"
+                               "です。モデルを選び直す(--model)か、別のフォルダを渡してください")
+    return dim, notes
+
+
 class Embedder:
     """埋め込みを計算するものの共通の形。ベクトルは float32 で、長さ 1 にそろえて返す。"""
     name = ""
@@ -230,6 +551,10 @@ CPU_PROVIDER = "CPUExecutionProvider"
 # 確かめたのは DirectML だけ(onnxruntime-directml 1.24.4。docs/design.md の「GPU で計算する」)
 GPU_PROVIDERS = ("DmlExecutionProvider", "CUDAExecutionProvider")
 GPU_BATCH_SIZE = 32                # GPU では、束を大きくしたほうが速い(CPU の既定は 8)
+# 実行の誤りで GPU のセッションを作り直す回数の上限(超えたら CPU に替える)。実測の誤りは、GPU が応答しなくなる
+# もの(DXGI の 887A0006)で、OS が GPU をリセットする。画面を使っているほかのプログラムにも響くので、
+# 同じ索引づくりで何度も起こさない
+GPU_REOPEN_LIMIT = 1
 GPU_HOWTO = ("GPU で計算するには、仮想環境の onnxruntime を、GPU の実行先を持つもの(Windows なら onnxruntime-directml)"
              "に入れ替えます。手順は docs/design.md の「GPU で計算する」")
 
@@ -245,8 +570,10 @@ def gpu_provider() -> str | None:
 
 
 class OnnxEmbedder(Embedder):
-    def __init__(self, spec: ModelSpec, threads: int = 0, batch_size: int = 16, provider: str = CPU_PROVIDER):
-        import onnxruntime as ort
+    def __init__(self, spec: ModelSpec, threads: int = 0, batch_size: int = 16, provider: str = CPU_PROVIDER,
+                 cpu_batch_size: int = 0, log=None):
+        """cpu_batch_size は、GPU の実行が途中で誤りになり、やり直しても通らないときに、CPU に替えて続けるための
+        束の大きさ(0 なら、替えずに EmbedRunError で止まる)。log は、そのときの知らせの出し先。"""
         from tokenizers import Tokenizer
 
         onnx_path, tok_path = model_files(spec)
@@ -259,25 +586,45 @@ class OnnxEmbedder(Embedder):
         self.pad_id = pad_id
         tok.no_padding()
         self.tok = tok
+        self._onnx_path, self._threads = str(onnx_path), threads
+        self.cpu_batch_size, self.log = max(0, cpu_batch_size), log
+        self.gpu_reopens = 0               # GPU のセッションを作り直した回数
+        self.gpu_fallback = ""             # 途中で GPU から CPU に替えたときの、わけ(替えていなければ空)
+        self._dead = ""                    # 続けられなくなったときの文面(空でなければ、計算せずに止まる)
+        self.session = self._open_session(provider)
+        self.provider = provider
+        self.input_names = [i.name for i in self.session.get_inputs()]
+        outs = [o.name for o in self.session.get_outputs()]
+        self.output_name = "last_hidden_state" if "last_hidden_state" in outs else outs[0]
+        self._started = False              # 始めの 1 回の誤りは、作れなかったものとして呼び出し側に返す
+        self.dim = spec.dim or len(self._run(["x"])[0])
+        self._started = True
+
+    def _open_session(self, provider: str):
+        import onnxruntime as ort
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
-        if threads > 0:
-            opts.intra_op_num_threads = threads
+        if self._threads > 0:
+            opts.intra_op_num_threads = self._threads
         if provider == "DmlExecutionProvider":
             # DirectML は、メモリの使い回しの最適化と並列の実行に対応していない。切らないと誤りになる(公式文書)
             opts.enable_mem_pattern = False
             opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         providers = [provider] if provider == CPU_PROVIDER else [provider, CPU_PROVIDER]
-        self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
-        self.provider = self.session.get_providers()[0]       # 実際に使われる実行先
-        if self.provider != provider:
-            raise RuntimeError(f"{provider} を使えませんでした(使われるのは {self.provider})")
-        self.input_names = [i.name for i in self.session.get_inputs()]
-        outs = [o.name for o in self.session.get_outputs()]
-        self.output_name = "last_hidden_state" if "last_hidden_state" in outs else outs[0]
-        self.dim = spec.dim or len(self._run(["x"])[0])
+        session = ort.InferenceSession(self._onnx_path, sess_options=opts, providers=providers)
+        # onnxruntime は、GPU の実行先を始められないと、何も言わずに CPU のセッションを返す。実際の実行先を確かめる
+        used = session.get_providers()[0]
+        if used != provider:
+            raise RuntimeError(f"{provider} を使えませんでした(使われるのは {used})")
+        # onnxruntime は、実行が誤りになると、自分で CPU に替えて計算し直すことがある(誤りの型による)。替わった
+        # ことが外から分からないので、切る。実行の誤りは、下の _infer_on_gpu が受けて、知らせを出して続ける
+        if hasattr(session, "disable_fallback"):
+            session.disable_fallback()
+        return session
 
     def _run(self, texts: list[str]) -> np.ndarray:
+        if self._dead:
+            raise EmbedRunError(self._dead)
         encs = self.tok.encode_batch(texts)
         width = max(len(e.ids) for e in encs)
         ids = np.full((len(encs), width), self.pad_id, dtype=np.int64)
@@ -285,10 +632,81 @@ class OnnxEmbedder(Embedder):
         for i, e in enumerate(encs):
             ids[i, :len(e.ids)] = e.ids
             mask[i, :len(e.ids)] = 1
+        if self.provider == CPU_PROVIDER or not self._started:
+            return self._infer(ids, mask)
+        return self._infer_on_gpu(ids, mask)
+
+    def _say(self, text: str) -> None:
+        if self.log:
+            self.log(text)
+
+    def _infer_on_gpu(self, ids: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """GPU で 1 つの束を計算する。実行が誤りになったら、次の順で続ける(長い索引づくりを、1 度の誤りで
+        止めないため。実測で、5 万件のうち 4.7 万件を計算したところで、GPU が応答しなくなる誤りで止まった。
+        その後は、同じセッションでは何度やり直しても通らなかった)。
+
+        1. 同じ束を、もう一度計算する(一時的な誤り)
+        2. GPU のセッションを作り直して、もう一度計算する(GPU_REOPEN_LIMIT 回まで)
+        3. CPU に替えて、残りを計算する(cpu_batch_size が 0 なら、替えずに止まる)
+        """
+        gpu = self.provider
+        reasons: list[str] = []            # 起きた順の、誤りのわけ(始めのわけを、後のわけで消さない)
+        try:
+            return self._infer(ids, mask)
+        except EmbedRunError as e:
+            reasons.append(str(e))
+        try:
+            vec = self._infer(ids, mask)
+        except EmbedRunError as e:
+            reasons.append(str(e))
+        else:
+            self._say(f"注意: GPU({gpu})での埋め込みが誤りになりましたが、同じところをやり直して続けます"
+                      f"({_join_reasons(reasons)})")
+            return vec
+        if self.gpu_reopens < GPU_REOPEN_LIMIT:
+            self.gpu_reopens += 1
+            self.session = None                     # 前のセッションを手放してから作る(GPU のメモリを空ける)
+            try:
+                self.session = self._open_session(gpu)
+            except Exception as e:                  # セッションを作り直せない
+                reasons.append("GPU の用意のやり直し: " + error_text(e))
+            else:
+                try:
+                    vec = self._infer(ids, mask)
+                except EmbedRunError as e:
+                    reasons.append(str(e))
+                else:
+                    self._say(f"注意: GPU({gpu})での埋め込みが誤りになったので、GPU の用意をやり直して続けます"
+                              f"({_join_reasons(reasons)})")
+                    return vec
+        reason = _join_reasons(reasons)
+        if not self.cpu_batch_size:
+            raise self._stopped(f"GPU({gpu})での埋め込みが誤りになり、やり直しても通りません({reason})")
+        self.session = None
+        try:
+            self.session = self._open_session(CPU_PROVIDER)
+        except Exception as e:
+            raise self._stopped(f"GPU({gpu})での埋め込みが誤りになり({reason})、CPU にも替えられません"
+                                f"({error_text(e)})") from e
+        self.provider, self.batch_size, self.gpu_fallback = CPU_PROVIDER, self.cpu_batch_size, reason
+        self._say(f"注意: GPU({gpu})での埋め込みが誤りになり、やり直しても通らないので、残りは CPU で計算します"
+                  f"({reason})")
+        return self._infer(ids, mask)
+
+    def _stopped(self, text: str) -> EmbedRunError:
+        """続けられなくなったことを覚える(この後に呼ばれても、同じ文面で止まる。使えないセッションで計算しない)。"""
+        self._dead = text
+        return EmbedRunError(text)
+
+    def _infer(self, ids: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """1 つの束を、いまのセッションで計算する。モデルの実行の誤りは、わけを 1 行にした EmbedRunError にする。"""
         feeds = {"input_ids": ids, "attention_mask": mask}
         if "token_type_ids" in self.input_names:
             feeds["token_type_ids"] = np.zeros_like(ids)
-        out = self.session.run([self.output_name], {k: v for k, v in feeds.items() if k in self.input_names})[0]
+        try:
+            out = self.session.run([self.output_name], {k: v for k, v in feeds.items() if k in self.input_names})[0]
+        except Exception as e:
+            raise EmbedRunError(error_text(e)) from e
         if out.ndim == 3:
             if self.spec.pooling == "cls":
                 vec = out[:, 0, :]
@@ -307,8 +725,10 @@ class OnnxEmbedder(Embedder):
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
         done = 0
-        for s in range(0, len(order), self.batch_size):
-            idx = order[s:s + self.batch_size]
+        while done < len(order):
+            # 束の大きさは、毎回読む(GPU から CPU に替えると、計算の途中で小さくなる。始めに刻みを決めて
+            # しまうと、小さくなった後の束が、刻みの一部しか計算しない)
+            idx = order[done:done + self.batch_size]
             out[idx] = self._run([texts[i] for i in idx])
             done += len(idx)
             if progress:
@@ -408,18 +828,20 @@ def make_embedder(cfg: EmbeddingConfig, for_index: bool = False, log=None) -> Em
     try:
         if gpu is not None:
             try:
+                # 途中の誤りで CPU に替えるのは auto のときだけ(gpu と決めた人には、黙って遅くしない)
                 return OnnxEmbedder(spec, threads=cfg.threads, batch_size=max(cfg.batch_size, GPU_BATCH_SIZE),
-                                    provider=gpu)
+                                    provider=gpu, cpu_batch_size=0 if cfg.device == "gpu" else max(1, cfg.batch_size),
+                                    log=log)
             except ModelUnavailable:
                 raise
             except Exception as e:
                 if cfg.device == "gpu":
                     raise
                 if log:
-                    log(f"注意: GPU({gpu})で埋め込みを始められないので、CPU で計算します({type(e).__name__}: "
-                        f"{str(e).splitlines()[0] if str(e) else ''})")
+                    log(f"注意: GPU({gpu})で埋め込みを始められないので、CPU で計算します({_why(e)})")
         return OnnxEmbedder(spec, threads=cfg.threads, batch_size=cfg.batch_size)
     except ModelUnavailable:
         raise
     except Exception as e:   # onnxruntime が入っていない・モデルが壊れている など
-        raise ModelUnavailable(f"埋め込みモデルを読み込めません({type(e).__name__}: {e})") from e
+        raise ModelUnavailable("埋め込みモデルを読み込めません("
+                               + (str(e) if isinstance(e, EmbedRunError) else f"{type(e).__name__}: {e}") + ")") from e

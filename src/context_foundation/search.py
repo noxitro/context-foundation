@@ -24,6 +24,26 @@ from .store import IndexError_, fetch_passages, load_vectors, open_readonly, rea
 from .textproc import MAX_QUERY_TOKENS, fts_query, query_tokens, query_tokens_cut
 
 
+def short_repr(value, limit: int = 60) -> str:
+    """誤りの文に入れる、渡された値(長いものは切る。改行などは repr で 1 行になる)。"""
+    text = repr(value)
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+class UnknownSourceError(ValueError):
+    """索引に無い source_id を渡された。str() は人が読む文(日本語)。エージェントに返すときは agent_text()
+    (MCP の道具と、`search --format agent`)。"""
+
+    def __init__(self, unknown: list[str], known: list[str]):
+        super().__init__(f"知らない source_id です: {', '.join(unknown)}(索引にあるのは {', '.join(known)})")
+        self.unknown, self.known = list(unknown), list(known)
+
+    def agent_text(self) -> str:
+        return (f"Unknown source_id: {', '.join(short_repr(s) for s in self.unknown)}. This index has: "
+                f"{', '.join(self.known) or '(none)'}. Names are case-sensitive; `status` lists them. "
+                "Omit it to search every source.")
+
+
 @dataclass
 class SearchResponse:
     query: str
@@ -73,6 +93,43 @@ def revision_label(revision: object) -> str:
     value = str(revision or "unknown").encode("utf-8", "replace").decode("utf-8")
     suffix = " (truncated; use JSON status for the full revision)" if len(value) > 80 else ""
     return json.dumps(value[:80], ensure_ascii=False) + suffix
+
+
+# 同じファイルのほかの名前を添えるとき、名前を取る passage の種類(名前が中身を表すもの)
+RELATED_KINDS = ("function", "class", "struct", "enum", "macro", "typedef", "union", "declaration")
+RELATED_FIRST = 3          # 名前を添えるのは、上位のこの件数の passage だけ(出力が膨らまないように)
+# 同じファイルの passage を、id の範囲(主キー)で読む(_add_related)
+RELATED_SQL = "SELECT kind, symbols FROM chunks WHERE id BETWEEN ? AND ? AND file_id = ? ORDER BY start_line"
+
+
+def _add_related(db, passages: list[dict], limit: int) -> None:
+    """上位の passage に、同じファイルにあるほかの関数・クラスの名前を、行の順に limit 個まで添える(p["related"])。
+    検索が返した passage の近くにある関連の処理(別の版、呼び出し元、次の手順)を、grep の往復なしで見せるため。
+    名前は索引の symbols から取る(ファイルは読まない)。上位に出ている passage の名前は除く。
+    limit を超えた数は p["related_more"] に入れる(名前の並びに "+N more" を混ぜない。JSON の出力で名前に見えるため)。
+
+    chunks には file_id の索引が無い(足すと、今ある索引で効かない)。passage はファイルごとに続いた id で書いて
+    あるので(indexer の _ChunkReuse と同じ前提)、その passage の id からファイルの passage の数(files.chunks)の
+    範囲だけを、主キーで読む(file_id だけで探すと、検索のたびに chunks を全部読む)。"""
+    shown = {s for p in passages for s in (p.get("symbols") or [])}
+    for p in passages[:RELATED_FIRST]:
+        fid, cid = p.get("file_id"), p.get("chunk_id")
+        if fid is None or cid is None:
+            continue
+        row = db.execute("SELECT chunks FROM files WHERE id = ?", (fid,)).fetchone()
+        span = max(int(row[0]) if row else 0, 1) - 1
+        names: list[str] = []
+        rows = db.execute(RELATED_SQL, (cid - span, cid + span, fid))
+        for kind, symbols in rows:
+            if kind not in RELATED_KINDS:
+                continue
+            for s in json.loads(symbols):
+                if s and s not in shown and s not in names:
+                    names.append(s)
+        if names:
+            p["related"] = names[:limit]
+            if len(names) > limit:
+                p["related_more"] = len(names) - limit
 
 
 class Searcher:
@@ -266,7 +323,7 @@ class Searcher:
         sources = [s for s in (source_ids or []) if s]
         unknown = [s for s in sources if s not in known]
         if unknown:
-            raise ValueError(f"知らない source_id です: {', '.join(unknown)}(索引にあるのは {', '.join(known)})")
+            raise UnknownSourceError(unknown, known)
 
         # 用語の対応表で、質問に語を足す(日本語だけの質問で、英語のコードと文書を引くため)
         added = self._glossary.expand(query) if self._glossary else []
@@ -367,6 +424,8 @@ class Searcher:
                 raise IndexError_("Snapshot index contains a path outside its source root; refusing to return it.")
             if check_stale and passages and meta.get("snapshot") is not True:
                 self._mark_stale(db, passages, meta, notes)
+            if self.search_cfg.related > 0 and passages:
+                _add_related(db, passages, self.search_cfg.related)
             timings["fetch_ms"] = round((time.perf_counter() - t) * 1000, 1)
 
         for rank, p in enumerate(passages, 1):

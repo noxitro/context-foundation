@@ -4,10 +4,12 @@
   ctxf auto-index               セッションの始まりに hook が裏で流す差分更新(変わっていなければ何もしない)
   ctxf search "<質問>"          検索する(端末なら人が読む形、そうでなければエージェント向けの形)
   ctxf status                   索引の版・件数・作成日時
+  ctxf sources                  検索するフォルダ(設定の [[source]])を見る・替える(--set <フォルダ> ...)
   ctxf eval --cases cases.jsonl 評価(keyword・semantic・hybrid を回して要約を書く。別に取った結果も並べる)
   ctxf serve                    読み取り専用の MCP サーバー(stdio)
   ctxf validate --cases ...     cases.jsonl / results.jsonl の検査
   ctxf model download           埋め込みモデルを取得する
+  ctxf model use <フォルダ>     手元に置いた埋め込みモデルを使う(利用者ごとの設定に覚える)
   ctxf copilot register         Copilot CLI・アプリへの登録(unregister で解除)
   ctxf wizard index|search|eval .bat から呼ぶ、対話の形
 """
@@ -23,6 +25,9 @@ from . import __version__, command_hint
 from .config import MODES, ConfigError, find_config, load_config
 
 EXIT_USAGE, EXIT_NO_INDEX = 2, 3
+# index: 埋め込みの計算が途中で誤りになって止まった(計算した分は残してあり、もう一度流すと続きから計算する)。
+# 4 は、入口 ctxf.py が「用意が済んでいない」に使う
+EXIT_EMBED_FAILED = 5
 # serve が、要るパッケージを読めずに終わったとき(入口 ctxf.py の VENV_IMPORT_FAILED と同じ値。入口はこれを見て、
 # 道具を出さないサーバーとして答え直す)
 EXIT_IMPORT_FAILED = 104
@@ -61,8 +66,8 @@ def _load(args):
 
 def cmd_index(args) -> int:
     from .embed import ModelUnavailable, download_model, resolve_model
-    from .indexer import BuildError, ReplaceError, build_index
-    from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, apply_overrides, new_config
+    from .indexer import BuildError, EmbedError, ReplaceError, build_index
+    from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, SourceConfig, apply_overrides, new_config
 
     if args.workspace and (args.config or os.environ.get("CF_CONFIG")):
         raise ConfigError("--workspace と --config / CF_CONFIG は同時に使えません")
@@ -83,7 +88,12 @@ def cmd_index(args) -> int:
         if overrides and path.suffix.lower() == ".toml":
             raise ConfigError("以前の設定を変更するには設定ファイルを編集するか、先に migrate してください")
         if args.folders:
-            cfg.sources = new_config(cfg.workspace, args.folders).sources
+            plan = _sources_plan(cfg, args.folders)
+            if isinstance(plan, str):
+                raise ConfigError(plan)
+            keep, add, _removed = plan
+            # 残す source は設定ごと残し、足すものだけを新しく作る(sources --set と同じ決め方)
+            cfg.sources = keep + [SourceConfig(sid, Path(os.path.normpath(cfg.workspace / root))) for sid, root in add]
     else:
         if args.config or os.environ.get("CF_CONFIG"):
             raise ConfigError("指定した設定または索引が見つかりません")
@@ -119,6 +129,9 @@ def cmd_index(args) -> int:
     except ReplaceError as e:            # 設定の誤りではない(開いているプログラムを閉じれば通る)
         sys.stderr.write(f"{e}\n")
         return 1
+    except EmbedError as e:              # 設定の誤りではない(もう一度流すと、続きから計算する)
+        sys.stderr.write(f"{e}\n")
+        return EXIT_EMBED_FAILED
     except BuildError as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
@@ -135,9 +148,11 @@ def cmd_init(args) -> int:
     """作業フォルダに .cf/config.toml を作る(対話なし。エージェントや .bat から呼ぶ)。"""
     from pathlib import Path
 
-    from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, config_template, source_id_for
+    from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, config_template, linked_sources,
+                         source_id_for, source_root)
 
-    ws = Path(args.workspace or os.getcwd()).resolve()
+    # フォルダのリンク・ジャンクションは解決しない(external\Engine のようなジャンクションを、そのパスで書く)
+    ws = Path(os.path.abspath(args.workspace or os.getcwd()))
     cfg_path = ws / CONFIG_DIR_NAME / CONFIG_FILE_NAME
     index_path = ws / CONFIG_DIR_NAME / INDEX_FILE_NAME
     if cfg_path.is_file() and not args.force:
@@ -147,22 +162,21 @@ def cmd_init(args) -> int:
         sys.stderr.write(f"索引がすでにあります: {index_path}\n設定を変えるには `{command_hint('index --reconfigure')}` を使ってください\n")
         return EXIT_USAGE
     sources: list[tuple[str, str]] = []
+    folders: list[Path] = []
     used: set[str] = set()
     for raw in args.folders:
         p = Path(raw)
-        p = (ws / p if not p.is_absolute() else p).resolve()
+        p = Path(os.path.abspath(ws / p if not p.is_absolute() else p))
         if not p.is_dir():
             sys.stderr.write(f"フォルダがありません: {p}\n")
             return EXIT_USAGE
-        sid = source_id_for(p, used)
+        sid = source_id_for(p, used)        # リンクなら、リンクの名前から
         used.add(sid)
-        try:
-            rel = os.path.relpath(p, ws)
-            outside = rel == ".." or rel.startswith(".." + os.sep)
-            root = str(p) if outside else rel
-        except ValueError:                  # ドライブが違う
-            root = str(p)
-        sources.append((sid, root))
+        sources.append((sid, source_root(p, ws)))
+        folders.append(p)
+    # 渡したフォルダの中のジャンクション(external\Engine など)は、索引づくりがたどらないので、source に足す
+    links = linked_sources(folders, ws, used)
+    sources += links
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     ignore = cfg_path.parent / ".gitignore"
     if not ignore.exists():
@@ -176,6 +190,9 @@ def cmd_init(args) -> int:
     print(f"設定を書きました: {cfg_path}")
     for sid, root in sources:
         print(f"  source {sid}: {root}")
+    if links:
+        print(f"  (フォルダのリンク・ジャンクションは、索引づくりがたどらないので、{len(links)} 個を、"
+              "それを root にした source として足しました。要らないものは設定から消してください)")
     print(f"次は `{command_hint('index')}` で索引を作ります(大きなコードでは時間がかかります)。")
     print("Perforce を使うなら、.cf を .p4ignore に足してください(索引には、ソースの本文の写しが入ります)。")
     return 0
@@ -268,9 +285,220 @@ def cmd_migrate(args) -> int:
         _release_lock(lock, False)
 
 
+def _path_key(p) -> str:
+    """フォルダを比べるための形(絶対パス。Windows では大文字小文字を区別しない)。リンクは解決しない。"""
+    return os.path.normcase(os.path.abspath(p))
+
+
+def _is_inside(child: str, parent: str) -> bool:
+    """child が parent の中にあるか(どちらも _path_key の形。同じフォルダは「中」に数えない)。"""
+    try:
+        rel = os.path.relpath(child, parent)
+    except ValueError:                      # ドライブが違う
+        return False
+    return rel not in (os.curdir, os.pardir) and not rel.startswith(os.pardir + os.sep)
+
+
+def _sources_state(cfg, workspace: str) -> dict:
+    """検索するフォルダ・索引・埋め込みの今の状態(/context-index のダイアログが読む)。cfg は設定(無ければ None)。
+    何も作らず、モデルも読み込まない。"""
+    from .config import EmbeddingConfig, source_root
+    from .embed import ModelUnavailable, gpu_provider, model_files, resolve_model
+
+    ecfg = cfg.embedding if cfg else EmbeddingConfig()
+    sources: list[dict] = []
+    index = None
+    if cfg:
+        keys = {s.id: _path_key(s.root) for s in cfg.sources}
+        for s in cfg.sources:
+            # ほかの source の中にある source(external\Engine のジャンクションなど)は、一覧では親に含めて見せる
+            inside = next((o.id for o in cfg.sources if o.id != s.id and _is_inside(keys[s.id], keys[o.id])), "")
+            sources.append({"id": s.id, "root": source_root(s.root, cfg.workspace), "exists": s.root.is_dir(),
+                            "inside": inside})
+        if cfg.index_path.is_file():
+            index = {"path": str(cfg.index_path)}
+            try:
+                from .search import Searcher
+                st = Searcher.from_config(cfg).status()
+                emb = st.get("embedding") or {}
+                index.update(created_at=st.get("created_at") or "", files=st.get("stats", {}).get("files", 0),
+                             passages=st.get("stats", {}).get("chunks", 0), model=emb.get("model") or "",
+                             provider=emb.get("provider") or "")
+            except Exception as e:           # 古い形・壊れた索引など。作り直せば直るので、わけだけを返す
+                index["error"] = f"{type(e).__name__}: {(str(e).splitlines() or [''])[0]}"
+    if not ecfg.enabled:
+        model, provider = {"state": "off"}, ""
+    else:
+        try:
+            spec = resolve_model(ecfg)
+            model = {"state": "installed", "name": spec.name}
+            try:
+                model_files(spec)
+            except ModelUnavailable:
+                model["state"] = "missing"
+        except ModelUnavailable as e:
+            model = {"state": "unknown", "error": (str(e).splitlines() or [""])[0]}
+        provider = (gpu_provider() or "") if ecfg.device != "cpu" else ""
+    return {"config": str(cfg.config_path) if cfg else "", "workspace": str(cfg.workspace) if cfg else workspace,
+            "sources": sources, "index": index,
+            "embedding": {"enabled": ecfg.enabled, "device": ecfg.device, "provider": provider, "model": model}}
+
+
+def _real_key(p) -> str:
+    """リンク・ジャンクションを解決した形(同じ場所を、別の書き方で指していないかを見る)。"""
+    return os.path.normcase(os.path.realpath(p))
+
+
+def _sources_plan(cfg, folders: list[str]) -> tuple[list, list[tuple[str, str]], list] | str:
+    """検索するフォルダを folders に替えるときの、(残す source, 足す (id, root), 外す source)。
+    フォルダが無ければ、そのわけの文。
+
+    - 選んだフォルダと同じ root の source は、中身(exclude など)ごと残す。同じかは、書かれたパスと、リンク・
+      ジャンクションを解決したパスの両方で見る(ジャンクションを root にした source を、その先の絶対パスで
+      選んでも、外して足し直さない)
+    - 選んだフォルダの中にある source(ジャンクションを root にしたもの、手で分けたもの)も残す
+    - 新しく選んだフォルダは足す。その中のフォルダのリンク・ジャンクションも、init と同じく source として足す
+    - ほかは外す"""
+    from pathlib import Path
+
+    from .config import source_id_for, source_root
+    from .ingest import linked_folders
+
+    ws = cfg.workspace
+    picked: list[Path] = []
+    for raw in folders:
+        p = Path(raw)
+        p = Path(os.path.abspath(ws / p if not p.is_absolute() else p))
+        if not p.is_dir():
+            return f"フォルダがありません: {p}"
+        if _path_key(p) not in {_path_key(q) for q in picked}:
+            picked.append(p)
+    picked_keys = [_path_key(p) for p in picked]
+    picked_real = {_real_key(p) for p in picked}
+    keep = [s for s in cfg.sources
+            if _path_key(s.root) in picked_keys or _real_key(s.root) in picked_real
+            or any(_is_inside(_path_key(s.root), k) for k in picked_keys)]
+    remove = [s for s in cfg.sources if s not in keep]
+    have = {_path_key(s.root) for s in keep} | {_real_key(s.root) for s in keep}
+    used = {s.id for s in keep}
+    new = [p for p in picked if _path_key(p) not in have and _real_key(p) not in have]
+    add: list[tuple[str, str]] = []
+    for p in new + linked_folders(new):
+        if _path_key(p) in have or _real_key(p) in have:
+            continue
+        have.update((_path_key(p), _real_key(p)))
+        sid = source_id_for(p, used)
+        used.add(sid)
+        add.append((sid, source_root(p, ws)))
+    return keep, add, remove
+
+
+def _rewritten_config(path, old_text: str, keep: list, add: list[tuple[str, str]]) -> str:
+    """[[source]] を替えた設定の中身。行で区切って書き換えたものが、意図どおりか(残す source とほかの表は
+    元のまま、足した source だけが増えている)を tomllib で読んで確かめ、違えば ConfigError(書かずに止まる)。"""
+    import tomllib
+
+    from .config import rewrite_sources
+
+    try:
+        new_text = rewrite_sources(old_text, {s.id for s in keep}, add)
+        before, after = tomllib.loads(old_text), tomllib.loads(new_text)
+        kept = [s for s in before.get("source", []) if s.get("id") in {k.id for k in keep}]
+        want = kept + [{"id": sid, "root": root} for sid, root in add]
+        rest = lambda d: {k: v for k, v in d.items() if k != "source"}     # noqa: E731
+        by_id = lambda items: sorted(items, key=lambda s: str(s.get("id")))  # noqa: E731
+        ok = by_id(after.get("source", [])) == by_id(want) and rest(before) == rest(after)
+    except (ConfigError, tomllib.TOMLDecodeError):
+        ok = False
+    if not ok:
+        raise ConfigError(f"設定を自動で書き換えられませんでした。{path} の [[source]] を手で直してください")
+    return new_text
+
+
+def cmd_sources(args) -> int:
+    """検索するフォルダ(設定の [[source]])を見る・替える。/context-index のダイアログが、--json で使う。
+
+    --set <フォルダ> ...: [[source]] だけを替える(ほかの表と、残す source の中身は変えない。前の設定は、
+    設定ファイルの名前に .bak を付けて残す)。--dry-run を付けると、書かずに、何が変わるかだけを出す
+    (書き換えられる設定かも、ここで確かめる)。"""
+    from .config import source_root
+
+    as_json = args.json
+    if args.dry_run and not args.set:
+        sys.stderr.write("--dry-run は --set と一緒に使います\n")
+        return EXIT_USAGE
+    path = find_config(args.config, start=args.workspace)
+    if not args.set:
+        cfg = load_config(path) if path else None
+        state = _sources_state(cfg, os.path.abspath(args.workspace or os.getcwd()))
+        if as_json:
+            sys.stdout.write(json.dumps(state, ensure_ascii=False) + "\n")
+            return 0
+        if not cfg:
+            sys.stderr.write("索引(.cf/index.db)が見つかりません。"
+                             f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` で作ります\n")
+            return EXIT_NO_INDEX
+        print(f"設定: {cfg.config_path}")
+        for s in state["sources"]:
+            print(f"  source {s['id']}: {s['root']}" + ("" if s["exists"] else "(フォルダがありません)"))
+        return 0
+    if path is None:
+        sys.stderr.write("索引(.cf/index.db)が見つかりません。"
+                         f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` で作ります\n")
+        return EXIT_NO_INDEX
+    cfg = load_config(path)
+    stored = path.suffix.lower() != ".toml"      # 設定を索引に保存している(設定ファイルは無い)
+    if stored and not args.dry_run:
+        sys.stderr.write("索引に保存された設定は、索引と一緒にだけ替えられます。"
+                         f"`{command_hint('index --reconfigure <フォルダ> [<フォルダ> ...]')}` を使ってください\n")
+        return EXIT_USAGE
+    plan = _sources_plan(cfg, args.set)
+    if isinstance(plan, str):
+        sys.stderr.write(plan + "\n")
+        return EXIT_USAGE
+    keep, add, remove = plan
+    changed = bool(add or remove)
+    # 前の設定の控え(設定ファイルの名前に .bak。CF_CONFIG で別の名前の設定を使っていても、隣の別の控えを上書きしない)
+    backup = path.with_name(path.name + ".bak")
+    result = {"result": ("unchanged" if not changed else "would change" if args.dry_run else "changed"),
+              "config": str(path),
+              "keep": [{"id": s.id, "root": source_root(s.root, cfg.workspace)} for s in keep],
+              "add": [{"id": sid, "root": root} for sid, root in add],
+              "remove": [{"id": s.id, "root": source_root(s.root, cfg.workspace)} for s in remove],
+              "backup": str(backup) if changed and not stored else ""}
+    if changed and not stored:
+        old_bytes = path.read_bytes()
+        # 先頭の BOM(load_config は読み飛ばす)は、付いていれば付けたまま書く
+        bom = b"\xef\xbb\xbf" if old_bytes.startswith(b"\xef\xbb\xbf") else b""
+        new_text = _rewritten_config(path, old_bytes[len(bom):].decode("utf-8"), keep, add)     # --dry-run でも確かめる
+        if not args.dry_run:
+            backup.write_bytes(old_bytes)
+            path.write_bytes(bom + new_text.encode("utf-8"))
+            try:
+                load_config(path)                # 書いたものが読めることを確かめる
+            except ConfigError:
+                path.write_bytes(old_bytes)      # 読めなければ、元に戻す
+                raise
+    if as_json:
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
+    head = {"unchanged": "検索するフォルダは、変わりません", "would change": "検索するフォルダを、次のように替えます(まだ書いていません)",
+            "changed": f"設定を書き直しました: {path}"}[result["result"]]
+    print(head)
+    for label, key_ in (("source", "keep"), ("足した source" if not args.dry_run else "足す source", "add"),
+                        ("外した source" if not args.dry_run else "外す source", "remove")):
+        for s in result[key_]:
+            print(f"  {label} {s['id']}: {s['root']}")
+    if changed and not args.dry_run:
+        print(f"前の設定を残しました: {backup}")
+        print(f"次は `{command_hint('index')}` で索引を作り直します(変わっていないファイルの埋め込みは使い回します)。")
+    print("result: " + result["result"])
+    return 0
+
+
 def cmd_search(args) -> int:
     from .render import to_agent, to_human, to_json
-    from .search import Searcher
+    from .search import Searcher, UnknownSourceError
     from .store import IndexError_
 
     cfg = _load(args)
@@ -288,6 +516,9 @@ def cmd_search(args) -> int:
         else:
             sys.stderr.write(f"{e}\n")
         return EXIT_NO_INDEX
+    except UnknownSourceError as e:         # エージェントが読む形(控えの skill の経路)では、英語で返す
+        sys.stderr.write((e.agent_text() if fmt == "agent" else str(e)) + "\n")
+        return EXIT_USAGE
     except ValueError as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
@@ -347,16 +578,27 @@ def cmd_auto_index(args) -> int:
 
 def cmd_model(args) -> int:
     from .config import EmbeddingConfig
-    from .embed import MODEL_PRESETS, ModelUnavailable, download_model, model_files, model_folder, resolve_model
+    from .embed import (MODEL_PRESETS, USE_HINT, ModelUnavailable, download_model, model_files, model_folder,
+                        resolve_model)
 
     path = find_config(getattr(args, "config", None))
     ecfg = load_config(path).embedding if path else EmbeddingConfig()
+    only_use = [o for o, given in (("--onnx-file", args.onnx_file), ("--yes", args.yes), ("--no-check", args.no_check))
+                if given]
+    if only_use and args.action != "use":
+        sys.stderr.write(f"{', '.join(only_use)} は model use にだけ使えます\n")
+        return EXIT_USAGE
+    if args.action in ("use", "forget"):
+        return _model_folder_command(args, ecfg, path)
     if args.model:
         ecfg.model = args.model
     try:
         spec = resolve_model(ecfg)
     except ModelUnavailable as e:
         sys.stderr.write(f"{e}\n")
+        return EXIT_USAGE
+    if args.folder and args.action in ("download", "info"):
+        sys.stderr.write(f"model {args.action} はフォルダを受け取りません(手元のモデルを使うときは model use)\n")
         return EXIT_USAGE
     if args.action == "download":
         try:
@@ -372,12 +614,109 @@ def cmd_model(args) -> int:
     if preset:
         size = sum(preset.files[n][0] for n in (spec.onnx_file, spec.tokenizer_file) if n in preset.files)
         print(f"  大きさ: 約 {size / 1e6:.0f} MB  次元: {preset.dim}  {preset.note}")
-    print(f"  置き場: {model_folder(spec)}")
+    origin = {"config": "(設定の [embedding] model_dir)", "user": "(`model use` で指定したフォルダ)"}
+    print(f"  置き場: {model_folder(spec)}{origin.get(spec.model_dir_source, '')}")
     try:
         model_files(spec)
         print("  状態: 手元にあります")
     except ModelUnavailable:
-        print(f"  状態: まだありません(`{command_hint('model download')}` で取得)")
+        print(f"  状態: まだありません(`{command_hint('model download')}` で取得。手元にあれば "
+              f"`{command_hint(USE_HINT)}`)")
+    return 0
+
+
+EXIT_MODEL_NOT_SAVED = 4             # model use: 確かめると気になる点があったので、覚えなかった(--yes で覚える)
+
+
+def _model_folder_command(args, ecfg, config_path) -> int:
+    """`model use <フォルダ>`: 手元に置いたモデルのフォルダを確かめて、利用者ごとの設定に覚え、使うモデルにする
+    (どの作業フォルダにも効く)。`model forget`: 覚えたフォルダを外す。モデルのファイルは消さない。
+
+    終わりに、英語の 1 行(result: ...)を出す。端末の文字コードで日本語が読めないエージェントのため。
+    終了コードは 0 が覚えた・外した、2 が覚えられない(パス・ファイル・読み込み)、4 が気になる点があって覚えて
+    いない(--yes で覚える)。"""
+    from dataclasses import replace
+
+    from .config import EmbeddingConfig
+    from .embed import (DEFAULT_MODEL, ModelUnavailable, check_model, locate_model_folder, resolve_model,
+                        save_user_model_dir, size_notes, user_model)
+
+    if args.action == "forget":
+        if args.folder:
+            sys.stderr.write("model forget はフォルダを受け取りません(--model でモデルを選びます)\n")
+            return EXIT_USAGE
+        try:
+            spec = resolve_model(replace(ecfg, model=args.model or ecfg.model, model_dir="", onnx_file=""))
+            written = save_user_model_dir(spec.name, None) if spec.model_dir_source == "user" else None
+        except ModelUnavailable as e:
+            sys.stderr.write(f"{e}\n")
+            return EXIT_USAGE
+        if written is None:
+            print(f"{spec.name} には、`model use` で覚えたフォルダがありません")
+            print("result: nothing to forget")
+        else:
+            print(f"{spec.name} のフォルダ {spec.model_dir} を外しました(ファイルは消していません。設定: {written})")
+            print("result: forgotten")
+        return 0
+    if not args.folder:
+        sys.stderr.write("モデルのフォルダを渡してください: " + command_hint('model use "<フォルダ>"') + "\n")
+        return EXIT_USAGE
+    # 覚えるのは、名指ししたモデル(無ければ作業フォルダの設定のモデル、前に `model use` で選んだモデル、既定の
+    # モデルの順)。--model を付けずに渡し直すと、今のモデルのフォルダを置き換える
+    name = args.model or ecfg.model or user_model() or DEFAULT_MODEL
+    try:
+        # フォルダは、渡されたものを仮に入れて決める(既定の候補でないモデルは、フォルダか ONNX が無いと決まらない)
+        spec = resolve_model(replace(ecfg, model=name, model_dir=args.folder, onnx_file=args.onnx_file or ""),
+                             user_settings=False)
+        spec = replace(spec, model_dir="", model_dir_source="")
+        located = locate_model_folder(args.folder, spec)
+        onnx_file = located.onnx_file or (args.onnx_file or "")
+        found = replace(spec, model_dir=str(located.folder), model_dir_source="user",
+                        onnx_file=onnx_file or spec.onnx_file)
+        if args.no_check:
+            dim, notes = 0, size_notes(found)
+        else:
+            print(f"モデルを読み込んで確かめます: {located.folder}" + (f"(ONNX: {onnx_file})" if onnx_file else ""),
+                  flush=True)
+            dim, notes = check_model(found)
+    except ModelUnavailable as e:
+        sys.stderr.write(f"{e}\n")
+        print("result: not saved (error)")
+        return EXIT_USAGE
+    for n in notes:
+        print(f"  注意: {n}")
+    if notes and not args.yes:
+        print("確かめると、上の気になる点がありました。覚えていません。このフォルダでよければ、--yes を付けて"
+              "もう一度実行します")
+        print("result: not saved (warnings; run again with --yes to save)")
+        return EXIT_MODEL_NOT_SAVED
+    try:
+        before = resolve_model(EmbeddingConfig()).name
+    except ModelUnavailable:
+        before = ""
+    try:
+        written = save_user_model_dir(spec.name, str(located.folder), onnx_file)
+    except ModelUnavailable as e:
+        sys.stderr.write(f"{e}\n")
+        print("result: not saved (error)")
+        return EXIT_USAGE
+    print(f"{spec.name} のフォルダを覚えました: {located.folder}" + (f"(ONNX: {onnx_file})" if onnx_file else "") +
+          (f"(埋め込みの次元 {dim})" if dim else ""))
+    print(f"  設定: {written}(この PC のすべての作業フォルダで、このモデルを使います。外すときは "
+          f"`{command_hint('model forget')}`)")
+    if ecfg.model_dir and config_path:
+        print(f"  注意: {config_path} の [embedding] model_dir({ecfg.model_dir})が先に使われます。"
+              "この作業フォルダでこのフォルダを使うときは、その行を消してください")
+    try:
+        after = resolve_model(EmbeddingConfig()).name
+    except ModelUnavailable:
+        after = before
+    if before and after != before:
+        print(f"  注意: 設定に model の無い作業フォルダのモデルが、{before} から {after} に変わりました。そこの索引は、"
+              f"`{command_hint('index')}` で作り直します(作り直すまで、検索は keyword だけになります)")
+    if ecfg.model and ecfg.model != spec.name and config_path:
+        print(f"  注意: {config_path} の [embedding] model は {ecfg.model} です。この作業フォルダでは、そちらを使います")
+    print("result: saved" + (" (model " + spec.name + ")" if spec.name != DEFAULT_MODEL else ""))
     return 0
 
 
@@ -413,7 +752,7 @@ def cmd_wizard(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="ctxf", description="コードと設計文書から、自然文の質問で根拠の箇所を探す検索の PoC",
+    ap = argparse.ArgumentParser(prog="ctxf", description="コードと設計文書から、自然文の質問で根拠の箇所を探す検索の道具",
                                  allow_abbrev=False)
     ap.add_argument("--version", action="version", version=f"context-foundation {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<コマンド>")
@@ -433,6 +772,15 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.set_defaults(func=cmd_migrate)
 
+    p = sub.add_parser("sources", help="検索するフォルダ(設定の [[source]])を見る・替える", allow_abbrev=False)
+    common(p)
+    p.add_argument("--workspace", help="設定を探し始めるフォルダ(省くと今のフォルダ)")
+    p.add_argument("--set", nargs="+", metavar="フォルダ",
+                   help="検索するフォルダを、並べたものに替える([[source]] だけを書き直す。ほかの設定は変えない)")
+    p.add_argument("--dry-run", action="store_true", help="--set で、書かずに、何が変わるかだけを出す")
+    p.add_argument("--json", action="store_true", help="1 行の JSON で出す")
+    p.set_defaults(func=cmd_sources)
+
     p = sub.add_parser("index", help="索引を作る(設定は索引に保存し、変わっていない passage の埋め込みを使い回す)",
                        allow_abbrev=False)
     common(p)
@@ -448,7 +796,7 @@ def build_parser() -> argparse.ArgumentParser:
     auto.add_argument("--no-auto-update", dest="auto_update", action="store_false",
                       help="セッション開始時の自動更新を無効にする")
     p.add_argument("--set", dest="settings", action="append", default=[], metavar="SECTION.KEY=VALUE",
-                   help="保存設定を TOML 値で上書き(繰り返せる。例: --set search.top_k=12)")
+                   help="保存設定を TOML 値で上書き(繰り返せる。例: --set search.top_k=12、--set \"source.docs.exclude=['**/old/**']\")")
     p.add_argument("--full", action="store_true", help="前の索引の分割と埋め込みも、途中までの埋め込み(.partial)も使い回さず、すべて分け直し、埋め込み直す")
     p.add_argument("--no-embed", action="store_true", help="埋め込みを作らない(keyword だけの索引。前の索引の埋め込みは捨てる)")
     p.add_argument("--download", action="store_true", help="埋め込みモデルが無ければ、先に取得する")
@@ -521,8 +869,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("model", help="埋め込みモデルの取得と確認", allow_abbrev=False)
     common(p)
-    p.add_argument("action", choices=("download", "info"))
+    p.add_argument("action", choices=("download", "info", "use", "forget"),
+                   help="download: 取得する / info: 確かめる / use <フォルダ>: 手元に置いたモデルを使う / forget: use を外す")
+    p.add_argument("folder", nargs="?", help="use: モデルのフォルダ(ONNX と tokenizer.json が入ったもの)")
     p.add_argument("--model", help="モデルの名前(省くと設定か既定のもの)")
+    p.add_argument("--no-check", action="store_true", help="use: モデルを読み込んで確かめるのを省く")
+    p.add_argument("--onnx-file", help="use: 既定と違う名前の ONNX(フォルダからの相対パス。量子化したものなど)")
+    p.add_argument("--yes", action="store_true", help="use: 確かめて気になる点があっても覚える")
     p.set_defaults(func=cmd_model)
 
     p = sub.add_parser("copilot", help="Copilot CLI・アプリへの登録と解除", allow_abbrev=False)
@@ -539,7 +892,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    # Python 3.11 の argparse は、オプションの後ろに来た省ける位置引数(`model use --model <名前> <フォルダ>` の
+    # フォルダ)を受け取らずに余りにする(3.12 からは受け取る)。その 1 つだけを、受け取ったものとして扱う
+    if (len(extra) == 1 and not extra[0].startswith("-") and getattr(args, "func", None) is cmd_model
+            and args.folder is None):
+        args.folder, extra = extra[0], []
+    if extra:
+        parser.error("unrecognized arguments: " + " ".join(extra))
     try:
         return int(args.func(args) or 0)
     except ConfigError as e:

@@ -1,7 +1,7 @@
 [
  {
   "name": "search",
-  "description": "Find where something is implemented or documented. Searches local indexes and returns passages with scope, signature and text. Pass referenced directories to search their indexes; call before grep.",
+  "description": "Find where something is implemented or documented. Searches local indexes of the code and design docs by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, text and the other names in the same file. Call it before grep, unless the question already names the exact identifier; then, before answering, check the related names that matter.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -30,7 +30,7 @@
     },
     "directory": {
      "type": "string",
-     "description": "One target directory, relative to the session workspace or absolute."
+     "description": "Target directory (relative to the workspace, or absolute)."
     },
     "directories": {
      "type": "array",
@@ -38,7 +38,7 @@
       "type": "string"
      },
      "minItems": 1,
-     "description": "Several directories, relative to the session workspace or absolute."
+     "description": "Several target directories."
     }
    },
    "required": [
@@ -59,7 +59,7 @@
    "properties": {
     "directory": {
      "type": "string",
-     "description": "Optional target directory; use its nearest .cf index. Relative to workspace."
+     "description": "Target directory (relative to the workspace, or absolute)."
     }
    },
    "additionalProperties": false
@@ -71,7 +71,7 @@
  },
  {
   "name": "references",
-  "description": "List reference indexes in external and optional keyword hints for choosing directories. No vectors or source files are loaded.",
+  "description": "List indexes under external, with keyword hints for choosing which to search.",
   "inputSchema": {
    "type": "object",
    "properties": {

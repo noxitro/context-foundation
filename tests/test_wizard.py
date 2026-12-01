@@ -4,6 +4,7 @@ from __future__ import annotations
 import builtins
 import shutil
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -42,8 +43,7 @@ def test_index_wizard_builds_the_index_without_a_config_file(answers, tmp_path, 
         str(ws),                 # 作業フォルダ
         str(ws / "engine"), "",  # 検索したいフォルダ 1 と、その呼び名(既定のまま)
         str(outside), "docs",    # 作業フォルダの外のフォルダと、その呼び名
-        "",                      # 終わり
-        "n",                     # 埋め込みモデルは取得しない → keyword だけ
+        "",                      # 終わり(埋め込みモデルは尋ねずに取得しない → keyword だけ)
     ]
     assert wizard_main(Namespace(action="index")) == 0
     cfg = load_config(ws / ".cf" / "index.db")
@@ -61,6 +61,40 @@ def test_index_wizard_builds_the_index_without_a_config_file(answers, tmp_path, 
     assert "やめました" in capsys.readouterr().out
 
 
+def test_index_wizard_keeps_a_linked_folder_as_typed(answers, tmp_path):
+    """ジャンクション(ここではシンボリックリンクで代える)は解決せず、入れたパスのまま、相対パスで書く。"""
+    ws = tmp_path / "work"
+    (ws / "external").mkdir(parents=True)
+    shutil.copytree(CORPUS / "engine", tmp_path / "engine-repo")
+    try:
+        (ws / "external" / "Engine").symlink_to(tmp_path / "engine-repo", target_is_directory=True)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"ここではフォルダのリンクを作れない: {e}")
+    answers += [str(ws), str(ws / "external" / "Engine"), "", ""]
+    assert wizard_main(Namespace(action="index")) == 0
+    cfg = load_config(ws / ".cf" / "index.db")
+    assert [(s.id, s.root) for s in cfg.sources] == [("Engine", ws / "external" / "Engine")]
+    assert not (ws / ".cf" / "config.toml").exists()
+    from context_foundation.config import config_data
+    assert config_data(cfg)["source"][0]["root"] == str(Path("external") / "Engine")
+
+
+def test_index_wizard_adds_linked_folders_inside_the_entered_ones(answers, tmp_path, capsys):
+    """入れたフォルダの中のジャンクション(ここではシンボリックリンクで代える)は、source に足す。"""
+    ws = tmp_path / "work"
+    (ws / "external").mkdir(parents=True)
+    shutil.copytree(CORPUS / "engine", tmp_path / "engine-repo")
+    try:
+        (ws / "external" / "Engine").symlink_to(tmp_path / "engine-repo", target_is_directory=True)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"ここではフォルダのリンクを作れない: {e}")
+    answers += [str(ws), str(ws), "", ""]   # 作業フォルダ、検索したいフォルダ(作業フォルダ全体)、呼び名、終わり
+    assert wizard_main(Namespace(action="index")) == 0
+    cfg = load_config(ws / ".cf" / "index.db")
+    assert [(s.id, s.root) for s in cfg.sources] == [("work", ws), ("Engine", ws / "external" / "Engine")]
+    assert "source Engine として足しました" in capsys.readouterr().out
+
+
 def test_search_wizard_loops_until_an_empty_line(answers, indexed_workspace, capsys, monkeypatch):
     monkeypatch.setenv("CF_TEST_EMBEDDER", "hash")
     answers += [str(indexed_workspace), ":keyword", "job scheduler steal", ""]
@@ -69,13 +103,28 @@ def test_search_wizard_loops_until_an_empty_line(answers, indexed_workspace, cap
     assert "方法を keyword にしました" in out and "engine:Core/JobScheduler.cpp:" in out
 
 
+def test_setup_wizard_reports_a_missing_model_and_never_asks_to_download_it(answers, monkeypatch, capsys):
+    import context_foundation.embed as embed
+
+    called = []
+    monkeypatch.setattr(embed, "download_model", lambda *a, **k: called.append(a))
+    # 尋ねるのは、手元に置いたモデルのフォルダだけ。「はい」と答えても、取得の同意にはならない(フォルダとして読む)
+    answers.append("y")
+    assert wizard_main(Namespace(action="setup")) == 0
+    out = capsys.readouterr().out
+    assert not called and answers == []
+    assert "インストールされていません" in out and "model download" in out and "keyword(BM25)だけ" in out
+    assert "そのパスはありません" in out and "用意ができました" in out
+
+
 def test_wizard_stops_when_input_is_closed(answers):
     with pytest.raises(SystemExit):
         wizard_main(Namespace(action="index"))
 
 
-def test_closed_input_never_downloads_the_model(answers, tmp_path, monkeypatch, capsys):
-    """入力が閉じられていたら、モデルを取得しない(尋ねずに数百 MB を取得しない)。keyword だけで索引を作る。"""
+def test_the_wizard_never_downloads_the_model(answers, tmp_path, monkeypatch, capsys):
+    """モデル(PyPI の外の OSS)は取得しない。尋ねもせず、インストールされていないことと、取得のコマンドを出して、
+    keyword だけで索引を作る。"""
     import context_foundation.embed as embed
     from context_foundation.wizard import _save_state
 
@@ -89,5 +138,6 @@ def test_closed_input_never_downloads_the_model(answers, tmp_path, monkeypatch, 
     monkeypatch.setattr(embed, "download_model", lambda *a, **k: called.append(a))
     assert wizard_main(Namespace(action="index")) == 0
     out = capsys.readouterr().out
-    assert not called and "取得しませんでした" in out
+    assert not called and "埋め込みモデルがインストールされていません" in out and "model download" in out
+    assert "huggingface.co/intfloat/multilingual-e5-small" in out and "取得しますか" not in out
     assert Searcher.from_config(load_config(ws / ".cf" / "config.toml")).status()["modes"] == ["keyword"]

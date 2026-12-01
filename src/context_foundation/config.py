@@ -92,6 +92,7 @@ class SearchConfig:
     glossary: str = ""                 # 用語の対応表(.cf からの相対か絶対パス)。空なら .cf/glossary.tsv があれば使う
     builtin_glossary: bool = True      # 既定の対応表(日本語 → 英語の一般の語)も使うか
     preload: bool = True               # MCP サーバーが、起動のときに埋め込みモデルとベクトルを先に読み込むか
+    related: int = 8                   # 上位の passage に、同じファイルのほかの名前をいくつ添えるか(0 なら添えない)
 
 
 @dataclass
@@ -243,16 +244,22 @@ def new_config(workspace: Path, folders: list[str]) -> Config:
         raise ConfigError(f"作業フォルダがありません: {workspace}")
     used: set[str] = set()
     sources = []
+    picked: list[Path] = []
     for raw in folders:
         path = Path(raw).expanduser()
-        path = (workspace / path if not path.is_absolute() else path).resolve()
+        # リンク・ジャンクションは解決しない(external/Engine のようなものを、そのパスで持つ)
+        path = Path(os.path.normpath(workspace / path if not path.is_absolute() else path))
         if not path.is_dir():
             raise ConfigError(f"フォルダがありません: {path}")
         sid = source_id_for(path, used)
         used.add(sid)
         sources.append(SourceConfig(sid, path))
+        picked.append(path)
     if not sources:
         raise ConfigError("検索するフォルダを指定してください")
+    # 渡したフォルダの中のリンク・ジャンクションは、索引づくりがたどらないので、それを root にした source に足す
+    for sid, root in linked_sources(picked, workspace, used):
+        sources.append(SourceConfig(sid, Path(os.path.normpath(workspace / root))))
     return Config(workspace / CONFIG_DIR_NAME / INDEX_FILE_NAME, workspace, sources)
 
 
@@ -264,21 +271,22 @@ def apply_overrides(cfg: Config, settings: list[str]) -> Config:
         section, dot, name = key.strip().partition(".")
         if not separator or not dot or not section or not name or not raw.strip():
             raise ConfigError(f"--set は SECTION.KEY=VALUE の形で指定してください: {setting!r}")
+        source_id, _, source_key = name.rpartition(".")
         try:
-            value = tomllib.loads(f"{name} = {raw.strip()}")
+            # source は source.<ID>.<設定名>=値。ID に "." があっても、設定名は最後の "." の後ろ
+            value = (tomllib.loads(f"value = {raw.strip()}") if section == "source"
+                     else tomllib.loads(f"{name} = {raw.strip()}"))
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"--set の値が TOML として読めません({setting!r}): {e}") from e
         if section == "source":
-            sources = data["source"]
-            source = next((row for row in sources if row["id"] == name), None)
+            if not source_id:
+                raise ConfigError(f"--set の source は source.<ID>.<設定名>=値 の形で指定してください: {setting!r}")
+            source = next((row for row in data["source"] if row["id"] == source_id), None)
             if source is None:
-                raise ConfigError(f"--set の source ID がありません: {name}")
-            if len(value) != 1:
-                raise ConfigError(f"--set の source 設定が不正です: {setting!r}")
-            source_key, source_value = next(iter(value.items()))
+                raise ConfigError(f"--set の source ID がありません: {source_id}")
             if source_key not in {"root", "include", "exclude", "default_excludes"}:
                 raise ConfigError(f"--set で変更できない source 設定です: {source_key}")
-            source[source_key] = source_value
+            source[source_key] = value["value"]
         elif section in {"index", "chunk", "embedding", "search"}:
             if section == "index" and name == "path":
                 raise ConfigError("--set では索引の保存場所(index.path)を変更できません")
@@ -305,14 +313,15 @@ def load_config(path: str | os.PathLike, *, reject_index_links: bool = False) ->
             raise ConfigError(f"索引に記録されたパスが実際の索引と違います: {path}")
         return cfg
     try:
+        # 先頭の BOM は読み飛ばす(Windows のメモ帳や PowerShell 5.1 が、UTF-8 で保存すると付ける。TOML は BOM を認めない)
         with open(path, "rb") as f:
-            data = tomllib.load(f)
+            data = tomllib.loads(f.read().decode("utf-8-sig"))
     except FileNotFoundError:
         raise ConfigError(f"設定ファイルがありません: {path}") from None
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"設定ファイルを読めません({path}): {e}") from None
     except UnicodeDecodeError:
-        raise ConfigError(f"設定ファイルが UTF-8 ではありません({path})。UTF-8(BOM なし)で保存し直してください") from None
+        raise ConfigError(f"設定ファイルが UTF-8 ではありません({path})。UTF-8 で保存し直してください") from None
     except OSError as e:
         raise ConfigError(f"設定ファイルを開けません({path}): {e.strerror or e}") from None
     return _config_from_data(data, path, reject_index_links=reject_index_links)
@@ -391,7 +400,7 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
 
     t = data.get("search", {})
     _check_keys(t, {"mode", "top_k", "candidates", "rrf_k", "hybrid_weighting", "weight_body", "weight_symbols",
-                    "weight_path", "glossary", "builtin_glossary", "preload", "max_output_bytes"}, "search")
+                    "weight_path", "glossary", "builtin_glossary", "preload", "max_output_bytes", "related"}, "search")
     cfg.search = SearchConfig(
         mode=_take(t, "mode", str, "hybrid"), top_k=_take(t, "top_k", int, 8),
         candidates=_take(t, "candidates", int, 50), rrf_k=_take(t, "rrf_k", int, 60),
@@ -400,7 +409,9 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
         weight_path=_take(t, "weight_path", float, 2.0),
         max_output_bytes=_take(t, "max_output_bytes", int, 12_000),
         glossary=_take(t, "glossary", str, ""), builtin_glossary=_take(t, "builtin_glossary", bool, True),
-        preload=_take(t, "preload", bool, True))
+        preload=_take(t, "preload", bool, True), related=_take(t, "related", int, 8))
+    if cfg.search.related < 0:
+        raise ConfigError("[search] related は 0 以上です")
     if cfg.search.hybrid_weighting not in ("coverage", "equal"):
         raise ConfigError("[search] hybrid_weighting は coverage か equal です")
     if cfg.search.mode not in MODES:
@@ -420,11 +431,128 @@ def source_id_for(path: Path, used: set[str]) -> str:
     return sid
 
 
+def _relative_inside(path: str, base: str) -> str | None:
+    """path が base の中なら、base からの相対パス。外か、ドライブが違えば None。"""
+    try:
+        rel = os.path.relpath(path, base)
+    except ValueError:                      # ドライブが違う
+        return None
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return None
+    return rel
+
+
+def source_root(folder: str | os.PathLike, workspace: str | os.PathLike) -> str:
+    """設定の [[source]] root に書くパス。作業フォルダの中なら相対パス、外なら絶対パス。
+
+    フォルダのリンク・ジャンクションは解決せず、渡されたパスの字面のまま書く(external の下に置いた
+    ジャンクションなら 'external/Engine')。指示ファイルなどに書いたパスと、検索結果の roots: の行をそろえる
+    ため。字面で作業フォルダの外でも、リンクを解決すると中にあるとき(作業フォルダそのものがリンクの先など)は、
+    解決したもの同士の相対パスにする(0.4.13 までと同じ)。"""
+    plain = os.path.abspath(folder)
+    rel = _relative_inside(plain, os.path.abspath(workspace))
+    if rel is None:
+        rel = _relative_inside(str(Path(folder).resolve()), str(Path(workspace).resolve()))
+    return plain if rel is None else rel
+
+
+def linked_sources(folders: list[Path], workspace: Path, used: set[str]) -> list[tuple[str, str]]:
+    """folders の中にあるフォルダのリンク・ジャンクション(ingest.linked_folders)を、足す source の
+    (呼び名, root)の並びにする。呼び名はリンクの名前から作り、used に足す。"""
+    from .ingest import linked_folders
+    out: list[tuple[str, str]] = []
+    for link in linked_folders(folders):
+        sid = source_id_for(link, used)
+        used.add(sid)
+        out.append((sid, source_root(link, workspace)))
+    return out
+
+
 def toml_string(s: str) -> str:
     """TOML の文字列にする。Windows のパスを読みやすく書くため、使えるなら '…'(中をそのまま読む形)にする。"""
     if "'" not in s and "\n" not in s and "\r" not in s:
         return f"'{s}'"
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
+
+
+def _source_block(sid: str, root: str) -> list[str]:
+    """設定ファイルの [[source]] 1 つ分の行(終わりに空行)。"""
+    return [
+        "[[source]]",
+        f"id = {toml_string(sid)}          # 検索結果に出る名前(英数字と . _ -)",
+        f"root = {toml_string(root)}",
+        "# include = ['**/*.cpp', '**/*.h']   # 省くと、既定の拡張子(C・C++・C#・Markdown・その他の文字のファイル)",
+        "# exclude = ['**/ThirdParty/**']     # 既定の除外(build・.git など)に足す",
+        "# 実装の場所を探すのが主なら、テスト・サンプルを除くと検索が当たりやすい(docs/production.md):",
+        "# exclude = ['**/Tests/**', '**/Test/**', '**/Mocks/**', '**/Samples/**', '**/Benchmarks/**']",
+        "",
+    ]
+
+
+_TABLE_RE = re.compile(r"^\s*\[\[?\s*[^\[\]]+?\s*\]\]?\s*(#.*)?$")
+_SOURCE_TABLE_RE = re.compile(r"^\s*\[\[\s*source\s*\]\]\s*(#.*)?$")
+
+
+def rewrite_sources(text: str, keep: set[str], add: list[tuple[str, str]]) -> str:
+    """設定ファイルの中身(text)の [[source]] だけを替えたものを返す。keep は残す source の id、add は足す
+    (id, ルートのパス)の並び。ほかの表([embedding] など)と、残す source の中身(exclude やコメント)は、
+    1 文字も変えない。足す source は、残した最後の source の後ろ(1 つも残さなければ、最初の source のあった場所)。
+
+    TOML を全部は読まず、行の頭の表の見出しで区切る。複数行の文字列の中に見出しの形の行があるような設定は
+    区切りを誤るので、呼ぶ側が、書く前に結果を tomllib で読んで確かめる(cli の cmd_sources)。source の 1 つ分を
+    読めなければ ConfigError。
+
+    コメントの分け方: source の終わりで、空行の後ろにコメントだけが続いて次の表(かファイルの終わり)になるなら、
+    そのコメントは次の表のもの(source を外しても残す)。空行を挟まずに続くコメントは、その source のもの
+    (外すと一緒に消える)。外す source の見出しのすぐ上のコメント(上が空行か、前の source の終わり)も、
+    一緒に外す。改行の形が混ざった設定は、CRLF にそろう。"""
+    crlf = "\r\n" in text
+    lines = text.replace("\r\n", "\n").split("\n")
+    heads = [i for i, line in enumerate(lines) if _TABLE_RE.match(line)]
+    comment = lambda i: lines[i].lstrip().startswith("#")     # noqa: E731
+    out: list[str] = []
+    insert_at: int | None = None
+    pos = 0
+    for n, start in enumerate(heads):
+        if not _SOURCE_TABLE_RE.match(lines[start]):
+            continue
+        end = heads[n + 1] if n + 1 < len(heads) else len(lines)
+        # 次の表の前のコメント: 終わりの空行を飛ばし、その上のコメントの塊の前が空行なら、塊から後ろは次の表のもの
+        k = end
+        while k > start + 1 and not lines[k - 1].strip():
+            k -= 1
+        j = k
+        while j > start + 1 and comment(j - 1):
+            j -= 1
+        if start + 1 < j < k and not lines[j - 1].strip():
+            end = j
+        try:
+            sid = tomllib.loads("\n".join(lines[start:end]))["source"][0]["id"]
+        except (tomllib.TOMLDecodeError, KeyError, IndexError, TypeError):
+            raise ConfigError(f"{start + 1} 行目からの [[source]] を読めません") from None
+        # この source の見出しのすぐ上のコメント(外すときは、一緒に外す。ファイルの始めのコメントは残す)
+        lead = start
+        while lead > pos and comment(lead - 1):
+            lead -= 1
+        if lead == 0 or not (lead == pos or not lines[lead - 1].strip()):
+            lead = start
+        out += lines[pos:(start if sid in keep else lead)]
+        if insert_at is None:
+            insert_at = len(out)
+        if sid in keep:
+            out += lines[start:end]
+            insert_at = len(out)
+        pos = end
+    out += lines[pos:]
+    if insert_at is None:                   # [[source]] が 1 つも無い(読める設定には、必ずある)
+        raise ConfigError("設定に [[source]] がありません")
+    new: list[str] = []
+    for sid, root in add:
+        new += _source_block(sid, root)
+    if new and insert_at > 0 and out[insert_at - 1].strip():
+        new.insert(0, "")
+    out[insert_at:insert_at] = new
+    return ("\r\n" if crlf else "\n").join(out)
 
 
 def config_template(sources: list[tuple[str, str]], embedding_enabled: bool = True) -> str:
@@ -435,14 +563,7 @@ def config_template(sources: list[tuple[str, str]], embedding_enabled: bool = Tr
         "",
     ]
     for sid, root in sources:
-        out += [
-            "[[source]]",
-            f"id = {toml_string(sid)}          # 検索結果に出る名前(英数字と . _ -)",
-            f"root = {toml_string(root)}",
-            "# include = ['**/*.cpp', '**/*.h']   # 省くと、既定の拡張子(C・C++・C#・Markdown・その他の文字のファイル)",
-            "# exclude = ['**/ThirdParty/**']     # 既定の除外(build・.git など)に足す",
-            "",
-        ]
+        out += _source_block(sid, root)
     out += [
         "[index]",
         "# auto_update = false   # Copilot のセッションの始まりに、索引の差分更新を裏で流さない(既定は流す)",
@@ -453,6 +574,7 @@ def config_template(sources: list[tuple[str, str]], embedding_enabled: bool = Tr
         "[search]",
         'mode = "hybrid"       # hybrid / keyword / semantic',
         "top_k = 8",
+        "# related = 8         # 上位の passage に添える、同じファイルのほかの名前の数(0 で添えない)",
         "",
     ]
     return "\n".join(out)

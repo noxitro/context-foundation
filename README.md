@@ -10,25 +10,27 @@ analysis.
 
 日本語の説明(目的・導入・使い方)は [readme-ja.md](readme-ja.md) にあります。
 
-## Initial plan
+## How it was built
 
-1. **Define the scope and evaluation.** Select one corpus and prepare 20–30
+1. **Define the scope and evaluation.** Select a corpus and prepare 20–30
    representative questions. Annotate the relevant files and line ranges for
    each question, then record results from the existing search workflow,
    including task time and answer quality.
-2. **Build a retrieval-only proof of concept.** Ingest code and documents and
-   return ranked passages with file paths, line ranges, and supporting text.
-   Preserve syntactic units when chunking code and use document headings as
-   chunk boundaries. Compare keyword and semantic retrieval before committing
-   to an embedding model or vector database.
+2. **Build retrieval only.** Ingest code and documents and return ranked
+   passages with file paths, line ranges, and supporting text. Preserve
+   syntactic units when chunking code and use document headings as chunk
+   boundaries. Compare keyword and semantic retrieval before committing to an
+   embedding model or vector database.
 3. **Provide a read-only agent interface.** Expose retrieval to the agent
    without giving it anything else to do. Leave answer generation and code
-   changes to the agent. Every build re-chunks all files; embeddings of
+   changes to the agent. Every build re-chunks changed files; embeddings of
    unchanged passages are reused from the previous index.
-4. **Compare and decide whether to continue.** Run the same questions against
-   the existing workflow and the proof of concept. Evaluate evidence found in
-   the top results, answer correctness, task time, search latency, and index
-   creation and update costs.
+4. **Compare with the existing workflow.** Run the same questions against
+   the existing workflow (grep and file reads) and with this tool added.
+   Evaluate evidence found in the top results, answer correctness, task time,
+   search latency, and index creation and update costs. The comparison is
+   made on public C++ game engines (Godot and O3DE); this project does not
+   evaluate on private codebases.
 
 ## Target surfaces
 
@@ -50,14 +52,35 @@ The plugin adds a read-only **MCP server** with `search`, `status`, and
 grepping, only in workspaces that have an index. A **skill**
 (`context-search`) that runs the same search through the command line stays
 as a fallback for when the MCP tools are not available. A Copilot CLI
-**extension** adds two slash commands that the user types and that run in
-the background without calling the model: `/context-setup` installs the
-Python dependencies and the embedding model, and `/context-index` builds or
-updates the index (extensions are experimental in Copilot CLI and load after
-`/settings experimental on`). Python dependencies
+**extension** adds two slash commands that the user types and that run
+without calling the model (in the background in Copilot CLI; the GitHub
+Copilot app waits until they finish): `/context-setup` takes no
+arguments and asks in dialogs, in order, whether to compute embeddings on the
+GPU or the CPU (Windows only) and for the folder of an embedding model already
+on the PC, then installs the Python dependencies and registers that model (it
+never downloads the model), and `/context-index` builds or
+updates the index. It takes no arguments either: the first time it shows a
+checklist of the workspace's folders and a summary to confirm; after that it
+shows the current state and asks whether to update, change the searched
+folders, or rebuild everything. When the workspace has no index yet,
+`/context-setup` ends by offering to build it. (Extensions are experimental in
+Copilot CLI and load after `/settings experimental on`.) Python dependencies
 (about 200 MB) and the embedding model (about 490 MB) live outside the
-plugin, in a per-user folder that `/context-setup` (or
-`python -I ctxf.py setup`) fills once. With these, everything from installing
+plugin, in a per-user folder. `/context-setup` (or `python -I ctxf.py setup`)
+installs the Python dependencies once. It does not install the embedding
+model: the model is open-source software from outside PyPI (Hugging Face),
+and whether it may be used depends on the user's environment (licence,
+terms of use, network). Setup only reports that the model is not installed,
+with its source and licence; after checking, the user runs
+`python -I ctxf.py model download` themselves. If the model is already on
+the PC, `python -I ctxf.py model use "<folder>"` checks that folder and
+remembers it for every workspace instead. A second skill,
+**`context-search-setup`**, walks the user through all of this in the
+session: it asks before installing the packages, asks for the folder of the
+model already on disk and registers it (it never downloads the model), and
+offers to build the index.
+Without the model, search is
+keyword-only. With these, everything from installing
 the plugin (`/plugin install`) to building the index can be done inside a
 Copilot CLI session.
 Until version 0.2 the skill was the default; why the MCP server replaced it
@@ -131,9 +154,9 @@ worked example under [`examples/o3de`](examples/o3de/README.md), for a public
 open-source corpus. The example holds questions and the locations of their
 answers, not source text.
 
-## Initial scope boundaries
+## Scope boundaries
 
-The first proof of concept does not include:
+This tool does not include:
 
 - Replacing precise C++ reference analysis such as cxxref
 - A production service shared across multiple repositories
@@ -148,19 +171,23 @@ The first proof of concept does not include:
 | --- | --- |
 | `src/context_foundation` | The tool: ingest, chunking, index, search, evaluation, MCP server |
 | `skills/context-search` | The skill that tells an agent when and how to search |
+| `skills/context-search-setup` | The skill that sets the tool up end to end, asking the user (packages, the folder of a model already on disk, the index) |
 | `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the session-start hook, and the `/context-index` extension |
 | `ctxf.py` | Launcher (standard library only): finds the Python environment and runs the tool; `setup` prepares it |
 | `bench` | Runs the agent methods with Copilot CLI and records the results |
 | `tests` | Tests and a small synthetic corpus (C++, C#, Markdown) |
 | `examples/o3de` | Worked evaluation example on a public C++ game engine: questions, answer locations, measured results |
+| `examples/godot` | A second worked example on another public C++ engine (Godot 4.7.2): 32 questions and answer locations, with the steps for comparing the language-server (clangd) and Serena methods |
 | `docs` | Evaluation specification, design notes, Copilot setup, comparison runbook |
 | `CHANGELOG.md` | Changes per version and what to do after updating |
 | `*.bat` | Double-click entry points for Windows |
 
 ## Status
 
-Steps 1 to 3 are implemented as a proof of concept, together with the tools
-for step 4:
+The tool (version 0.4) is past the proof-of-concept stage: it installs as a
+Copilot plugin, sets itself up and builds its index from inside a Copilot CLI
+session, and has been compared with the existing workflow on two public C++
+game engines. It provides:
 
 - the evaluation data format, schemas and validation;
 - ingest, syntax-aware chunking for C, C++ and C# and heading-based chunking
@@ -174,29 +201,61 @@ for step 4:
 - passages without content (an include block, namespace braces, forward
   declarations) are kept out of the semantic ranking;
 - the Copilot plugin and marketplace (MCP server, hook and fallback skill),
-  and registration from a local clone;
+  `/context-setup` and `/context-index` in Copilot CLI, and registration from
+  a local clone;
 - an evaluation runner for the retrieval-only methods and a runner for the
   agent methods.
 
-The comparison (step 4) has been run on a public codebase (Godot) only.
-Neither candidate met the thresholds set beforehand, and the agent with this
-tool did not differ from the grep-only baseline in answer quality, time or
-cost. After that, version 0.3 changed how the search reaches the agent (an
-MCP server instead of the skill). Re-run on the same held-out questions, the
-agent with this tool answered as well as the baseline (75.9% and 74.7% of
-answers acceptable), with a median time 35% lower and a median cost 32%
-lower. With the answer key as written beforehand, both stay below the 80%
-threshold for acceptable answers. A review of that key, made after the
-results by reviewers who had not seen them, removed the points that the
-questions do not ask for; with the reviewed key the figures are 93.1% and
-88.5%, and the agent with this tool meets the thresholds set for it. The
-reviewed key is the one taken for the verdict on Godot. The search-only
-method does not meet its threshold (50% of questions with a relevant passage
-in the top five). The comparison has not been run on a private corpus:
-the retrieval evaluations and the comparisons with the existing workflow
-use the synthetic corpus and public codebases only. Index build time and
-search latency were also measured on part of a larger engine codebase that
-is not public (245,457 passages).
+### Validation on public C++ game engines
+
+The agent with this tool (the current form: an MCP server and a session-start
+hint, since version 0.3) was compared with the same agent using grep and file
+reads only, on held-out questions, three runs per question, with Copilot CLI
+and Claude Haiku 5.5 (answers graded by AI against answer points fixed
+beforehand; 80% acceptable answers is the threshold):
+
+| Engine | Acceptable answers (this tool / grep only) | Median time | Median cost | Verdict |
+| --- | --- | --- | --- | --- |
+| Godot (29 questions, version 0.3) | 93.1% / 88.5% (reviewed key) | 35% lower | 32% lower | Meets the thresholds |
+| O3DE (27 questions, version 0.4.9) | 95.1% / 90.1% | 12% lower | 14% lower | Quality holds; time and cost about a tenth lower |
+
+- On O3DE, version 0.4.7 cut time and cost by about a third, but it more
+  often answered from the returned passages without opening the file, and
+  missed a related point nearby (77.8% acceptable answers). Version 0.4.9
+  lists the other functions of the same file next to the top passages and
+  asks the agent to check related code before answering. Answer quality is
+  no longer below grep, and most of the time and cost gain is given back:
+  answer quality comes first (see [examples/o3de](examples/o3de/README.md)).
+  The figures come from runs interleaved with grep in the same time window;
+  a comparison with grep answers from another day gave 4% and 3% lower, so
+  these figures move from day to day.
+- Godot has not been measured again with version 0.4.9.
+- On O3DE, a harder set of 40 questions was also written, where a full answer
+  must name the lower layer, the callee or the other variant (questions and
+  answer points written and checked by AI; not yet reviewed by a person).
+  Version 0.4.9 leans above grep there too: 82.5% against 72.5% with Claude
+  Sonnet 5.5 (time 10% and cost 11% lower), and 90.0% against 85.0% with
+  Haiku when Claude Code is the agent instead of Copilot CLI. The 95%
+  interval of the difference excludes zero for a count of the expected
+  identifiers in the answer, not for the AI grade. A better search hit rate
+  (the granite embedding model) and a language server (clangd) given as a
+  tool did not improve the answers ([docs/benchmarks.md](docs/benchmarks.md),
+  in Japanese).
+- On Godot, the answer key as written beforehand puts both methods below 80%
+  (75.9% and 74.7%); a review of the key made after the results, by reviewers
+  who had not seen them, gives the figures above, and is the one taken for
+  the verdict. An earlier form (the skill, up to version 0.2) showed no gain
+  on either engine.
+- Searching alone, with the question as the query, does not meet its
+  threshold: a relevant passage is in the top five for 50% (Godot) and 54%
+  (O3DE) of questions. Search latency is well within the three-second
+  threshold, including on part of a larger engine codebase that is not
+  public (245,457 passages).
+- The evaluation is limited to public C++ engines, which the model partly
+  remembers (an advantage for grep), mostly to one model (Claude Haiku 5.5;
+  the harder set also with Sonnet 5.5), and to AI grading.
+  Private codebases are not evaluated by this project.
+
 What has been measured so far, and what has not, is listed in
 [docs/benchmarks.md](docs/benchmarks.md) (in Japanese).
 
@@ -213,8 +272,15 @@ Windows, building and rebuilding the index worked with no model calls.
 Version 0.4.3 adds `/context-setup`; in Copilot CLI 1.0.114 on Windows, the
 setup and the first index worked from inside one session with no model
 calls. Version 0.4.4 lets the first `/context-index` without folders show a
-checklist of the workspace's folders to pick from. Neither command has been
-tried in the app yet.
+checklist of the workspace's folders to pick from. Version 0.4.7 stops the
+MCP server from offering its tools in workspaces without an index. Neither
+command has been tried in the app yet. Version 0.4.9 adds the related-code
+change described above. Versions 0.4.19 and 0.4.21 turn `/context-setup` and
+`/context-index` into dialogs that take no arguments (tried in Copilot CLI
+1.0.115 on Windows).
+
+How to run it in production (setup, configuration, operation, limits) is in
+[docs/production.md](docs/production.md) (in Japanese).
 
 ## Supported environments
 

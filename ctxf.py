@@ -1,9 +1,13 @@
 """context-foundation の入口(標準ライブラリだけで動く)。
 
-  python -I ctxf.py setup [--no-model]   初回の用意: 依存の入った仮想環境と、埋め込みモデル
+  python -I ctxf.py setup                初回の用意: 依存の入った仮想環境(埋め込みモデルは入れない。有無だけを出す)
   python -I ctxf.py search "<質問>"      検索(init / index / status などのコマンドも同じ形で渡す)
   python -I ctxf.py session-hint         Copilot の sessionStart の hook 用(標準入力に JSON。索引の差分更新も裏で始める)
   python -I ctxf.py where                使う python と置き場、モデル、索引を出す(うまく動かないときの確認)
+
+埋め込みモデル(Hugging Face の OSS)は、setup では取得しない。使ってよいかは利用者の環境(ライセンス・利用の条件・
+ネットワーク)で確かめる必要があるので、setup は「インストールされていません」と入手先を出すだけに
+する。取得は、利用者が確かめたうえで `model download` を自分で実行する。pip の依存は setup が入れる。
 
 Python の依存(約 200 MB)は、次のどちらかに置く。プラグインの中には置かない(プラグインを更新しても、
 依存が変わらなければ作り直さないため。プラグインのフォルダは、更新のたびに置き換わる)。
@@ -31,7 +35,7 @@ MIN_PYTHON = (3, 11)
 # 確かめた最も新しい版。3.15 には onnxruntime の配布物(wheel)がまだ無く、pip が入れられない。
 # onnxruntime が出したら、CI の版の並び(.github/workflows/ci.yml)と pyproject の requires-python と一緒に上げる
 MAX_PYTHON = (3, 14)
-SETUP_SIZE_NOTE = "about 200 MB of Python packages from PyPI and a 490 MB embedding model from Hugging Face"
+SETUP_SIZE_NOTE = "about 200 MB of Python packages from PyPI"
 
 
 def data_home():
@@ -188,6 +192,9 @@ def repair_command(kind=""):
 
 NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the search tool after setup: "
                     "start a new session (the context-search skill works meanwhile).")
+# setup の終わりに出す(setup の文面は日本語。上の NEW_SESSION_NOTE は、エージェント向けの英語の文に入る)
+SETUP_NEW_SESSION_NOTE = ("動いている Copilot のセッションには、setup の後も検索の道具が出ません。新しいセッションを"
+                          "始めてください(それまでは、skill context-search が使えます)。")
 # Copilot CLI の拡張の /context-setup(利用者が打つ)。隣の .venv のときは直らないので、そのときは書かない
 SLASH_SETUP_NOTE = ("In Copilot CLI with extensions on, the user can instead type /context-setup, which runs the same "
                     "setup without the agent.")
@@ -208,15 +215,18 @@ SESSION_HINT = (
     "and keywords). When you need to find where something is implemented or documented and do not know its exact "
     "name or file, load the context-search skill before grepping. For a known identifier, grep as usual.")
 # MCP サーバーも入っているとき(プラグインと一緒に入る)の 1 文。検索の道具を、grep より先に呼ぶように促す。
-# 「名前を知っているなら grep」とは書かない: 公開のコードでは、モデルが名前を覚えているつもりで grep から
-# 始め、検索を 1 回も使わなかった(docs/benchmarks.md)。検索は keyword も見るので、識別子でも引ける
+# grep を先にするのは、質問の文が関数・クラス・マクロを名指ししているときだけ、と書く。「名前を知っているなら
+# grep」とは書かない: 公開のコードでは、モデルが名前を覚えているつもりで grep から始め、検索を 1 回も
+# 使わなかった(docs/benchmarks.md)。検索は keyword も見るので、識別子でも引ける
 SESSION_HINT_MCP = (
     "This workspace has a context-foundation index (.cf folder: the code and design docs, searchable by meaning "
-    "and keywords). To find where something is implemented or documented, call the context-foundation-search tool "
+    "and keywords). If the question already names the exact function, class or macro, grep that name first. "
+    "Otherwise, to find where something is implemented or documented, call the context-foundation-search tool "
     "first, before grepping: describe what the code does in English and add identifiers you expect. One call "
-    "returns ranked passages with source:path:start-end and their text, usually enough to answer and cite. Grep "
-    "or open files afterwards only for what the passages do not show. If that tool is not available, load the "
-    "context-search skill instead.")
+    "returns ranked passages with source:path:start-end and their text: use them to find the right place, not as "
+    "the whole answer. Before answering, cover related code (the other variant, the caller, the next step): each "
+    "top passage lists the other names in its file ('same file also has'); open the relevant ones, and grep only "
+    "for what they do not cover. If that tool is not available, load the context-search skill instead.")
 
 
 def session_hint_not_ready(reason, kind=""):
@@ -246,6 +256,32 @@ def find_index(cwd):
     return None
 
 
+INDEX_AGE_ENV = "CF_INDEX_AGE_WARN_DAYS"
+INDEX_AGE_DEFAULT_DAYS = 7
+
+
+def index_age_note(path, now=None):
+    """索引が作ってから INDEX_AGE_DEFAULT_DAYS 日(環境変数 CF_INDEX_AGE_WARN_DAYS。0 で出さない)以上たって
+    いれば、そのことの 1 文。そうでなければ空。古さは索引のファイルの更新日時で見る(作り直しはファイルを置き
+    換えるので、作った時刻になる)。ソースが変わったかは見ない(フォルダを歩くと、セッションの始まりが遅くなる
+    ため)。sqlite も開かない(Windows で、作り直しの置き換えを妨げないため)。何が起きても空を返す。"""
+    try:
+        try:
+            limit = int(os.environ.get(INDEX_AGE_ENV, "").strip())
+        except ValueError:                             # 無い・読めない値は既定の日数
+            limit = INDEX_AGE_DEFAULT_DAYS
+        if limit <= 0:
+            return ""
+        days = int(((time.time() if now is None else now) - os.stat(path).st_mtime) // 86400)
+        if days < limit:
+            return ""
+        return (" Note: this index was built %d day%s ago. Files added since then do not appear in search results, "
+                "so for recently added code, grep as well, and tell the user once that rebuilding the index "
+                "(/context-index in Copilot CLI) brings it up to date." % (days, "" if days == 1 else "s"))
+    except (OSError, ValueError, OverflowError):
+        return ""
+
+
 def session_hint(mcp=False):
     """Copilot の sessionStart の hook から呼ばれる。索引のある作業フォルダでだけ、skill の使いどころを 1 文で
     知らせる(説明文だけでは、skill を読まずに grep から始めるモデルがあるため)。索引が無ければ何も足さない。
@@ -263,7 +299,10 @@ def session_hint(mcp=False):
         index = find_index(cwd or os.getcwd())
         if index is not None:
             py, kind, reason = find_python()
-            hint = ((SESSION_HINT_MCP if mcp else SESSION_HINT) if py is not None
+            # 自動の更新が有効なら、索引は今から更新される(変わったファイルが無ければ書き直さないので、更新日時の
+            # 古さは、古い索引とは限らない)。古さの知らせは、自動の更新が無効のときだけ
+            age = "" if _auto_update_config(index) else index_age_note(index)
+            hint = ((SESSION_HINT_MCP if mcp else SESSION_HINT) + age if py is not None
                     else session_hint_not_ready(reason, kind))
             sys.stdout.write(json.dumps({"additionalContext": hint}))
             sys.stdout.flush()
@@ -290,17 +329,10 @@ def _start_auto_index(index, py):
     子の標準入出力は hook につながない(出力は .cf/auto-index.log。毎回書き直す)。DETACHED_PROCESS は使わない
     (子が始めるプロセスの並び(埋め込みの並列)が、それぞれ窓を開くため)。"""
     try:
-        if os.environ.get("CF_AUTO_INDEX") == "0":
+        config = _auto_update_config(index)
+        if config is None or _index_build_running(index):
             return None
         cf = os.path.dirname(index)
-        config = os.path.join(cf, "config.toml")
-        if os.path.isfile(config):
-            enabled = _auto_update_enabled(config)
-        else:
-            config = index
-            enabled = _auto_update_enabled_index(index)
-        if not enabled or _index_build_running(index):
-            return None
         lock = os.path.join(cf, AUTO_INDEX_LOCK)
         fd = _take_auto_index_lock(lock)
         if fd is None:
@@ -348,6 +380,17 @@ def _start_auto_index(index, py):
                 os.remove(lock)
         except OSError:
             pass
+
+
+def _auto_update_config(index):
+    """自動の差分更新が有効なら、その設定の場所(config.toml があればそれ、無ければ索引そのもの)。無効なら None
+    (環境変数 CF_AUTO_INDEX が 0、設定の [index] auto_update が偽、設定を読めない)。"""
+    if os.environ.get("CF_AUTO_INDEX") == "0":
+        return None
+    config = os.path.join(os.path.dirname(index), "config.toml")
+    if os.path.isfile(config):
+        return config if _auto_update_enabled(config) else None
+    return index if _auto_update_enabled_index(index) else None
 
 
 def _auto_update_enabled(config):
@@ -468,15 +511,18 @@ def _say(text):
     sys.stdout.flush()
 
 
-SETUP_USAGE = """usage: python -I ctxf.py setup [--no-model] [--gpu | --cpu]
+SETUP_USAGE = """使い方: python -I ctxf.py setup [--no-model] [--gpu | --cpu] | --status
 
-Creates a virtual environment with the Python packages (about 200 MB from PyPI) under
-the runtime folder, and downloads the embedding model (about 490 MB from Hugging Face).
---no-model skips the model (keyword-only search). Ask the user before running it.
---gpu (Windows) installs onnxruntime-directml instead of onnxruntime, so that building an
-index computes the embeddings on the GPU (any DirectX 12 GPU). The choice is remembered
-for later setups; --cpu switches back.
-Setup needs Python 3.11 to 3.14 (3.15 and later have no onnxruntime build yet).
+検索に要る Python のパッケージ(PyPI から約 200 MB)を入れた仮想環境を、利用者ごとの置き場に作ります。
+動かす前に、利用者に確かめてください。
+埋め込みモデル(Hugging Face の OSS)は入れません。使ってよいかは、利用者の環境(ライセンス・利用の条件・
+ネットワーク)によるので、setup は、入っているかと入手先を知らせるだけです。利用者が確かめたうえで、自分で
+`model download` を実行します。モデルが無ければ、検索は keyword だけです。
+--no-model: モデルの有無も知らせません。
+--gpu: (Windows)onnxruntime の代わりに onnxruntime-directml を入れ、索引づくりの埋め込みを GPU(DirectX 12 の
+GPU)で計算します。選び方は次の setup に引き継ぎます。--cpu で戻します。
+--status: 何も入れずに、今の状態(用意が済んでいるか・GPU の選び方・埋め込みモデルの有無)を 1 行の JSON で出します。
+setup には Python 3.11 から 3.14 が要ります(3.15 からは、まだ onnxruntime の配布物がありません)。
 """
 SETUP_OPTIONS = ("--no-model", "--gpu", "--cpu")
 ORT_CPU, ORT_GPU = "onnxruntime", "onnxruntime-directml"
@@ -604,6 +650,35 @@ def wants_gpu(argv, stamp):
     return bool(stamp.get("gpu"))
 
 
+def default_model_name():
+    """既定の埋め込みモデルの名前(embed.py の DEFAULT_MODEL)。仮想環境が無いうち(embed.py は numpy を読むので
+    動かせない)でも、どのモデルを置けばよいかを知らせられるよう、ソースの 1 行から読む。読めなければ空。"""
+    try:
+        with open(os.path.join(SRC, "context_foundation", "embed.py"), encoding="utf-8") as f:
+            m = re.search(r'^DEFAULT_MODEL\s*=\s*"([^"]+)"', f.read(), re.M)
+    except OSError:
+        return ""
+    return m.group(1) if m else ""
+
+
+def setup_status():
+    """今の用意の状態を 1 行の JSON で書く(何も入れない・取得しない。/context-setup が、尋ねる前に読む)。
+    ready: 今の依存の一覧で用意が済んでいるか(覚え書きと仮想環境の python で見る。読み込みまでは確かめない)、
+    gpu: 前の setup で GPU 用を選んだか(次の setup が引き継ぐ選び方)、gpu_supported: GPU 用を選べる OS か
+    (Windows)、model: 埋め込みモデルの有無(setup の終わりに出すものと同じ形)。仮想環境の python があれば、用意が
+    古くても読む(依存の一覧が変わった版への更新の後でも、覚えたモデルと設定の model_dir を尋ねる前に知るため。
+    読めなければ state が unknown)。仮想環境が無ければ null。default_model: 既定のモデルの名前(仮想環境が無くても出す)。"""
+    stamp = _read_stamp()
+    deps = dependencies()
+    py = _venv_python(os.path.join(runtime_dir(), "venv"))
+    ready = bool(deps and py and stamp.get("deps_hash") == deps_hash(deps))
+    out = {"ready": ready, "gpu": bool(stamp.get("gpu")), "gpu_supported": os.name == "nt",
+           "home": data_home(), "model": _setup_model_info(py) if py else None,
+           "default_model": default_model_name()}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    return 0
+
+
 def install_requirements(deps, gpu):
     """pip に渡す依存の一覧。gpu なら、onnxruntime を onnxruntime-directml に読み替える(版の条件はそのまま)。
 
@@ -630,7 +705,7 @@ def _import_error(py):
     if p.returncode == 0:
         return ""
     lines = [x.strip() for x in (p.stderr or b"").decode("utf-8", "replace").splitlines() if x.strip()]
-    return lines[-1] if lines else "exit code %s" % p.returncode
+    return lines[-1] if lines else "終了コード %s" % p.returncode
 
 
 # _install の終わり方: pip は 0 で終わったが、入れたパッケージを読めない(Python を同じフォルダのまま別の版に
@@ -639,22 +714,43 @@ INSTALLED_BUT_BROKEN = 5
 
 
 def setup(argv):
-    """利用者ごとの置き場に、依存の入った仮想環境を作り(依存が変わっていれば入れ直す)、埋め込みモデルを取得する。
+    """利用者ごとの置き場に、依存の入った仮想環境を作る(依存が変わっていれば入れ直す)。埋め込みモデルは取得せず、
+    有無だけを知らせる。
     引数を検査してから始める(--help で、何も取得せずに説明だけ出す)。2 つの setup が同時に走らないよう排他する。"""
     if any(a in ("-h", "--help") for a in argv):
         sys.stdout.write(SETUP_USAGE)
         return 0
+    if "--status" in argv:
+        if argv != ["--status"]:
+            sys.stdout.write("--status は、ほかの指定と一緒には使えません\n" + SETUP_USAGE)
+            return 2
+        return setup_status()
     unknown = [a for a in argv if a not in SETUP_OPTIONS]
     if unknown:
-        sys.stdout.write("unknown option: " + " ".join(unknown) + "\n" + SETUP_USAGE)
+        sys.stdout.write("知らない指定です: " + " ".join(unknown) + "\n" + SETUP_USAGE)
         return 2
     if "--gpu" in argv and "--cpu" in argv:
-        sys.stdout.write("--gpu and --cpu cannot be used together\n" + SETUP_USAGE)
+        sys.stdout.write("--gpu と --cpu は一緒に指定できません\n" + SETUP_USAGE)
         return 2
     if "--gpu" in argv and os.name != "nt":
-        sys.stdout.write("--gpu installs onnxruntime-directml, which exists for Windows only. On other systems, "
-                         "install an onnxruntime build with a GPU provider into the virtual environment yourself.\n")
+        sys.stdout.write("--gpu が入れる onnxruntime-directml は、Windows にしかありません。ほかの OS では、GPU を使える "
+                         "onnxruntime を、仮想環境に自分で入れてください。\n")
         return 2
+    if not python_supported(sys.version_info) and not os.environ.get(SETUP_REDIRECTED):
+        found = find_supported_python()
+        if found is not None:
+            exe, ver = found
+            _say("Python %s(%s)は使えないので、代わりに Python %s で setup をします: %s"
+                 % ("%d.%d.%d" % tuple(sys.version_info[:3]), sys.executable, ver, exe))
+            # 子(対応する版)が排他と仮想環境づくりをする。子が見つけ直さないよう印を付ける
+            env = dict(os.environ, **{SETUP_REDIRECTED: "1"})
+            try:
+                return _run_child([exe, "-I", os.path.abspath(__file__), "setup"] + list(argv), env=env)
+            except OSError as e:
+                # 見つけた版はあるので「見つからない」とは言わない(python_range_message は言う)
+                _say("  起動できませんでした(%s)。その Python で、自分で setup を実行してください: \"%s\" -I \"%s\" setup"
+                     % (e, exe, os.path.abspath(__file__)))
+                return 2
     os.makedirs(runtime_dir(), exist_ok=True)
     lock = os.path.join(runtime_dir(), "setup.lock")
     try:
@@ -662,8 +758,8 @@ def setup(argv):
             os.remove(lock)                  # 前の setup が途中で止まった(打ち切られた)ときの残り
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        _say("Another setup is running (" + lock + "). Wait for it to finish, then run setup again. "
-             "If no setup is running, delete that file.")
+        _say("別の setup が動いています(" + lock + ")。終わるのを待ってから、もう一度 setup を実行してください。"
+             "動いている setup が無いなら、そのファイルを消してください。")
         return 3
     try:
         os.write(fd, str(os.getpid()).encode("ascii"))
@@ -676,17 +772,69 @@ def setup(argv):
             pass
 
 
+# setup を、対応する版の python で起こし直したことの印(子が、さらに探し直さないため)
+SETUP_REDIRECTED = "CF_SETUP_REDIRECTED"
+# 探す python が、仮想環境を作れるか(Debian 系は python3-venv を入れないと ensurepip が無い)も一緒に確かめる
+PYTHON_PROBE = "import sys, venv, ensurepip; print(sys.executable); print('%d.%d.%d' % sys.version_info[:3])"
+
+
+def python_supported(version_info):
+    return MIN_PYTHON <= tuple(version_info[:2]) <= MAX_PYTHON
+
+
+def python_candidates():
+    """setup に使えそうな python の起動のしかたを、新しい版から順に返す。PATH の python3.14 など(Windows の
+    Python install manager も、この名前を PATH に置く)と、Windows では py ランチャーの py -3.14 など。"""
+    py = which_on_path("py") if os.name == "nt" else None
+    out = []
+    for minor in range(MAX_PYTHON[1], MIN_PYTHON[1] - 1, -1):
+        exe = which_on_path("python%d.%d" % (MAX_PYTHON[0], minor))
+        if exe:
+            out.append([exe])
+        if py:
+            out.append([py, "-%d.%d" % (MAX_PYTHON[0], minor)])
+    return out
+
+
+def _probe_python(cmd):
+    """cmd が、対応する版の、仮想環境を作れる python なら (実行ファイルのパス, 版)。でなければ None。
+    標準入力は渡さない(入っていない版を py が「入れますか」と聞いて止まらないように)。"""
+    try:
+        p = subprocess.run(cmd + ["-I", "-c", PYTHON_PROBE], stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = (p.stdout or "").strip().splitlines()
+    if p.returncode != 0 or len(lines) != 2 or not re.fullmatch(r"\d+\.\d+\.\d+", lines[1]):
+        return None
+    exe, ver = lines[0].strip(), lines[1]
+    if not exe or not python_supported(tuple(int(x) for x in ver.split(".")[:2])):
+        return None
+    return exe, ver
+
+
+def find_supported_python():
+    """この PC にある、setup に使える python のうち、いちばん新しい版の (実行ファイルのパス, 版)。無ければ None。"""
+    for cmd in python_candidates():
+        found = _probe_python(cmd)
+        if found is not None:
+            return found
+    return None
+
+
 def python_range_message():
     """この python では setup ができないときの文面。使える版と、その版で setup を流すコマンドを書く。"""
     want = "%d.%d" % MAX_PYTHON
     this = "%d.%d.%d" % tuple(sys.version_info[:3])
     cmd = ("py -" + want if os.name == "nt" else "python" + want) + ' -I "' + os.path.join(HERE, "ctxf.py") + '" setup'
-    why = (" (onnxruntime, which the search needs, has no build for it yet)" if sys.version_info[:2] > MAX_PYTHON
+    why = ("(検索に要る onnxruntime の、この版向けの配布物がまだありません)" if sys.version_info[:2] > MAX_PYTHON
            else "")
-    return ("Python %s is not supported%s. Setup needs Python %d.%d to %s. Install Python %s from "
-            "https://www.python.org/downloads/ and run setup with it: %s\n"
-            "(`python` itself may stay as it is: the plugin starts this launcher with it, and the launcher then uses "
-            "the virtual environment that setup made.)" % ((this, why) + MIN_PYTHON + (want, want, cmd)))
+    manager = ("(Python install manager なら `py install %s`)" % want) if os.name == "nt" else ""
+    return ("Python %s は使えません%s。setup には Python %d.%d から %s が要りますが、この PC には見つかりませんでした。"
+            "https://www.python.org/downloads/ から Python %s を入れて%s、もう一度 setup を実行してください"
+            "(入れた Python で実行するなら: %s)\n"
+            "(`python` そのものは、そのままで構いません。プラグインはそれでこの入口を起動し、入口は setup が作った"
+            "仮想環境を使います)" % ((this, why) + MIN_PYTHON + (want, want, manager, cmd)))
 
 
 # 仮想環境の中で、いちばん深いファイルまでの文字数(onnxruntime の中のもの。実測 143 に余裕を足す)。
@@ -719,18 +867,18 @@ def pip_failure_hint(err):
     """pip の誤りの出力から、利用者が次にすべきことを 1 文で選ぶ(いつも「ネットワーク」とは言わない)。"""
     text = (err or "").lower()
     if any(m in text for m in LONG_PATH_MARKERS) or ("oserror" in text and "no such file or directory" in text):
-        return ("A path inside the virtual environment is probably too long for Windows (long paths are off). "
-                "Set the environment variable CF_HOME to a short folder (for example C:\\cf), or turn on long "
-                "paths, then run setup again.")
+        return ("仮想環境の中のパスが、Windows には長すぎる見込みです(長いパスが無効)。環境変数 CF_HOME を短い"
+                "フォルダ(C:\\cf など)にするか、長いパスを有効にしてから、もう一度 setup を実行してください。")
     if any(m in text for m in NETWORK_MARKERS):
-        return "pip could not reach PyPI. Check the network or the proxy settings (HTTPS_PROXY), then run setup again."
+        return ("pip が PyPI に届きませんでした。ネットワークかプロキシの設定(HTTPS_PROXY)を確かめてから、もう一度 "
+                "setup を実行してください。")
     if any(m in text for m in NO_BUILD_MARKERS):
         import platform          # ここでだけ読む(hook のたびに起動が遅くならないよう、先頭では読まない)
-        return ("pip found no installable build of a package: either it could not reach the package index (network, "
-                "proxy, or a pip index that lacks the package), or the package has no build for Python %s on this "
-                "system (%s). Setup is tested with Python %d.%d to %d.%d on Windows x64 and Linux x64."
-                % ((sys.version.split()[0], platform.machine() or "unknown machine") + MIN_PYTHON + MAX_PYTHON))
-    return "See pip's messages above for the cause, then run setup again."
+        return ("pip が、入れられるパッケージの配布物を見つけられませんでした。パッケージの置き場に届かなかった"
+                "(ネットワーク・プロキシ・そのパッケージの無い pip の置き場)か、この OS の Python %s(%s)向けの"
+                "配布物が無いかです。setup は、Windows x64 と Linux x64 の Python %d.%d から %d.%d で確かめています。"
+                % ((sys.version.split()[0], platform.machine() or "不明な CPU") + MIN_PYTHON + MAX_PYTHON))
+    return "わけは、上の pip の出力にあります。直してから、もう一度 setup を実行してください。"
 
 
 def _pip(pip, args):
@@ -757,6 +905,11 @@ def _ort_name(gpu):
     return ORT_GPU + " (the GPU build)" if gpu else ORT_CPU + " (the CPU build)"
 
 
+def _ort_name_ja(gpu):
+    """setup の文面に出す名前(where は英語の _ort_name)。"""
+    return ORT_GPU + "(GPU 版)" if gpu else ORT_CPU + "(CPU 版)"
+
+
 def _install(py, deps, stamp, gpu):
     """依存を入れる。成功なら 0。CPU 用と GPU 用を入れ替えるときは、入れられることを確かめてから今のものを外し、
     入れられなかったら前のものに戻す(onnxruntime が無いと、keyword の検索も動かないため)。
@@ -768,8 +921,8 @@ def _install(py, deps, stamp, gpu):
         r, err = _pip(pip, ["install", "--quiet", "--dry-run", "--no-deps", "--ignore-installed",
                             "--only-binary=:all:", *_ort_requirements(deps, gpu)])
         if r != 0:
-            _say("  " + _ort_name(gpu) + " cannot be installed on this PC. " + pip_failure_hint(err) +
-                 " Nothing was changed: " + _ort_name(not gpu) + " is kept, and search works as before.")
+            _say("  " + _ort_name_ja(gpu) + " は、この PC に入れられません。" + pip_failure_hint(err) +
+                 " 何も変えていません。" + _ort_name_ja(not gpu) + " のままで、検索はこれまでどおり動きます。")
             return 1
         # CPU 用と GPU 用は、同じ名前のモジュールを入れる。入れ替えるときは、先に両方を外す
         try:
@@ -786,47 +939,46 @@ def _install(py, deps, stamp, gpu):
         r2, _ = _pip(pip, ["install", "--quiet", *install_requirements(deps, not gpu)])
         if r2 == 0 and _healthy(py, IMPORT_CHECK):
             _write_stamp(deps, not gpu)
-            _say("  pip could not install %s (exit code %s). %s Put %s back; search works as before."
-                 % (_ort_name(gpu), r, hint, _ort_name(not gpu)))
+            _say("  pip が %s を入れられませんでした(終了コード %s)。%s %s に戻したので、検索はこれまでどおり動きます。"
+                 % (_ort_name_ja(gpu), r, hint, _ort_name_ja(not gpu)))
             return 1
         if r == 0 and r2 == 0:
             return INSTALLED_BUT_BROKEN
-        _say("  pip could not install %s (exit code %s), nor put %s back. %s Search does not work until setup "
-             "succeeds; `%s --cpu` installs the CPU build again." % (_ort_name(gpu), r, _ort_name(not gpu), hint,
-                                                                     setup_command()))
+        _say("  pip が %s を入れられず(終了コード %s)、%s にも戻せませんでした。%s setup が済むまで、検索は動きません。"
+             "`%s --cpu` で CPU 版を入れ直せます。" % (_ort_name_ja(gpu), r, _ort_name_ja(not gpu), hint, setup_command()))
         return 1
     if r == 0:
         return INSTALLED_BUT_BROKEN
-    _say("  pip failed (exit code %s). %s" % (r, hint))
+    _say("  pip が失敗しました(終了コード %s)。%s" % (r, hint))
     return 1
 
 
 def _setup(argv):
-    want_model = "--no-model" not in argv
-    if sys.version_info < MIN_PYTHON or sys.version_info[:2] > MAX_PYTHON:
+    report_model = "--no-model" not in argv
+    if not python_supported(sys.version_info):
         _say(python_range_message())
         return 2
     deps = dependencies()
     if not deps:
-        _say("Cannot read the dependency list from " + PYPROJECT)
+        _say("依存の一覧を読めません: " + PYPROJECT)
         return 2
     rt = runtime_dir()
     venv = os.path.join(rt, "venv")
-    _say("== context-foundation setup")
-    _say("  runtime folder: " + rt)
+    _say("== context-foundation の用意(setup)")
+    _say("  利用者ごとの置き場: " + rt)
     if long_paths_disabled() and len(os.path.abspath(venv)) + VENV_DEEPEST > WINDOWS_MAX_PATH:
-        _say("  note: the runtime folder's path is long (%d characters) and Windows long paths are off, so pip may "
-             "fail with 'No such file or directory'. If it does, set CF_HOME to a short folder (for example C:\\cf), "
-             "or turn on long paths, then run setup again." % len(os.path.abspath(venv)))
+        _say("  注意: 置き場のパスが長く(%d 文字)、Windows の長いパスが無効なので、pip が「No such file or directory」"
+             "で失敗することがあります。そのときは、CF_HOME を短いフォルダ(C:\\cf など)にするか、長いパスを有効にして"
+             "から、もう一度 setup を実行してください。" % len(os.path.abspath(venv)))
     # GPU の選び方は、覚え書きを消す(仮想環境を作り直す)前に 1 回だけ決める。作り直しで --gpu の選び方を失わないため
     gpu = wants_gpu(argv, _read_stamp())
     py = _venv_python(venv)
     if py is not None and not _healthy(py, "import pip"):
-        _say("  the virtual environment is broken (an earlier setup stopped, or its Python was removed); recreating ...")
+        _say("  仮想環境が壊れています(前の setup が途中で止まったか、その Python が消された)。作り直します ...")
         py = None
     for attempt in (1, 2):
         if py is None:
-            _say("  creating the virtual environment ...")
+            _say("  仮想環境を作ります ...")
             try:
                 _keep_only_gpu_choice(gpu)
             except OSError:
@@ -834,40 +986,36 @@ def _setup(argv):
             r = subprocess.call([sys.executable, "-m", "venv", "--clear", venv])
             py = _venv_python(venv)
             if r != 0 or py is None:
-                _say("  could not create the virtual environment (exit code %s)" % r)
+                _say("  仮想環境を作れませんでした(終了コード %s)" % r)
                 return 1
         stamp = _read_stamp()
         if stamp.get("deps_hash") == deps_hash(deps) and bool(stamp.get("gpu")) == gpu and _healthy(py, IMPORT_CHECK):
-            _say("  Python packages: already installed" + (" (onnxruntime-directml, for the GPU)" if gpu else ""))
+            _say("  Python のパッケージ: 入っています" + ("(onnxruntime-directml、GPU 用)" if gpu else ""))
             break
-        _say("  installing the Python packages from PyPI (about 200 MB the first time) ...")
+        _say("  Python のパッケージを PyPI から入れます(初めては約 200 MB)...")
         r = _install(py, deps, stamp, gpu)
         if r == 0:
-            _say("  Python packages: installed" + (" (onnxruntime-directml, for the GPU)" if gpu else ""))
+            _say("  Python のパッケージ: 入れました" + ("(onnxruntime-directml、GPU 用)" if gpu else ""))
             break
         if r != INSTALLED_BUT_BROKEN:
             return 1
         why = _import_error(py)
         if attempt == 2:
-            _say("  pip installed the Python packages, but they cannot be loaded (%s). Delete the folder %s, then run "
-                 "setup again; if that does not help, reinstall Python." % (why, venv))
+            _say("  pip はパッケージを入れましたが、読み込めません(%s)。フォルダ %s を消してから、もう一度 setup を実行"
+                 "してください。それでも直らなければ、Python を入れ直してください。" % (why, venv))
             return 1
         # pip は dist-info だけを見て「入っている」とみなすので、入れ直さない。仮想環境ごと作り直す(1 回だけ)
-        _say("  the installed packages cannot be loaded (%s; its Python was probably replaced); recreating the "
-             "virtual environment ..." % why)
+        _say("  入れたパッケージを読み込めません(%s。仮想環境の Python が入れ替わった見込み)。仮想環境を作り直します ..."
+             % why)
         py = None
     if gpu and not _healthy(py, GPU_CHECK):
-        _say("  note: onnxruntime-directml is installed, but it reports no DirectML provider on this PC. "
-             "Building an index will use the CPU.")
-    if want_model:
-        _say("  embedding model: checking (downloads about 490 MB the first time) ...")
-        r = subprocess.call([py, "-I", os.path.abspath(__file__), "--run", "model", "download"])
-        if r != 0:
-            _say("  the model download failed (the message above says why); search still works keyword-only. "
-                 "Run setup again once that is fixed.")
-            return 1
-    _say("Setup is done. Next, build an index in the workspace: "
-         + entry_command() + " init <folder> [<folder> ...], then the same with index\n" + NEW_SESSION_NOTE)
+        _say("  注意: onnxruntime-directml は入りましたが、この PC では DirectML を使えないと報告しています。"
+             "索引づくりは CPU で計算します。")
+    # 埋め込みモデルは取得しない(OSS を利用者の PC に勝手に入れない)。有無と入手先だけを出す
+    if report_model:
+        _say(model_report(_setup_model_info(py)))
+    _say("用意ができました。次は、作業フォルダで索引を作ります: " + entry_command()
+         + " init <フォルダ> [<フォルダ> ...] の後、同じ形で index\n" + SETUP_NEW_SESSION_NOTE)
     return 0
 
 
@@ -938,6 +1086,20 @@ def which_on_path(name):
     return None
 
 
+# PATH の `python` で Python が起動しないときの直し方(where が出す。setup.bat は同じことを日本語で書く)
+PATH_PYTHON_FIX = ("The Copilot MCP server and session hook start with `python`, so Copilot gets no search tool. "
+                   "Add Python to PATH (the python.org installer has the option \"Add python.exe to PATH\").")
+STORE_ALIAS_NOTE = ("This is the Windows shortcut that offers Python from the Microsoft Store, not Python. "
+                    + PATH_PYTHON_FIX + " Or turn off python.exe under Settings > Apps > Advanced app settings > "
+                    "App execution aliases, so that the Python on PATH is found.")
+
+
+def is_store_alias(exe):
+    """Windows の、Microsoft Store へ案内する python.exe(%LOCALAPPDATA%\\Microsoft\\WindowsApps の)か。
+    Store から入れた Python もここに置かれるので、起動しなかったときにだけ使う。"""
+    return os.name == "nt" and os.path.basename(os.path.dirname(exe)).lower() == "windowsapps"
+
+
 def _python_version(exe):
     """その python の版("3.13.1")。起動できなければ None。"""
     try:
@@ -962,17 +1124,100 @@ try:
         print("not used (embedding is off in " + str(path) + ")")
         raise SystemExit(0)
     spec = resolve_model(emb)
+    by_use = getattr(spec, "model_dir_source", "") == "user"
     try:
         model_files(spec)
-        print("present: " + spec.name + "  " + str(model_folder(spec)))
+        print("present: " + spec.name + "  " + str(model_folder(spec)) + ("  (set with `model use`)" if by_use else ""))
     except ModelUnavailable:
         print("missing: " + spec.name + "  " + str(model_folder(spec)) +
-              "  (setup downloads it; without it, search is keyword-only)")
+              ("  (the folder set with `model use` no longer has the model files. Check it and run "
+               "`model use \"<folder>\"` again, or `model forget`. Without it, search is keyword-only)" if by_use else
+               "  (not installed. Setup does not install it; to use it, check its source and licence, then run "
+               "`model download`, or `model use \"<folder>\"` if it is already on this PC. Without it, search is "
+               "keyword-only)"))
 except SystemExit:
     raise
 except Exception as e:
     print("unknown (" + type(e).__name__ + ": " + (str(e).splitlines() or [""])[0] + ")")
 """
+
+
+# setup から、仮想環境の python で動かす: 既定のモデル(今のフォルダの設定があればそのモデル)が手元にあるか。
+# 取得はしない。1 行の JSON を書く
+MODEL_SETUP_CHECK = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+out = {}
+try:
+    from context_foundation.config import EmbeddingConfig, find_config, load_config
+    from context_foundation.embed import MODEL_PRESETS, ModelUnavailable, model_files, model_folder, resolve_model
+    path = find_config(None)
+    emb = load_config(path).embedding if path else EmbeddingConfig()
+    if not emb.enabled:
+        out = {"state": "off", "config": str(path)}
+    else:
+        spec = resolve_model(emb)
+        p = MODEL_PRESETS.get(spec.name)
+        size = sum(p.files[n][0] for n in (spec.onnx_file, spec.tokenizer_file) if n in p.files) if p else 0
+        out = {"name": spec.name, "license": spec.license, "size_mb": round(size / 1e6),
+               "url": "" if spec.model_dir else "https://huggingface.co/" + spec.repo,
+               "folder": str(model_folder(spec)), "own_folder": bool(spec.model_dir),
+               "dir_source": spec.model_dir_source}
+        try:
+            model_files(spec)
+            out["state"] = "installed"
+        except ModelUnavailable:
+            out["state"] = "missing"
+except Exception as e:
+    out = {"state": "unknown", "error": type(e).__name__ + ": " + (str(e).splitlines() or [""])[0]}
+print(json.dumps(out, ensure_ascii=False))
+"""
+
+
+def _setup_model_info(py):
+    """setup の終わりに出す、埋め込みモデルの有無(取得はしない)。読めなければ state が unknown。"""
+    try:
+        p = subprocess.run([py, "-I", "-X", "utf8", "-c", MODEL_SETUP_CHECK, SRC], capture_output=True, timeout=120)
+        lines = (p.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+        info = json.loads(lines[-1]) if lines else {}
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return {"state": "unknown", "error": str(e)}
+    return info if isinstance(info, dict) and info.get("state") else {"state": "unknown",
+                                                                      "error": "終了コード %s" % p.returncode}
+
+
+def model_report(info):
+    """setup が出す、埋め込みモデルの行。入っていなければ、入手先と、利用者が自分で取得するコマンドを書く。
+    頭の行(「  埋め込みモデル: 」)と、取得のコマンドの行は、/context-setup の拡張が読む(lib.mjs の modelMissing)。"""
+    state = info.get("state")
+    if state == "installed":
+        return "  埋め込みモデル: 入っています(" + info.get("name", "") + "、" + info.get("folder", "") + ")"
+    if state == "off":
+        return "  埋め込みモデル: 使いません(" + info.get("config", "") + " で、埋め込みを切っています)"
+    if state == "unknown":
+        return ("  埋め込みモデル: 分かりません(" + info.get("error", "") + ")。`" + entry_command() + " model info` "
+                "で確かめられます。")
+    by_use = info.get("dir_source") == "user"
+    where_from = ("入手先 " + info.get("url", "") if not info.get("own_folder")
+                  else "`model use` で覚えたフォルダ: " + info.get("folder", "") if by_use
+                  else "[embedding] model_dir のフォルダ: " + info.get("folder", ""))
+    about = [info.get("name", ""), "ライセンス " + (info.get("license") or "不明")]
+    if info.get("size_mb"):
+        about.append("約 %s MB" % info["size_mb"])
+    lines = ["  埋め込みモデル: インストールされていません(" + "、".join(about + [where_from]) + ")",
+             "    setup では入れません。PyPI の外の OSS で、使ってよいかは、この PC の環境(ライセンス・利用の条件・"
+             "ネットワーク)によるためです。入るまで、検索は keyword(BM25)だけです。"]
+    if by_use:
+        lines.append("    そのフォルダに、モデルのファイルがもうありません。確かめてから、次を実行します: " + entry_command() +
+                     ' model use "<フォルダ>"(使うのをやめるなら `model forget`)')
+    elif info.get("own_folder"):
+        lines.append("    使うには、そのフォルダにモデルのファイルを置きます。")
+    else:
+        lines.append("    使うには、モデルの入手先とライセンスを確かめてから、次を実行します: " + entry_command() +
+                     " model download")
+        lines.append("    この PC にモデルが置いてあれば、代わりに次を実行します: " + entry_command() +
+                     ' model use "<フォルダ>"')
+    return "\n".join(lines)
 
 
 def _model_state(py):
@@ -1005,8 +1250,10 @@ def where():
     if on_path:
         ver = _python_version(on_path)
         _say("PATH python: " + on_path + "  (" + ("Python " + ver if ver else "does not start") + ")")
+        if not ver:
+            _say("  " + PATH_PYTHON_FIX if not is_store_alias(on_path) else "  " + STORE_ALIAS_NOTE)
     else:
-        _say("PATH python: none. The Copilot MCP server and session hook start with `python`; add Python to PATH.")
+        _say("PATH python: none. " + PATH_PYTHON_FIX)
     _say("python:    " + (py + "  (" + kind + ")" if py else "none: " + reason))
     stamp = _read_stamp()
     rt = runtime_dir()
@@ -1023,7 +1270,7 @@ def where():
 
 
 LAUNCHER_HELP = """context-foundation launcher. Its own commands:
-  setup [--no-model] [--gpu | --cpu]   install the Python packages and the model (setup --help says more)
+  setup [--no-model] [--gpu | --cpu]   install the Python packages; reports the model (setup --help says more)
   where                                show the Python, runtime folder, model and index in use (troubleshooting)
   session-hint [--mcp]                 used by the Copilot sessionStart hook (also starts a background index update)
 Every other command goes to the tool:"""
@@ -1076,6 +1323,22 @@ def _wait(child):
             pass
 
 
+def _run_child(cmd, env=None):
+    """子を起こして終わりを待ち、終了コードを返す。起こせなければ OSError。"""
+    child = subprocess.Popen(cmd, **({} if env is None else {"env": env}))
+    try:
+        return _wait(child)
+    except KeyboardInterrupt:
+        # Ctrl+C は子にも届いている。子を止めずに後始末(途中までの埋め込みを書き残すなど)を待ち、子の終了コード
+        # (130)を返す。2 回目の Ctrl+C では、子を残さないように止めてから上げる
+        try:
+            return _wait(child)
+        except KeyboardInterrupt:
+            child.kill()
+            child.wait()
+            raise
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -1102,21 +1365,10 @@ def main():
         sys.stdout.write(not_ready_message(reason, kind))
         return 4
     try:
-        child = subprocess.Popen([py, "-I", os.path.abspath(__file__), "--run"] + argv)
+        rc = _run_child([py, "-I", os.path.abspath(__file__), "--run"] + argv)
     except OSError as e:
         sys.stdout.write("context-foundation could not start (" + str(e) + "). Search with grep meanwhile.\n")
         return 4
-    try:
-        rc = _wait(child)
-    except KeyboardInterrupt:
-        # Ctrl+C は子にも届いている。子を止めずに後始末(途中までの埋め込みを書き残すなど)を待ち、子の終了コード
-        # (130)を返す。2 回目の Ctrl+C では、子を残さないように止めてから上げる
-        try:
-            rc = _wait(child)
-        except KeyboardInterrupt:
-            child.kill()
-            child.wait()
-            raise
     lost = None
     if rc == VENV_LAUNCHER_LOST and os.name == "nt":
         lost = PYTHON_LOST       # 仮想環境を作った python が消えた(pyvenv.cfg から前もって気づけなかった)

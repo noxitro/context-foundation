@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 import types
 from contextlib import closing
 from pathlib import Path
@@ -305,8 +306,7 @@ def test_mcp_searches_only_selected_indexes_and_labels_overlapping_source_ids(tm
 
     server = Mcp(workspace)
     try:
-        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
-        assert "directories" in init["instructions"]
+        server.call("initialize", {"protocolVersion": "2025-06-18"})
         is_error, text = server.tool("search", {
             "query": "SharedSearchMarker", "mode": "keyword",
             "directories": ["references/Nox", "references/Engine", "references/Nox/subdirectory"]})
@@ -549,7 +549,8 @@ def test_session_hint_only_where_an_index_exists(indexed_workspace, tmp_path, ou
                        input=json.dumps({"cwd": str(sub)}), text=True, encoding="utf-8", cwd=tmp_path, env=ready,
                        timeout=60)
     ctx = json.loads(r.stdout)["additionalContext"]
-    assert "context-foundation-search tool first" in ctx and "context-search skill" in ctx and len(ctx) < 700
+    # 長さの上限: 0.4.9 で、関連する処理を見てから答える文を足した(O3DE の評価で、品質を保ったまま費用が下がった文面)
+    assert "context-foundation-search tool first" in ctx and "context-search skill" in ctx and len(ctx) < 900
     r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint", "--mcp"], capture_output=True,
                        input=json.dumps({"cwd": str(tmp_path)}), text=True, encoding="utf-8", cwd=tmp_path, env=ready,
                        timeout=60)
@@ -752,12 +753,78 @@ def test_initialize_instructions_depend_on_index(indexed_workspace, tmp_path, ou
     server = Mcp(tmp_path)
     try:
         init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
-        assert init["instructions"] == (
-            "No context-foundation index in this workspace. For referenced directories, pass `directory` or `directories` "
-            "to `search` to use their nearest .cf indexes. Call `references` to find candidates; otherwise search with grep.")
+        assert init["instructions"] == "No context-foundation index in this workspace; search with grep."
+        assert init["capabilities"]["tools"]["listChanged"] is True
+        # 索引の無い作業フォルダでは、道具を出さない(定義が毎回モデルに送られるため)
+        assert server.call("tools/list")["result"]["tools"] == []
+    finally:
+        server.close()
+
+
+def test_tools_appear_with_a_notification_when_an_index_is_built(indexed_workspace, tmp_path, outside_any_workspace):
+    """索引の無い作業フォルダで起動したサーバーは、索引ができると notifications/tools/list_changed を送り、
+    取り直した一覧に道具を出す(/context-index で作ると、同じセッションのうちに道具が出る)。"""
+    import shutil
+    import threading
+    ws = tmp_path / "later"
+    ws.mkdir()
+    server = Mcp(ws)
+    try:
+        server.call("initialize", {"protocolVersion": "2025-06-18"})
+        assert server.call("tools/list")["result"]["tools"] == []
+        shutil.copytree(indexed_workspace / ".cf", ws / ".cf")      # 索引ができた
+        got = []
+        reader = threading.Thread(target=lambda: got.append(server.p.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout=20)
+        assert got and json.loads(got[0]) == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
         assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
     finally:
         server.close()
+
+
+def test_tools_are_offered_when_only_references_have_an_index(indexed_workspace, tmp_path, outside_any_workspace):
+    """作業フォルダに索引が無くても、external の下に参照用の索引があれば、道具と、参照を探す指示を出す。"""
+    import shutil
+    from context_foundation import mcp_server
+    ws = tmp_path / "project"
+    (ws / "external").mkdir(parents=True)
+    server = Mcp(ws)
+    try:
+        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        assert init["instructions"] == mcp_server.INSTRUCTIONS_NO_INDEX
+        assert server.call("tools/list")["result"]["tools"] == []
+        shutil.copytree(indexed_workspace / ".cf", ws / "external" / "Engine" / ".cf")
+    finally:
+        server.close()
+    server = Mcp(ws)
+    try:
+        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
+        assert init["instructions"] == mcp_server.INSTRUCTIONS_REFERENCES
+        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
+    finally:
+        server.close()
+
+
+def test_watch_index_notifies_once_per_change(monkeypatch):
+    """取り直されるまでは知らせ直さない。一覧をまだ返していなければ知らせない。"""
+    import threading
+    from context_foundation import mcp_server
+    state = mcp_server._State(None)
+    answers = iter([True, True, True, False])
+    monkeypatch.setattr(mcp_server, "has_index", lambda s: next(answers, False))
+    sent, stop = [], threading.Event()
+    calls = {"n": 0}
+
+    def wait(timeout):            # stop.wait の代わり: 呼ばれるたびに 1 回まわす
+        calls["n"] += 1
+        if calls["n"] == 2:
+            state.listed_with_index = False     # 1 回目は一覧の前(知らせない)。2 回目から、索引ありに変わった
+        return calls["n"] > 5
+    monkeypatch.setattr(stop, "wait", wait)
+    mcp_server.watch_index(state, sent.append, stop, interval=0)
+    # 2 回目と 3 回目は True(変わった): 1 回だけ知らせる。4 回目に False(元に戻った)ので、印を消す
+    assert sent == [mcp_server.LIST_CHANGED]
 
 
 # --- 測った構成の出力が 0.3.1 と同じこと(不変条件 1)。正解は tests/fixtures/golden/ に、0.3.1 のコードで作ったもの
@@ -775,6 +842,15 @@ GOLDEN_SEARCHES = {
 
 def _golden(name: str) -> bytes:
     return (GOLDEN / name).read_bytes()
+
+
+def assert_golden(name: str, actual: bytes, folder: Path = GOLDEN) -> None:
+    """正解のファイルと 1 バイトも違わないこと。文言を意図して変えたときは、CF_UPDATE_GOLDEN=1 を付けて流すと、
+    今の出力で正解を書き直す(書き直した差分は、コミットの前に人が読む)。"""
+    if os.environ.get("CF_UPDATE_GOLDEN") == "1":
+        (folder / name).write_bytes(actual)
+        return
+    assert actual == (folder / name).read_bytes(), name
 
 
 def _normalize_date(text: str) -> bytes:
@@ -802,7 +878,7 @@ def root_workspace(tmp_path_factory) -> Path:
 def test_cli_agent_output_is_the_031_output(root_workspace, name):
     r = run_cli("search", *GOLDEN_SEARCHES[name], "--format", "agent", cwd=root_workspace)
     assert r.returncode == 0, r.stderr
-    assert _normalize_date(r.stdout) == _golden(name)
+    assert_golden(name, _normalize_date(r.stdout))
 
 
 def test_mcp_text_is_the_031_text(root_workspace):
@@ -813,17 +889,52 @@ def test_mcp_text_is_the_031_text(root_workspace):
         is_error, text = server.tool("search", {"query": "job scheduler steal", "mode": "keyword", "top_k": 3})
     finally:
         server.close()
-    assert init["instructions"].encode("utf-8") == _golden("mcp_instructions.txt")
+    assert_golden("mcp_instructions.txt", init["instructions"].encode("utf-8"))
     # 説明・引数の定義と、項目の並びまで同じ(道具の定義は、毎回モデルに送られる)
-    assert (json.dumps(tools, ensure_ascii=False, indent=1) + "\n").encode("utf-8") == _golden("mcp_tools.json")
-    assert not is_error and _normalize_date(text) == _golden("search_keyword_top3.txt")
+    assert_golden("mcp_tools.json", (json.dumps(tools, ensure_ascii=False, indent=1) + "\n").encode("utf-8"))
+    assert not is_error
+    assert_golden("search_keyword_top3.txt", _normalize_date(text))
 
 
 def test_session_hint_for_a_ready_indexed_workspace_is_the_031_text(root_workspace, tmp_path):
     r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint", "--mcp"], capture_output=True,
                        input=json.dumps({"cwd": str(root_workspace)}).encode("utf-8"), cwd=tmp_path,
                        env=dict(os.environ, CF_PYTHON=sys.executable), timeout=60)
-    assert r.returncode == 0 and r.stdout == _golden("session_hint_mcp.json")
+    assert r.returncode == 0
+    assert_golden("session_hint_mcp.json", r.stdout)
+
+
+def test_session_hint_notes_an_index_built_a_week_or_more_ago(tmp_path):
+    """作ってから 7 日以上たった索引では、もとの文の後に、日数と作り直し方を 1 文足す。もとの文は変えない。
+    日数は環境変数 CF_INDEX_AGE_WARN_DAYS で変えられ、0 で出さない。用意ができていないときの文には足さない。"""
+    ws = tmp_path / "ws"
+    (ws / ".cf").mkdir(parents=True)
+    db = ws / ".cf" / "index.db"
+    db.write_bytes(b"")                               # hook は、ファイルがあるかと更新日時だけを見る
+    ready = dict(os.environ, CF_PYTHON=sys.executable)
+    ready.pop("CF_INDEX_AGE_WARN_DAYS", None)
+
+    def hint(env, mcp=True) -> str:
+        r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint"] + (["--mcp"] if mcp else []),
+                           capture_output=True, input=json.dumps({"cwd": str(ws)}), text=True, encoding="utf-8",
+                           cwd=tmp_path, env=env, timeout=60)
+        assert r.returncode == 0
+        return json.loads(r.stdout)["additionalContext"]
+
+    fresh = hint(ready)
+    assert "Note:" not in fresh
+    os.utime(db, (time.time() - 10 * 86400,) * 2)
+    old = hint(ready)
+    assert old.startswith(fresh) and "built 10 days ago" in old and "/context-index" in old and "grep" in old
+    assert "built 10 days ago" in hint(ready, mcp=False)
+    assert "Note:" not in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="0"))
+    assert "Note:" not in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="30"))
+    assert "built 10 days ago" in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="3"))
+    assert "built 10 days ago" in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="oops"))   # 読めない値は既定の 7 日
+    os.utime(db, (time.time() - 1.5 * 86400,) * 2)
+    assert "built 1 day ago." in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="1"))
+    os.utime(db, (time.time() + 5 * 86400,) * 2)       # 時計がずれて未来の日時でも、足さない
+    assert "Note:" not in hint(ready)
 
 
 def test_golden_files_hold_nothing_of_this_machine():
@@ -916,6 +1027,55 @@ def test_initialize_with_a_broken_config_or_a_missing_index_file(indexed_workspa
             assert server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]["instructions"] == want
         finally:
             server.close()
+
+
+def test_argument_errors_reach_the_agent_in_english(mcp, indexed_workspace):
+    """エージェントが読む誤りの文は英語(ASCII だけ)で、直し方まで言う。CLI の、人が読む文は日本語のまま。"""
+    mcp.call("initialize", {"protocolVersion": "2025-06-18"})
+    is_error, text = mcp.tool("search", {"query": "x", "source_id": "Engine"})
+    assert is_error and text.isascii()
+    assert "Unknown source_id: 'Engine'" in text and "This index has: engine, app, docs" in text and "`status`" in text
+    is_error, text = mcp.tool("search", {"query": "x", "mode": "bogus"})
+    assert is_error and text.isascii()
+    assert "`mode` must be one of hybrid, keyword, semantic (got 'bogus')" in text
+    # 文字列でない値・長い値でも、1 行の短い文で返す
+    is_error, text = mcp.tool("search", {"query": "x", "mode": ["keyword"]})
+    assert is_error and "got ['keyword']" in text
+    is_error, text = mcp.tool("search", {"query": "x", "mode": "k" * 500})
+    assert is_error and len(text) < 200 and "\n" not in text
+    is_error, text = mcp.tool("search", {"query": "x", "source_id": "line\nbreak" + "s" * 500})
+    assert is_error and "\n" not in text and len(text) < 300
+    # 空の mode は、これまでどおり既定の方法
+    assert mcp.tool("search", {"query": "job scheduler", "mode": ""})[0] is False
+    # 文字列でない source_id を黙って捨てない(絞れたつもりで、全部の source の結果を読むことになる)
+    is_error, text = mcp.tool("search", {"query": "job scheduler", "source_id": ["engine"]})
+    assert is_error and text.isascii() and "`source_id` must be a string naming one source (got ['engine'])" in text
+    assert mcp.tool("search", {"query": "job scheduler", "source_id": ""})[0] is False     # 空は、絞らない
+    # CLI: エージェントが読む形(控えの skill の経路)は同じ英語の文、人が読む形は日本語
+    r = run_cli("search", "x", "--source", "Engine", "--format", "agent", cwd=indexed_workspace)
+    assert r.returncode == 2 and r.stderr.isascii()
+    assert "Unknown source_id: 'Engine'. This index has: engine, app, docs." in r.stderr
+    r = run_cli("search", "x", "--source", "Engine", "--format", "human", cwd=indexed_workspace)
+    assert r.returncode == 2 and "知らない source_id です: Engine(索引にあるのは engine, app, docs)" in r.stderr
+
+
+def test_zero_hit_and_status_say_that_added_files_are_not_searched(mcp, indexed_workspace):
+    """索引の後に足されたファイルは、変更の印を付ける先の passage が無い。0 件のときの文と status で知らせる。
+    0 件になるのは keyword のときだけ: 埋め込みのある索引の hybrid と semantic は、近い順に必ず passage を返す
+    ので、既定の方法では、この文は出ない。"""
+    from context_foundation.render import INDEX_TIME_NOTE, NO_MATCH
+    mcp.call("initialize", {"protocolVersion": "2025-06-18"})
+    is_error, text = mcp.tool("search", {"query": "zzzqqq nothingmatches", "mode": "keyword"})
+    assert not is_error and text.endswith(NO_MATCH + "\n")
+    assert "Files added after the index was built are not searched; grep for those." in NO_MATCH
+    is_error, text = mcp.tool("search", {"query": "zzzqqq nothingmatches"})
+    assert not is_error and "[1] " in text and "No passage matched" not in text
+    is_error, text = mcp.tool("status")
+    assert not is_error and text.endswith(INDEX_TIME_NOTE + "\n")
+    assert "files added after it are not searched (grep for those)" in INDEX_TIME_NOTE
+    # 索引の後の変化を確かめたとき(--check)は、その結果の行が代わりに出る
+    r = run_cli("status", "--check", "--format", "agent", cwd=indexed_workspace)
+    assert r.returncode == 0 and "since the index:" in r.stdout and INDEX_TIME_NOTE not in r.stdout
 
 
 def test_zero_hit_message_names_the_index_date(mcp, indexed_workspace):

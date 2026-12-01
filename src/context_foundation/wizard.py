@@ -1,6 +1,6 @@
 """.bat から呼ぶ、対話の形(日本語)。ダブルクリックで使う人のためのもの。
 
-  wizard setup   初回の用意の続き(埋め込みモデルを取得するかを尋ねる)
+  wizard setup   初回の用意の続き(埋め込みモデルが入っているかを知らせ、手元に置いたモデルのフォルダを尋ねる。取得はしない)
   wizard index   作業フォルダと検索したいフォルダを尋ねて、設定を作り、索引を作る
   wizard search  質問を尋ねて、結果を人が読む形で出す(繰り返す)
   wizard eval    cases.jsonl を尋ねて、検索だけの手法の評価を回す
@@ -14,7 +14,9 @@ import sys
 import time
 from pathlib import Path
 
-from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, ConfigError, load_config, new_config
+from . import command_hint
+from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, ConfigError, linked_sources,
+                     load_config, new_config, source_root)
 
 
 def _state_file() -> Path:
@@ -61,7 +63,8 @@ def yes(prompt: str, default: bool = True, when_closed: bool | None = None) -> b
     return default if not s else s.startswith("y")
 
 
-def ask_folder(prompt: str, default: str = "", allow_empty: bool = False) -> Path | None:
+def ask_folder(prompt: str, default: str = "", allow_empty: bool = False, resolve: bool = True) -> Path | None:
+    """フォルダを尋ねる。resolve=False なら、リンク・ジャンクションを解決せず、入れたパスのまま返す。"""
     while True:
         s = ask(prompt, default)
         if not s:
@@ -71,7 +74,7 @@ def ask_folder(prompt: str, default: str = "", allow_empty: bool = False) -> Pat
             continue
         p = Path(s).expanduser()
         if p.is_dir():
-            return p.resolve()
+            return p.resolve() if resolve else Path(os.path.abspath(p))
         print(f"  フォルダがありません: {p}")
         default = ""
 
@@ -97,10 +100,18 @@ def _had_embeddings(cfg) -> bool:
 
 
 def _offer_model(embedding_cfg) -> bool:
-    """埋め込みモデルが無ければ、取得するかを尋ねる。使える状態なら True。"""
-    from .embed import MODEL_PRESETS, ModelUnavailable, download_model, model_files, resolve_model
+    """埋め込みモデルが使える状態なら True。無ければ「インストールされていません」と、入手先と取得のコマンドを出す。
+
+    モデルは PyPI の外の OSS なので、ここでは取得しない(尋ねもしない)。この PC で使ってよいかは、利用者が
+    入手先とライセンスを確かめて決め、自分で `model download` を実行する。"""
+    from .embed import MODEL_PRESETS, USE_HINT, ModelUnavailable, model_files, model_folder, resolve_model
     try:
         spec = resolve_model(embedding_cfg)
+    except ModelUnavailable as e:      # 設定の誤り(既定の候補に無いモデルなど)
+        print()
+        print(f"埋め込みモデルを使えません: {e}")
+        return False
+    try:
         model_files(spec)
         return True
     except ModelUnavailable:
@@ -108,26 +119,76 @@ def _offer_model(embedding_cfg) -> bool:
     preset = MODEL_PRESETS.get(spec.name)
     size = sum(preset.files[n][0] for n in (spec.onnx_file, spec.tokenizer_file) if n in preset.files) if preset else 0
     print()
-    print("意味検索(日本語の質問で英語のコードを探す、など)には、埋め込みモデルが要ります。")
-    print(f"  モデル: {spec.name}(ライセンス {spec.license or '不明'}、約 {size / 1e6:.0f} MB)")
-    print("  入手先: https://huggingface.co/" + spec.repo)
-    print("  取得のときに送るのは、ファイルの名前だけです(ソースや質問は送りません)。計算は、この PC の中で行います。")
-    # 入力が閉じられているときは、取得しない(尋ねずに数百 MB を取得しない)
-    if not yes("今、取得しますか", when_closed=False):
-        print("  取得しませんでした。keyword(BM25)だけの検索になります。後で setup.bat から取得できます")
-        return False
+    print("埋め込みモデルがインストールされていません。意味検索(日本語の質問で英語のコードを探す、など)に要ります。")
+    print(f"  モデル: {spec.name}(ライセンス {spec.license or '不明'}" + (f"、約 {size / 1e6:.0f} MB" if size else "") + ")")
+    if spec.model_dir_source == "user":
+        print(f"  置き場(`model use` で指定したフォルダ): {model_folder(spec)}")
+        print("  このフォルダに、モデルのファイルがもうありません。フォルダを確かめるか、"
+              f"`{command_hint(USE_HINT)}` で指定し直します。")
+    elif spec.model_dir:
+        print(f"  置き場([embedding] model_dir): {model_folder(spec)}")
+        print("  このフォルダにモデルのファイルを置くと使えます。")
+    else:
+        print("  入手先: https://huggingface.co/" + spec.repo)
+        print("  このモデルは PyPI の外の OSS なので、自動では入れません。入手先とライセンスを確かめ、この PC で")
+        print("  使ってよければ、次のコマンドで取得します(取得のときに送るのは、ファイルの名前だけです):")
+        print(f"    {command_hint('model download')}")
+        print("  すでにこの PC に置いていれば、取得せずに、そのフォルダを指定して使えます:")
+        print(f"    {command_hint(USE_HINT)}")
+    print("  入れるまでは、keyword(BM25)だけの検索になります。")
+    return False
+
+
+def _ask_model_folder(embedding_cfg) -> bool:
+    """手元に置いた埋め込みモデルのフォルダを尋ねて、確かめてから覚える(`model use` と同じ)。覚えたら True。
+    空のまま Enter・入力が閉じられたときは、何もしない。"""
+    from dataclasses import replace
+
+    from .embed import ModelUnavailable, check_model, locate_model_folder, resolve_model, save_user_model_dir
     try:
-        download_model(spec, log=lambda s: print("  " + s))
-    except Exception as e:   # ネットワークの失敗など
-        print(f"  取得に失敗しました({type(e).__name__}: {e})。keyword だけで続けます")
+        name = resolve_model(embedding_cfg).name
+        spec = resolve_model(replace(embedding_cfg, model=name, model_dir=".", onnx_file=""), user_settings=False)
+        spec = replace(spec, model_dir="", model_dir_source="")
+    except ModelUnavailable:
         return False
-    return True
+    print()
+    print(f"{spec.name} をすでにこの PC に置いていれば、そのフォルダを入れてください({spec.onnx_file} と "
+          f"{spec.tokenizer_file} が入ったフォルダ。Hugging Face のキャッシュのフォルダや、使う .onnx のファイルの"
+          "パスでも構いません)。")
+    while True:
+        try:
+            given = input("モデルのフォルダ(空のまま Enter で飛ばす): ").strip().strip('"')
+        except EOFError:
+            return False
+        if not given:
+            return False
+        try:
+            located = locate_model_folder(given, spec)
+            onnx = f"(ONNX: {located.onnx_file})" if located.onnx_file else ""
+            print(f"  モデルを読み込んで確かめます: {located.folder}{onnx}")
+            dim, notes = check_model(replace(spec, model_dir=str(located.folder), model_dir_source="user",
+                                             onnx_file=located.onnx_file or spec.onnx_file))
+        except ModelUnavailable as e:
+            print(f"  {e}")
+            continue
+        for n in notes:
+            print(f"  注意: {n}")
+        if notes and not yes("  このフォルダを使いますか", default=False, when_closed=False):
+            continue
+        try:
+            written = save_user_model_dir(spec.name, str(located.folder), located.onnx_file)
+        except ModelUnavailable as e:
+            print(f"  {e}")
+            return False
+        print(f"  覚えました(埋め込みの次元 {dim}。設定: {written})。この PC のすべての作業フォルダで使います。")
+        return True
 
 
 def wizard_setup() -> int:
     from .config import EmbeddingConfig
     print("== context-foundation: 初回の用意")
-    _offer_model(EmbeddingConfig())
+    if not _offer_model(EmbeddingConfig()) and _ask_model_folder(EmbeddingConfig()):
+        print("埋め込みモデルを使えるようになりました。")
     print()
     print("用意ができました。次は index.bat で索引を作ります。")
     return 0
@@ -164,11 +225,12 @@ def wizard_index() -> int:
     else:
         print("検索したいフォルダを、1 つずつ入れてください(エンジンのソース、参考にするアプリ、設計文書 など)。")
         sources: list[tuple[str, str]] = []
+        folders: list[Path] = []
         used: set[str] = set()
         first = True
         while True:
             p = ask_folder("検索したいフォルダ" + ("" if first else "(空のまま Enter で終わり)"),
-                           str(ws) if first else "", allow_empty=not first)
+                           str(ws) if first else "", allow_empty=not first, resolve=False)
             if p is None:
                 break
             sid = ask("  このフォルダの呼び名(英数字と . _ -。検索結果に出ます)", _source_id(p, used))
@@ -176,13 +238,14 @@ def wizard_index() -> int:
                 sid = _source_id(p, used)
                 print(f"  呼び名は {sid} にしました")
             used.add(sid)
-            try:
-                root = os.path.relpath(p, ws)
-                root = "." if root == "." else (str(p) if root.startswith("..") else root)
-            except ValueError:      # ドライブが違う
-                root = str(p)
-            sources.append((sid, root))
+            sources.append((sid, source_root(p, ws)))
+            folders.append(p)
             first = False
+        # 入れたフォルダの中のジャンクション(external\Engine など)は、索引づくりがたどらないので、source に足す
+        for sid, root in linked_sources(folders, ws, used):
+            sources.append((sid, root))
+            print(f"  フォルダのリンク・ジャンクション {root} を、source {sid} として足しました"
+                  "(索引づくりは、リンクの中をたどらないため)")
         cf_dir.mkdir(exist_ok=True)
         try:
             with (cf_dir / ".gitignore").open("x", encoding="utf-8") as ignore:
@@ -202,7 +265,7 @@ def wizard_index() -> int:
                   "すべての passage を埋め込み直すことになります(時間がかかります)")
             # 入力が閉じられているときは、置き換えない(尋ねずに埋め込みを捨てない)
             if not yes("keyword だけの索引に置き換えますか", default=False, when_closed=False):
-                print("やめました。前の索引はそのまま使えます。モデルは setup.bat から取得できます")
+                print("やめました。前の索引はそのまま使えます。モデルを入れてから、もう一度実行してください")
                 return 2
     print()
     print("索引を作ります。大きなコードでは時間がかかります(埋め込みは 1 秒に 50 件ほど)。")
@@ -292,8 +355,8 @@ def main(args) -> int:
     except Exception as e:
         # 索引づくりの、利用者に見せる失敗(モデルを読めない・ファイルが無い・置き換えられない)
         from .embed import ModelUnavailable
-        from .indexer import BuildError, ReplaceError
+        from .indexer import BuildError, EmbedError, ReplaceError
         if not isinstance(e, (ModelUnavailable, BuildError)):
             raise
         print(e)
-        return 1 if isinstance(e, ReplaceError) else 2
+        return 1 if isinstance(e, ReplaceError) else 5 if isinstance(e, EmbedError) else 2   # cli.cmd_index と同じ

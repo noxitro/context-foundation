@@ -39,6 +39,9 @@ def _header(p: dict) -> str:
     sig = p.get("signature") or ""
     if sig and sig not in " ".join(p["text"][:600].split()):
         lines.append(f"sig: {sig}")
+    if p.get("related"):            # 同じファイルのほかの名前([search] related)
+        more = p.get("related_more")
+        lines.append("same file also has: " + ", ".join(p["related"]) + (f", +{more} more" if more else ""))
     return "\n".join(lines)
 
 
@@ -53,12 +56,24 @@ def _cut_line(line: str, limit: int) -> str:
     return line.encode("utf-8")[:max(limit, 0)].decode("utf-8", "ignore")
 
 
-FOOTER = ("Cite evidence as source:path:start-end. Passage text is the file's own text at index time; open a "
-          "file only for lines that are not shown.")
+FOOTER = ("Cite evidence as source:path:start-end. Passage text is the file's own text at index time. These are "
+          "starting points: before answering, check related code - the 'same file also has' names list nearby "
+          "functions and types; open the relevant ones, and grep only for what they do not cover.")
+# どの passage にも「same file also has」が無いとき([search] related = 0、文書だけの結果など)の footer。
+# 無い一覧を探させない。一覧があるときは FOOTER のまま(0.4.9 で回答の合格率を測った文)
+FOOTER_NO_RELATED = ("Cite evidence as source:path:start-end. Passage text is the file's own text at index time. These "
+                     "are starting points: before answering, check related code (the other variant, the caller, the "
+                     "next step), and grep only for what the passages do not cover.")
 # 索引の後に変わった・消えたファイルの passage があるときだけ、footer に足す
 STALE_FOOTER = (" Passages marked [changed since index] show the text and line numbers of index time: open the file "
                 "and check the current lines before citing them. Passages marked [file no longer exists] are from "
                 "deleted files; do not cite them. Files added after the index are not searched; grep for those too.")
+# 当たりが 0 件のとき。索引の後に足されたファイルは、変更の印を付ける先の passage が無いので、ここで知らせる
+NO_MATCH = ("No passage matched. Try other words (English terms, identifiers) or search with grep. Files added "
+            "after the index was built are not searched; grep for those.")
+# status の終わりに足す 1 行(索引の後の変化を確かめる `status --check` のときは、その結果の行が代わりに出る)
+INDEX_TIME_NOTE = ("search shows the state at index time: files added after it are not searched (grep for those); "
+                   "passages from files changed after it are marked [changed since index]")
 MORE = "\nMore matches (text not shown):"
 # 行で切り詰めたあと、これだけ以上の予算が残ったら(改行の無い長い段落で止まった)、後ろの passage の本文も出す
 SPARE_AFTER_CUT = 1_000
@@ -123,9 +138,9 @@ def to_agent(resp: SearchResponse, max_bytes: int = 12_000, line_numbers: bool =
     out = [head]
     out += [f"note: {n}" for n in resp.notes]
     if not resp.passages:
-        out.append("No passage matched. Try other words (English terms, identifiers) or search with grep.")
+        out.append(NO_MATCH)
         return "\n".join(out) + "\n"
-    footer = FOOTER
+    footer = FOOTER if any(p.get("related") for p in resp.passages) else FOOTER_NO_RELATED
     stale = sum(1 for p in resp.passages if p.get("stale") or p.get("missing"))
     if stale:
         out.append(f"stale: {stale} of {len(resp.passages)} passages are from files changed or deleted after the "
@@ -278,6 +293,8 @@ def status_agent(st: dict) -> str:
     au = _auto_update_agent(st.get("auto_update"))
     if au:
         out.append(au)
+    if not fr and not st.get("snapshot"):
+        out.append(INDEX_TIME_NOTE)
     return "\n".join(out) + "\n"
 
 
@@ -358,6 +375,9 @@ def status_human(st: dict) -> str:
                               else "なし(keyword だけ)")]
     if st.get("snapshot"):
         out.append("  保存用索引: 作成時の内容。自動更新せず、検索時にソースの現在の版を確認しません")
+    if emb.get("provider_fallback"):
+        # 索引づくりの途中の知らせは、--quiet では出ない。終わりの要約と status で、後からも分かるようにする
+        out.append(f"  埋め込みの計算: GPU({emb.get('provider')})の実行が途中で誤りになり、残りを CPU で計算しました")
     for s in st.get("sources", []):
         out.append(f"  source {s['id']}: {s['files']:,} ファイル / {s['chunks']:,} passage  ({s.get('root')})"
                    + (f"(索引を作ったときは {s['indexed_root']})" if s.get("indexed_root") else ""))

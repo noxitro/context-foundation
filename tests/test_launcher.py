@@ -111,10 +111,97 @@ def test_setup_refuses_a_python_newer_than_the_tested_range(monkeypatch, tmp_pat
     monkeypatch.setattr(ctxf.subprocess, "call", lambda *a, **k: started.append(a) or 0)
     assert ctxf._setup([]) == 2
     out = capsys.readouterr().out
-    assert "3.15.2 is not supported" in out and "onnxruntime" in out and "3.11 to 3.14" in out
+    assert "3.15.2 は使えません" in out and "onnxruntime" in out and "3.11 から 3.14" in out
+    assert "この PC には見つかりませんでした" in out
     assert ("py -3.14 -I" if os.name == "nt" else "python3.14 -I") in out and 'ctxf.py" setup' in out
-    assert "network" not in out
+    assert "ネットワーク" not in out
     assert started == [] and not (tmp_path / "home" / "runtime" / "venv").exists()   # 何も作らない
+
+
+def _unsupported_setup(monkeypatch, tmp_path, found):
+    """3.15 で setup を起こしたときの形。find_supported_python は found を返し、子の起動は覚えるだけにする。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    monkeypatch.delenv(ctxf.SETUP_REDIRECTED, raising=False)
+    monkeypatch.setattr(sys, "version_info", (3, 15, 0, "final", 0))
+    monkeypatch.setattr(ctxf, "find_supported_python", lambda: found)
+    children = []
+    monkeypatch.setattr(ctxf, "_run_child", lambda cmd, env=None: children.append((cmd, env)) or 0)
+    monkeypatch.setattr(ctxf.subprocess, "call", lambda *a, **k: pytest.fail("must not create a venv itself"))
+    return ctxf, children
+
+
+def test_setup_with_an_unsupported_python_runs_itself_again_with_a_supported_one(monkeypatch, tmp_path, capsys):
+    """`python` が 3.15 でも、この PC に 3.14 などがあれば、それで setup をやり直す(利用者が py -3.14 を打たなくてよい)。
+    排他と仮想環境づくりは子がする(親は置き場に何も作らない)。"""
+    exe = str(tmp_path / "py314" / "python.exe")
+    ctxf, children = _unsupported_setup(monkeypatch, tmp_path, (exe, "3.14.2"))
+    assert ctxf.setup(["--no-model", "--cpu"]) == 0
+    (cmd, env), = children
+    assert cmd == [exe, "-I", os.path.abspath(ctxf.__file__), "setup", "--no-model", "--cpu"]
+    assert env[ctxf.SETUP_REDIRECTED] == "1"
+    out = capsys.readouterr().out
+    assert "3.15.0" in out and "使えない" in out and "代わりに Python 3.14.2 で setup をします: " + exe in out
+    assert not (tmp_path / "home" / "runtime").exists()
+
+
+def test_a_found_python_that_cannot_be_started_is_named_not_reported_missing(monkeypatch, tmp_path, capsys):
+    """見つけた版を起動できなかったときは、その版で自分で動かすコマンドを出す(「見つからない」とは言わない)。"""
+    exe = str(tmp_path / "py314" / "python.exe")
+    ctxf, children = _unsupported_setup(monkeypatch, tmp_path, (exe, "3.14.2"))
+
+    def cannot_start(cmd, env=None):
+        raise PermissionError("blocked")
+    monkeypatch.setattr(ctxf, "_run_child", cannot_start)
+    assert ctxf.setup([]) == 2
+    out = capsys.readouterr().out
+    assert "起動できませんでした(blocked)" in out and f'"{exe}" -I ' in out and "見つかりませんでした" not in out
+    assert not (tmp_path / "home" / "runtime").exists()
+
+
+def test_setup_with_an_unsupported_python_and_no_other_says_what_to_install(monkeypatch, tmp_path, capsys):
+    ctxf, children = _unsupported_setup(monkeypatch, tmp_path, None)
+    assert ctxf.setup([]) == 2 and children == []
+    assert "この PC には見つかりませんでした" in capsys.readouterr().out
+
+
+def test_a_redirected_setup_does_not_search_again(monkeypatch, tmp_path, capsys):
+    """子が(思いがけず)対応しない版だったときに、探し直して起こし合い続けない。"""
+    ctxf, children = _unsupported_setup(monkeypatch, tmp_path, ("x", "3.14.0"))
+    monkeypatch.setenv(ctxf.SETUP_REDIRECTED, "1")
+    assert ctxf.setup([]) == 2 and children == []
+
+
+def test_an_argument_error_is_reported_before_another_python_is_searched(monkeypatch, tmp_path, capsys):
+    ctxf, children = _unsupported_setup(monkeypatch, tmp_path, ("x", "3.14.0"))
+    assert ctxf.setup(["--bogus"]) == 2 and children == []
+    assert "知らない指定です" in capsys.readouterr().out
+
+
+def test_python_candidates_are_newest_first_and_use_the_py_launcher_on_windows(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    on_path = {"python3.12": "/bin/python3.12", "python3.14": "/bin/python3.14", "py": "C:/Windows/py.exe"}
+    monkeypatch.setattr(ctxf, "which_on_path", on_path.get)
+    want = [["/bin/python3.14"], ["/bin/python3.12"]]
+    assert ctxf.python_candidates() == (
+        [["/bin/python3.14"], ["C:/Windows/py.exe", "-3.14"], ["C:/Windows/py.exe", "-3.13"],
+         ["/bin/python3.12"], ["C:/Windows/py.exe", "-3.12"], ["C:/Windows/py.exe", "-3.11"]]
+        if os.name == "nt" else want)
+
+
+def test_probe_accepts_this_python_and_rejects_an_unsupported_or_broken_one(monkeypatch, tmp_path):
+    """実物の python で確かめる。版が範囲の外のもの・起動しないもの・出力が違うものは使わない。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    found = ctxf._probe_python([sys.executable])
+    assert found is not None and found[1] == "%d.%d.%d" % sys.version_info[:3]
+    assert os.path.samefile(found[0], sys.executable)
+    fake = tmp_path / "fake.py"
+    fake.write_text("print('/opt/python3.15'); print('3.15.0')\n", encoding="utf-8")
+    assert ctxf._probe_python([sys.executable, str(fake)]) is None        # 範囲の外の版
+    fake.write_text("import sys; sys.exit(9009)\n", encoding="utf-8")
+    assert ctxf._probe_python([sys.executable, str(fake)]) is None        # 起動しない(Store のショートカットなど)
+    assert ctxf._probe_python([str(tmp_path / "no-such-python")]) is None
+    monkeypatch.setattr(ctxf, "python_candidates", lambda: [[str(tmp_path / "no-such-python")], [sys.executable]])
+    assert ctxf.find_supported_python() == found
 
 
 def test_supported_python_range_agrees_everywhere(monkeypatch, tmp_path):
@@ -142,14 +229,14 @@ def test_supported_python_range_agrees_everywhere(monkeypatch, tmp_path):
 def test_pip_failure_hint_names_the_likely_cause(monkeypatch, tmp_path):
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     no_build = ctxf.pip_failure_hint("ERROR: No matching distribution found for onnxruntime>=1.20")
-    assert "no installable build" in no_build and ".".join(map(str, sys.version_info[:2])) in no_build
-    assert "3.11 to 3.14" in no_build
+    assert "配布物を見つけられませんでした" in no_build and ".".join(map(str, sys.version_info[:2])) in no_build
+    assert "3.11 から 3.14" in no_build
     long_path = ctxf.pip_failure_hint("ERROR: Could not install packages due to an OSError: [Errno 2] No such file "
                                       "or directory: 'C:\\x\\y.py'\nHINT: ... Long Path support ...")
-    assert "too long" in long_path and "CF_HOME" in long_path and "network" not in long_path
+    assert "長すぎる" in long_path and "CF_HOME" in long_path and "ネットワーク" not in long_path
     net = ctxf.pip_failure_hint("WARNING: Retrying ... NewConnectionError ... Max retries exceeded")
-    assert "network" in net and "proxy" in net
-    assert "network" not in ctxf.pip_failure_hint("ERROR: something else")
+    assert "ネットワーク" in net and "プロキシ" in net
+    assert "ネットワーク" not in ctxf.pip_failure_hint("ERROR: something else")
 
 
 def test_a_failed_pip_install_reports_the_cause_and_writes_no_stamp(monkeypatch, tmp_path, capsys):
@@ -158,7 +245,7 @@ def test_a_failed_pip_install_reports_the_cause_and_writes_no_stamp(monkeypatch,
     monkeypatch.setattr(ctxf, "_healthy", lambda py, check: True)
     assert ctxf._install("py", ctxf.dependencies(), {}, False) == 1
     out = capsys.readouterr().out
-    assert "pip failed (exit code 1)" in out and "no installable build" in out
+    assert "pip が失敗しました(終了コード 1)" in out and "配布物を見つけられませんでした" in out
     assert not (tmp_path / "home" / "runtime" / "deps.json").exists()
 
 
@@ -169,7 +256,7 @@ def test_setup_warns_when_the_runtime_path_is_too_long_for_windows(monkeypatch, 
     monkeypatch.setattr(ctxf.subprocess, "call", lambda *a, **k: 1)        # 仮想環境は作らずに止める
     assert ctxf._setup(["--no-model"]) == 1
     out = capsys.readouterr().out
-    assert "path is long" in out and "CF_HOME" in out
+    assert "パスが長く" in out and "CF_HOME" in out
 
 
 # --- CPU 用と GPU 用の入れ替え(INST-2) ---
@@ -199,7 +286,7 @@ def test_gpu_switch_keeps_the_cpu_build_when_directml_cannot_be_installed(monkey
     assert uninstalled == []                                              # 今のものは外していない
     assert ctxf._read_stamp()["gpu"] is False and ctxf._read_stamp()["deps_hash"] == ctxf.deps_hash(deps)
     out = capsys.readouterr().out
-    assert "Nothing was changed" in out and "onnxruntime (the CPU build) is kept" in out
+    assert "何も変えていません" in out and "onnxruntime(CPU 版) のまま" in out
 
 
 def test_gpu_switch_puts_the_cpu_build_back_when_the_install_fails(monkeypatch, tmp_path, capsys):
@@ -210,7 +297,7 @@ def test_gpu_switch_puts_the_cpu_build_back_when_the_install_fails(monkeypatch, 
     assert any(a.startswith("onnxruntime-directml") for a in calls[1])   # GPU 用を入れようとして
     assert any(re.match(r"onnxruntime(?!-)", a) for a in calls[2])       # 失敗したので CPU 用に戻した
     assert ctxf._read_stamp()["gpu"] is False and ctxf._read_stamp()["deps_hash"] == ctxf.deps_hash(deps)
-    assert "Put onnxruntime (the CPU build) back" in capsys.readouterr().out
+    assert "onnxruntime(CPU 版) に戻した" in capsys.readouterr().out
 
 
 def test_gpu_switch_that_cannot_restore_says_how_to_get_the_cpu_build(monkeypatch, tmp_path, capsys):
@@ -229,8 +316,75 @@ def test_setup_done_says_a_new_session_is_needed(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ctxf, "_healthy", lambda py, check: True)
     assert ctxf._setup(["--no-model"]) == 0
     out = capsys.readouterr().out
-    assert "Setup is done" in out and "new session" in out and 'ctxf.py" init <folder>' in out
+    assert "用意ができました" in out and "新しいセッション" in out and 'ctxf.py" init <フォルダ>' in out
     assert "new session" in ctxf.not_ready_message("not set up")
+
+
+def test_setup_does_not_download_the_model_and_says_it_is_not_installed(monkeypatch, tmp_path, capsys):
+    """埋め込みモデル(PyPI の外の OSS)は、setup では取得しない。無ければ、そう知らせ、入手先と取得のコマンドを出す。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    ctxf._write_stamp(ctxf.dependencies(), gpu=False)
+    monkeypatch.setattr(ctxf, "_venv_python", lambda venv: "py")
+    monkeypatch.setattr(ctxf, "_healthy", lambda py, check: True)
+    started = []
+    monkeypatch.setattr(ctxf.subprocess, "call", lambda cmd, *a, **k: started.append(cmd) or 0)
+    monkeypatch.setattr(ctxf, "_setup_model_info", lambda py: {
+        "state": "missing", "name": "intfloat/multilingual-e5-small", "license": "MIT", "size_mb": 487,
+        "url": "https://huggingface.co/intfloat/multilingual-e5-small", "folder": "/m", "own_folder": False})
+    assert ctxf._setup([]) == 0
+    out = capsys.readouterr().out
+    assert not any("download" in map(str, cmd) for cmd in started), started
+    assert "埋め込みモデル: インストールされていません(intfloat/multilingual-e5-small、ライセンス MIT、約 487 MB" in out
+    assert "https://huggingface.co/intfloat/multilingual-e5-small" in out and "keyword(BM25)だけ" in out
+    assert 'ctxf.py" model download' in out and "用意ができました" in out
+
+
+def test_setup_status_reads_the_state_without_installing_anything(monkeypatch, tmp_path, capsys):
+    """/context-setup が尋ねる前に読む状態。何も入れず、仮想環境が無ければモデルも見ない。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    started = []
+    monkeypatch.setattr(ctxf.subprocess, "call", lambda cmd, *a, **k: started.append(cmd) or 0)
+    assert ctxf.setup(["--status"]) == 0
+    fresh = json.loads(capsys.readouterr().out)
+    # 仮想環境が無いうちは、モデルの状態は読めない。どのモデルを置けばよいかは、既定の名前で知らせる
+    from context_foundation.embed import DEFAULT_MODEL
+    assert fresh == {"ready": False, "gpu": False, "gpu_supported": os.name == "nt", "home": str(tmp_path / "home"),
+                     "model": None, "default_model": DEFAULT_MODEL}
+    # 前の setup で GPU 用を選んで、済んでいる
+    ctxf._write_stamp(ctxf.dependencies(), gpu=True)
+    monkeypatch.setattr(ctxf, "_venv_python", lambda venv: "py")
+    monkeypatch.setattr(ctxf, "_setup_model_info", lambda py: {"state": "installed", "name": "m", "folder": "/m"})
+    assert ctxf.setup(["--status"]) == 0
+    done = json.loads(capsys.readouterr().out)
+    assert done["ready"] and done["gpu"] and done["model"] == {"state": "installed", "name": "m", "folder": "/m"}
+    # 依存の一覧が変わった(覚え書きが古い)なら、済んでいない。仮想環境はあるので、覚えたモデルは読む
+    ctxf._write_stamp(["other==1"], gpu=True)
+    assert ctxf.setup(["--status"]) == 0
+    stale = json.loads(capsys.readouterr().out)
+    assert not stale["ready"] and stale["gpu"] and stale["model"]["state"] == "installed"
+    assert ctxf.setup(["--status", "--cpu"]) == 2 and "一緒には使えません" in capsys.readouterr().out
+    assert not started
+
+
+def test_setup_model_report_for_each_state(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    assert ctxf.model_report({"state": "installed", "name": "m", "folder": "/m"}).strip() == \
+        "埋め込みモデル: 入っています(m、/m)"
+    assert "使いません" in ctxf.model_report({"state": "off", "config": "/w/.cf/config.toml"})
+    assert "model info" in ctxf.model_report({"state": "unknown", "error": "x"})
+    own = ctxf.model_report({"state": "missing", "name": "m", "license": "", "folder": "/mine", "own_folder": True})
+    assert "インストールされていません" in own and "model_dir のフォルダ: /mine" in own and "モデルのファイルを置きます" in own
+    assert "model download" not in own
+
+
+def test_setup_model_check_runs_without_downloading(monkeypatch, tmp_path, outside_any_workspace):
+    """setup が仮想環境の python で動かす確認(MODEL_SETUP_CHECK)は、モデルの有無を読むだけ。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    monkeypatch.setenv("CF_MODEL_CACHE", str(tmp_path / "no-models"))
+    info = ctxf._setup_model_info(sys.executable)
+    assert info["state"] == "missing" and info["name"] == "intfloat/multilingual-e5-small", info
+    assert info["license"] == "MIT" and info["url"].startswith("https://huggingface.co/") and info["size_mb"] > 400
+    assert not (tmp_path / "no-models").exists()
 
 
 def test_messages_name_a_runnable_command_when_started_through_the_launcher(tmp_path, outside_any_workspace):
@@ -464,8 +618,8 @@ def test_setup_recreates_a_venv_whose_installed_packages_cannot_be_loaded(monkey
     assert ctxf._setup(["--no-model"]) == 0
     out = capsys.readouterr().out
     assert len(made) == 1 and "venv" in made[0] and "--clear" in made[0]          # 1 回だけ作り直す
-    assert "cannot be loaded (ImportError: numpy._core._multiarray_umath" in out and "Setup is done" in out
-    assert "pip failed (exit code 0)" not in out
+    assert "読み込めません(ImportError: numpy._core._multiarray_umath" in out and "用意ができました" in out
+    assert "pip が失敗しました(終了コード 0)" not in out
     assert ctxf._read_stamp()["deps_hash"] == ctxf.deps_hash(ctxf.dependencies())
 
 
@@ -477,7 +631,7 @@ def test_recreating_a_broken_venv_keeps_the_gpu_choice(monkeypatch, tmp_path, ca
     assert len(made) == 1
     assert ctxf._read_stamp()["gpu"] is True
     assert any("onnxruntime-directml" in a for a in ctxf.pip_calls[-1])
-    assert "installed (onnxruntime-directml, for the GPU)" in out
+    assert "入れました(onnxruntime-directml、GPU 用)" in out
 
 
 def test_a_rebuild_that_stops_midway_still_keeps_the_gpu_choice(monkeypatch, tmp_path):
@@ -519,8 +673,8 @@ def test_setup_says_the_packages_cannot_be_loaded_when_recreating_does_not_help(
     assert ctxf._setup(["--no-model"]) == 1
     out = capsys.readouterr().out
     assert len(made) == 1                                                         # 作り直すのは 1 回だけ
-    assert "pip installed the Python packages, but they cannot be loaded" in out and "Delete the folder" in out
-    assert "pip failed (exit code 0)" not in out and "Setup is done" not in out
+    assert "pip はパッケージを入れましたが、読み込めません" in out and "を消してから" in out
+    assert "pip が失敗しました(終了コード 0)" not in out and "用意ができました" not in out
     assert not ctxf._read_stamp().get("deps_hash")                               # 「用意済み」とは言わない
 
 
@@ -582,7 +736,7 @@ def test_where_reports_python_on_path_model_and_index(indexed_workspace, tmp_pat
     r = run([sys.executable, "-I", plugin / "ctxf.py", "where"], env, cwd=tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     lines = dict(line.split(":", 1) for line in r.stdout.splitlines() if ":" in line)
-    assert "none" in lines["PATH python"] and "add Python to PATH" in lines["PATH python"]
+    assert "none" in lines["PATH python"] and "Add Python to PATH" in lines["PATH python"]
     assert "(CF_PYTHON)" in lines["python"]
     assert lines["model"].strip().startswith("missing: intfloat/multilingual-e5-small")
     assert lines["index"].strip().startswith("none")
@@ -594,6 +748,35 @@ def test_where_reports_python_on_path_model_and_index(indexed_workspace, tmp_pat
     found = line.split(":", 1)[1].split("  (")[0].strip()
     assert os.path.normcase(os.path.dirname(found)) == os.path.normcase(os.path.dirname(sys.executable)), line
     assert "(Python 3." in line
+
+
+def test_where_names_the_microsoft_store_shortcut(monkeypatch, tmp_path, capsys):
+    """PATH の `python` が起動しない Store のショートカットなら、そうと名指しして直し方を出す。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    stub = os.path.join(str(tmp_path), "WindowsApps", "python.exe")
+    monkeypatch.setattr(ctxf, "which_on_path", lambda name: stub)
+    monkeypatch.setattr(ctxf, "_python_version", lambda exe: None)
+    monkeypatch.setattr(ctxf, "is_store_alias", lambda exe: exe == stub)
+    ctxf.where()
+    out = capsys.readouterr().out
+    assert "does not start" in out and "Microsoft Store" in out and "App execution aliases" in out
+    monkeypatch.setattr(ctxf, "is_store_alias", lambda exe: False)
+    ctxf.where()
+    out = capsys.readouterr().out
+    assert "Add Python to PATH" in out and "Microsoft Store" not in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the Store shortcut exists on Windows only")
+def test_is_store_alias_on_windows(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    assert ctxf.is_store_alias(str(tmp_path / "Microsoft" / "WindowsApps" / "python.exe"))
+    assert not ctxf.is_store_alias(str(tmp_path / "Python314" / "python.exe"))
+
+
+def test_is_store_alias_is_false_off_windows(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    if os.name != "nt":
+        assert not ctxf.is_store_alias("/home/u/WindowsApps/python")
 
 
 @pytest.mark.parametrize("case", ["config-not-utf-8", "non-ascii-model-folder"])
@@ -721,6 +904,39 @@ def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):
     for step in ("call :importable || (", "-m venv --clear .venv", "call :install || goto :failed",
                  "call :importable || (", "goto :failed", "--run wizard setup || goto :failed"):
         at = text.index(step, at + 1)                 # この順に並ぶ(見つからなければ ValueError)
+
+
+def test_setup_bat_switches_the_console_to_utf8_before_any_japanese_text():
+    """静的な検査: setup.bat は BOM の無い UTF-8 で、日本語は chcp 65001 の行より下にだけある(cmd は、chcp の後の
+    行を UTF-8 として読み直す)。どの道で終わっても、:done で始めのコード ページに戻す。"""
+    raw = (REPO / "setup.bat").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")                          # BOM があると、1 行目の @echo off が壊れる
+    text = raw.decode("utf-8")
+    switch = text.index("\nchcp 65001 >nul")
+    assert all(ord(c) < 128 for c in text[:switch]), "chcp 65001 の行より前に ASCII でない文字がある"
+    assert any(ord(c) >= 128 for c in text[switch:])
+    assert "exit /b" not in text.split("\n:install", 1)[0]             # 本体は :done から抜ける(コード ページを戻す)
+    done = text.split("\n:done", 1)[1]
+    assert "chcp %CF_CP% >nul" in done and done.rstrip().endswith("exit /b %RC%")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd で .bat を動かすのは Windows だけ")
+def test_setup_bat_prints_japanese_in_utf8_and_puts_the_code_page_back(tmp_path):
+    """PATH に Python が無いときの setup.bat を cmd で動かす。日本語の文が UTF-8 で出て、終わった後のコード ページが
+    始めのものに戻る。写した .bat は、その場所(cd /d "%~dp0")で動く。"""
+    bat = tmp_path / "setup.bat"
+    bat.write_bytes((REPO / "setup.bat").read_bytes())
+    system32 = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32")
+    env = {"SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"), "PATH": system32, "PATHEXT": ".COM;.EXE;.BAT"}
+    # 引数の並びで渡すと、引用符が \" の形になり cmd が読めないので、1 本の文字列で渡す(/s: 外側の引用符だけを外す)。
+    # ダブルクリックと同じく、コンソールを持たせる(窓は出さない)。chcp はコンソールのコード ページを変える
+    # 始めを 437 にしておく(始めから 65001 だと、戻ったかを確かめられない)
+    r = subprocess.run(f'cmd /d /s /c "chcp 437 >nul & chcp & call "{bat}" ci & chcp"', capture_output=True, env=env,
+                       cwd=tmp_path, timeout=60, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    out = r.stdout
+    assert "Python が見つかりません".encode("utf-8") in out, out
+    pages = re.findall(rb":\s*(\d+)", out)
+    assert len(pages) >= 2 and pages[0] == pages[-1] == b"437", out
 
 
 def test_a_copied_folder_runs_and_registers_its_own_code(tmp_path):

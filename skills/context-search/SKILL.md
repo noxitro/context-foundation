@@ -46,8 +46,10 @@ python -I "<base directory of this skill>\ctxf.py" search "<question>"
   enclosing namespace, class or heading), `sig:` (the declaration) and the
   passage text. Lower-ranked hits may list the location only
 - The text is the indexed content of those lines. Use it as evidence and
-  cite it as `source:path:start-end`. Open the file only if you need
-  lines outside the passage
+  cite it as `source:path:start-end`. The hits are starting points:
+  before answering, grep the function, class and macro names from the
+  passages you rely on to find related code (the other variant, the
+  caller, the next step)
 - `[changed since index]` means the file was edited after indexing; open
   it to check the current lines. `[file no longer exists]` means it was
   deleted; its text is not shown, do not cite it. Files added after
@@ -70,18 +72,29 @@ before running one, say what it does, and run it only after they agree.
 
 - "is not set up on this PC", "not set up completely", "set up for an
   older version" or "set up with a Python that is no longer installed": the
-  Python packages or the embedding model are missing or out of date.
+  Python packages are missing or out of date.
   `python -I "<...>\ctxf.py" setup` downloads about 200 MB of packages from
-  PyPI and a 490 MB model from Hugging Face into the user's local app data
-  folder, and takes a few minutes. `setup --help` only prints what it does.
+  PyPI into the user's local app data folder, and takes a few minutes.
+  `setup --help` only prints what it does.
   In Copilot CLI with extensions on, the user can instead type
   `/context-setup` in the session: it runs the same setup in the
   background without calling the model. After setup, the search tool
   appears only in a new session; in this session, keep using this skill
+- `埋め込みモデル: インストールされていません` in the setup output ("the
+  embedding model is not installed"), or a note that the embedding model is
+  not available: search still works, keyword-only. The model is
+  open-source software from outside PyPI (Hugging Face), and whether it may
+  be used depends on the user's environment, so it is never installed
+  automatically. Do not run `model download` or `index --download`
+  yourself, even if the user agrees to setup. Tell the user the model is
+  not installed, with the source and licence that setup printed, and that
+  they can run `python -I "<...>\ctxf.py" model download` themselves after
+  checking them
 - "No context-foundation index": ask which folders to search (the engine
   source, reference apps, design docs). Then suggest the user type
-  `/context-index "<folder>" "<folder>"` in the session (with no folders,
-  it shows a checklist of the workspace's folders to pick from): it builds
+  `/context-index` in the session (it takes no arguments: it shows a
+  checklist of the workspace's folders to pick from, with a field for
+  folders outside the workspace, then asks to confirm): it builds
   the index in the background without calling the model (it needs
   extensions, an experimental feature of Copilot CLI:
   `/settings experimental on`). Without it, run
@@ -90,6 +103,6 @@ before running one, say what it does, and run it only after they agree.
   `python -I "<...>\ctxf.py" migrate`. The first index of
   a large codebase takes tens of minutes (about 30 minutes for 8,000
   files); suggest the user run them in their own terminal. Later runs
-  (`/context-index` with no folders) reuse the embeddings of unchanged
+  (`/context-index`, then "更新する") reuse the embeddings of unchanged
   passages; when few files changed, they take a minute or two
 - Meanwhile, search with grep as usual

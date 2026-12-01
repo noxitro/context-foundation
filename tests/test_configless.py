@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -51,6 +53,68 @@ def test_create_search_and_update_without_config_file(tmp_path, monkeypatch):
     assert autoindex.run(cfg) == "updated"
     result = run_cli("search", "ChangedMarker", "--config", str(ws), "--mode", "keyword", cwd=tmp_path)
     assert result.returncode == 0 and "guide.md" in result.stdout, result.stderr
+
+
+def _link(link: Path, target: Path) -> None:
+    import pytest
+
+    try:
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"ここではフォルダのリンクを作れない: {e}")
+
+
+def test_folder_links_become_sources_and_reconfigure_keeps_source_settings(tmp_path):
+    ws = tmp_path / "workspace"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs" / "a.md").write_text("# docs\n", encoding="utf-8")
+    (ws / "app").mkdir()
+    (ws / "app" / "b.md").write_text("# app\n", encoding="utf-8")
+    engine = tmp_path / "elsewhere" / "Engine"
+    engine.mkdir(parents=True)
+    (engine / "e.md").write_text("# engine\n", encoding="utf-8")
+    (ws / "external").mkdir()
+    _link(ws / "external" / "Engine", engine)
+
+    result = run_cli("index", "--workspace", str(ws), "--no-embed", "docs", "external", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    index = ws / ".cf" / "index.db"
+    cfg = load_config(index)
+    assert [s.id for s in cfg.sources] == ["docs", "external", "Engine"]
+    assert cfg.sources[2].root == ws / "external" / "Engine"          # リンクは解決しない
+
+    result = run_cli("index", "--config", str(ws), "--reconfigure", "--set", "source.docs.exclude=['**/x/**']",
+                     "--no-embed", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    result = run_cli("index", "--config", str(ws), "--reconfigure", "docs", "app", "external", "--no-embed", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    cfg = load_config(index)
+    assert [s.id for s in cfg.sources] == ["docs", "external", "Engine", "app"]
+    assert cfg.sources[0].exclude == ["**/x/**"]                      # 残す source は、設定ごと残る
+
+
+def test_sources_set_on_a_stored_config_only_plans(tmp_path):
+    ws = tmp_path / "workspace"
+    for name in ("docs", "app"):
+        (ws / name).mkdir(parents=True)
+        (ws / name / "a.md").write_text("# a\n", encoding="utf-8")
+    assert run_cli("index", "--workspace", str(ws), "--no-embed", "docs", cwd=tmp_path).returncode == 0
+    index = ws / ".cf" / "index.db"
+
+    result = run_cli("sources", "--config", str(ws), "--set", "docs", "app", "--dry-run", "--json", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(result.stdout.strip().splitlines()[-1])
+    assert plan["result"] == "would change" and plan["config"] == str(index) and plan["backup"] == ""
+    assert [s["id"] for s in plan["add"]] == ["app"]
+
+    result = run_cli("sources", "--config", str(ws), "--set", "docs", "app", cwd=tmp_path)
+    assert result.returncode == 2 and "index --reconfigure" in result.stderr
+    assert [s.id for s in load_config(index).sources] == ["docs"]
+    assert not list((ws / ".cf").glob("*.bak"))
 
 
 def test_build_index_creates_missing_cf_directory(tmp_path):

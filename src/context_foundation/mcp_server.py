@@ -13,6 +13,11 @@
 (設定の [search] preload = false で止められる)。
 設定(.cf)は、--config が無ければ、エージェントの作業フォルダから親へ探す。エージェントの作業フォルダは、
 ホストが環境変数で知らせていればその場所(session_dir)、無ければサーバーの作業フォルダ。
+
+プラグインは利用者ごとに入るので、索引の無い作業フォルダでもサーバーは起動する。そこでは道具を出さない
+(道具の定義は、使わない回でも毎回モデルに送られるため)。ただし、作業フォルダの external の下に参照用の索引が
+あるときは、その索引を探せるように出す。代わりに数秒おきに索引の有無を見て、変わったら
+notifications/tools/list_changed で知らせる(/context-index で索引を作ると、同じセッションのうちに道具が出る)。
 """
 from __future__ import annotations
 
@@ -35,22 +40,30 @@ INSTRUCTIONS = (
     "Describe what the code does in English and add identifiers you expect. Pass a referenced directory as "
     "`directory`, or several as `directories`, to search their nearest .cf indexes. Omit both for the session "
     "workspace index. To find reference projects, call `references` with the query and follow pagination, then search "
-    "only relevant directories; keyword hints can miss relevant indexes. Search returns passages with source:path:start-end and text.")
+    "only relevant directories; keyword hints can miss relevant indexes. Search returns ranked passages with "
+    "source:path:start-end and their text, which point you to the right place; before answering, grep the names "
+    "in the passages you rely on to find related code (the other variant, the caller, the next step).")
 # 索引の無い作業フォルダ(プラグインは利用者ごとに入るので、どの作業フォルダでもサーバーが起動する)での挨拶。
 # 検索を grep より先に呼ぶようには促さない(呼んでも、索引が無いという誤りが返るだけ)
-INSTRUCTIONS_NO_INDEX = (
+INSTRUCTIONS_NO_INDEX = "No context-foundation index in this workspace; search with grep."
+# 作業フォルダに索引は無いが、external の下に参照用の索引がある作業フォルダでの挨拶
+INSTRUCTIONS_REFERENCES = (
     "No context-foundation index in this workspace. For referenced directories, pass `directory` or `directories` "
     "to `search` to use their nearest .cf indexes. Call `references` to find candidates; otherwise search with grep.")
 # 質問の長さの上限(UTF-8 のバイト数)。自然文の質問は数百バイト。長いコードを貼られても、keyword の側は
 # 先頭の 256 語しか使わず、意味検索の側も 512 トークンで切れる
 MAX_QUERY_BYTES = 8_192
+# 参照用の索引を探す、作業フォルダの下のフォルダ(references の既定)
+REFERENCES_DIR = "external"
 
 TOOLS = [
     {
         "name": "search",
         "description": (
-            "Find where something is implemented or documented. Searches local indexes and returns passages "
-            "with scope, signature and text. Pass referenced directories to search their indexes; call before grep."),
+            "Find where something is implemented or documented. Searches local indexes of the code and design docs "
+            "by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, "
+            "text and the other names in the same file. Call it before grep, unless the question already names the "
+            "exact identifier; then, before answering, check the related names that matter."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -61,9 +74,9 @@ TOOLS = [
                 "mode": {"type": "string", "enum": list(MODES), "description": "Default hybrid."},
                 "source_id": {"type": "string", "description": "Limit to one source (see status)."},
                 "directory": {"type": "string",
-                              "description": "One target directory, relative to the session workspace or absolute."},
+                              "description": "Target directory (relative to the workspace, or absolute)."},
                 "directories": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                                "description": "Several directories, relative to the session workspace or absolute."},
+                                "description": "Several target directories."},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -77,7 +90,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "directory": {"type": "string",
-                              "description": "Optional target directory; use its nearest .cf index. Relative to workspace."},
+                              "description": "Target directory (relative to the workspace, or absolute)."},
             },
             "additionalProperties": False,
         },
@@ -85,8 +98,7 @@ TOOLS = [
     },
     {
         "name": "references",
-        "description": ("List reference indexes in external and optional keyword hints for choosing directories. "
-                        "No vectors or source files are loaded."),
+        "description": "List indexes under external, with keyword hints for choosing which to search.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -142,6 +154,8 @@ class _State:
         # 検索と、起動時の先読み(warm_up)が、同じ索引とモデルを同時に読み込まないようにする
         self.lock = threading.RLock()
         self.warm_up_started = False
+        # 最後に道具の一覧を返したときに、索引があったか(None は、まだ返していない)。変わったら知らせる
+        self.listed_with_index: bool | None = None
 
     def searcher(self, directory: object | None = None):
         from .search import Searcher
@@ -164,7 +178,7 @@ class _State:
         return hit[1], hit[2]
 
 
-def has_index(state: _State) -> bool:
+def has_workspace_index(state: _State) -> bool:
     """エージェントの作業フォルダ(か、その親)に、索引があるか。設定が読めないときは、あるとみなす
     (誤りは、道具を呼んだときに文面で返す)。"""
     try:
@@ -172,6 +186,33 @@ def has_index(state: _State) -> bool:
         return path is not None and load_config(path).index_path.is_file()
     except Exception:
         return True
+
+
+def has_reference_indexes(state: _State) -> bool:
+    """作業フォルダの external の直下に、自分の .cf を持つフォルダ(参照用の索引)が 1 つでもあるか。
+    索引の中身は読まない(3 秒おきに呼ばれるので、ファイルの有無だけを見る)。"""
+    if state.config:
+        return False
+    try:
+        with os.scandir(Path(session_dir()) / REFERENCES_DIR) as entries:
+            for entry in entries:
+                cf = Path(entry.path) / ".cf"
+                if not entry.name.startswith(".") and any((cf / n).is_file() for n in ("index.db", "config.toml")):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def has_index(state: _State) -> bool:
+    """道具を出すか。作業フォルダに索引があるか、external の下に参照用の索引がある。"""
+    return has_workspace_index(state) or has_reference_indexes(state)
+
+
+def instructions_for(state: _State) -> str:
+    if has_workspace_index(state):
+        return INSTRUCTIONS
+    return INSTRUCTIONS_REFERENCES if has_reference_indexes(state) else INSTRUCTIONS_NO_INDEX
 
 
 def _glossary_mtime(cf_dir: Path, cfg) -> int | None:
@@ -208,6 +249,30 @@ def start_warm_up(state: _State) -> threading.Thread | None:
     th = threading.Thread(target=warm_up, args=(state,), name="cf-warm-up", daemon=True)
     th.start()
     return th
+
+
+# 索引の有無を見る間隔(秒)。見るのは、設定のファイルを親へ探すことと、索引のファイルがあるかだけ
+WATCH_SECONDS = 3.0
+LIST_CHANGED = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+
+
+def watch_index(state: _State, notify, stop: threading.Event, interval: float = WATCH_SECONDS) -> None:
+    """索引の有無が、最後に道具の一覧を返したときと変わったら、notify(LIST_CHANGED) を呼ぶ(ホストが一覧を
+    取り直す)。一覧をまだ返していない間と、知らせた後に取り直されるまでの間は、知らせ直さない。"""
+    sent_for: bool | None = None
+    while not stop.wait(interval):
+        listed = state.listed_with_index
+        if listed is None:
+            continue
+        now = has_index(state)
+        if now != listed and sent_for != now:
+            sent_for = now
+            try:
+                notify(LIST_CHANGED)
+            except Exception:       # 書けない(ホストが閉じた)なら、見るのをやめる
+                return
+        elif now == listed:
+            sent_for = None
 
 
 def call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
@@ -292,6 +357,7 @@ def _search_directories(state: _State, directories: list[str], query: str, mode:
 
 
 def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
+    from .search import UnknownSourceError, short_repr
     from .store import IndexError_
     try:
         if name == "references":
@@ -309,7 +375,7 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
                 return True, "`offset` must be a non-negative integer."
             if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE_SIZE:
                 return True, f"`limit` must be an integer from 1 to {MAX_PAGE_SIZE}."
-            directory = args.get("directory", "external")
+            directory = args.get("directory", REFERENCES_DIR)
             if not isinstance(directory, str) or not directory.strip():
                 return True, "`directory` must be a non-empty directory path."
             container = Path(_directory_start(directory))
@@ -334,8 +400,16 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
         if top_k is not None and (isinstance(top_k, bool) or not isinstance(top_k, int)):
             return True, "`top_k` must be an integer."
         mode = args.get("mode")
+        # 道具の定義の enum を確かめないホストもある。エージェントが読む誤りの文は、英語で返す
+        if mode not in (None, "") and mode not in MODES:
+            return True, (f"`mode` must be one of {', '.join(MODES)} (got {short_repr(mode)}). "
+                          "Omit it to use the workspace default.")
         source = args.get("source_id")
-        sources = [source] if isinstance(source, str) and source else None
+        # 文字列でない値(配列など)を黙って捨てると、絞れたつもりで、全部の source の結果を読むことになる
+        if source is not None and not isinstance(source, str):
+            return True, (f"`source_id` must be a string naming one source (got {short_repr(source)}). "
+                          "Omit it to search every source.")
+        sources = [source] if source else None
         if "directories" in args:
             if "directory" in args:
                 return True, "Pass either `directory` or `directories`, not both."
@@ -353,6 +427,8 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
     except IndexError_ as e:
         return True, ("No context-foundation index yet (" + str(e).splitlines()[0] + "). "
                       "Search with grep as usual. Building an index takes minutes; ask the user first.")
+    except UnknownSourceError as e:
+        return True, e.agent_text()
     except (ValueError, ConfigError) as e:
         return True, str(e)
     except Exception as e:   # 1 行の誤りにして返す(サーバーは落とさない)
@@ -381,13 +457,15 @@ def handle(state: _State, msg: dict) -> dict | None:
         start_warm_up(state)
         want = params.get("protocolVersion")
         return ok({"protocolVersion": want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                   "capabilities": {"tools": {"listChanged": False}},
+                   "capabilities": {"tools": {"listChanged": True}},
                    "serverInfo": {"name": "context-foundation", "version": __version__},
-                   "instructions": INSTRUCTIONS if has_index(state) else INSTRUCTIONS_NO_INDEX})
+                   "instructions": instructions_for(state)})
     if method == "ping":
         return ok({})
     if method == "tools/list":
-        return ok({"tools": TOOLS})
+        # 索引の無い作業フォルダでは、道具を出さない(定義が毎回モデルに送られるため)。できたら watch_index が知らせる
+        state.listed_with_index = has_index(state)
+        return ok({"tools": TOOLS if state.listed_with_index else []})
     if method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(args, dict):
@@ -428,10 +506,28 @@ def _encode(reply) -> bytes:
         return json.dumps(reply, allow_nan=False).encode("ascii") + b"\n"
 
 
-def serve(config: str | None = None, stdin=None, stdout=None) -> int:
+def serve(config: str | None = None, stdin=None, stdout=None, watch_interval: float = WATCH_SECONDS) -> int:
     stdin = stdin or sys.stdin.buffer
     stdout = stdout or sys.stdout.buffer
     state = _State(config)
+    out_lock = threading.Lock()     # 返事と、裏のスレッドの知らせが、同じ行に混ざらないように
+
+    def write(data: bytes) -> None:
+        with out_lock:
+            stdout.write(data)
+            stdout.flush()
+
+    stop = threading.Event()
+    if watch_interval > 0:
+        threading.Thread(target=watch_index, args=(state, lambda m: write(_encode(m)), stop, watch_interval),
+                         name="cf-watch-index", daemon=True).start()
+    try:
+        return _serve_loop(state, stdin, write)
+    finally:
+        stop.set()
+
+
+def _serve_loop(state: _State, stdin, write) -> int:
     while True:
         line = stdin.readline()
         if not line:
@@ -457,5 +553,4 @@ def serve(config: str | None = None, stdin=None, stdout=None) -> int:
             except Exception:
                 traceback.print_exc(file=sys.stderr)
                 data = ENCODE_FAILED
-            stdout.write(data)
-            stdout.flush()
+            write(data)

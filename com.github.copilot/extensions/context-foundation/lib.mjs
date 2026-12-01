@@ -1,11 +1,11 @@
 // /context-index と /context-setup の、Copilot の SDK に依らない部分(テストできるように分けた。lib.test.mjs を
 // tests/test_plugin.py が node --test で流す)。出し方(makeNotifier など)は cxxref の拡張と同じ作り。
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
 
+// ダイアログを出せないホストでだけ使う、引数の形(ダイアログを出せるホストでは、引数は取らずに尋ねる)
 export const USAGE = "使い方: /context-index [full] [<フォルダ> ...]";
-export const SETUP_USAGE = "使い方: /context-setup [no-model] [gpu | cpu]";
 
 // プラグインのルート(plugin.json と ctxf.py のあるフォルダ)。start から親へさかのぼる
 export function pluginRoot(start) {
@@ -27,11 +27,73 @@ export function lastCwd(events) {
   return cwd;
 }
 
-// 作業フォルダから親へさかのぼって、索引か旧設定のあるフォルダ。
-export function findWorkspace(start) {
+// 設定の場所のパス。無ければ ""。設定は、索引(.cf\index.db。設定を索引に持つ)か、従来の設定ファイル(config.toml)。
+// ctxf.py の find_config と同じ探し方で、MCP サーバーや検索と同じものを選ぶ: 環境変数 CF_CONFIG があればそれ
+// (ファイルか、config.toml・index.db・.cf\config.toml・.cf\index.db を持つフォルダ。指す先に無ければ例外)、
+// 無ければ作業フォルダから親へさかのぼって、最初の .cf\config.toml か .cf\index.db(同じ .cf にあれば config.toml が先)
+export function findConfig(start, env = {}) {
+  const explicit = env.CF_CONFIG;
+  if (explicit) {
+    const p = resolve(explicit.replace(/^~(?=$|[\\/])/, () => homedir()));
+    if (isFile(p)) return p;
+    if (isDir(p)) {
+      for (const cand of [join(p, "config.toml"), join(p, "index.db"), join(p, ".cf", "config.toml"), join(p, ".cf", "index.db")]) {
+        if (isFile(cand)) return cand;
+      }
+    }
+    throw new Error(`環境変数 CF_CONFIG の指す設定または索引が見つかりません: ${explicit}`);
+  }
   for (let d = resolve(start); ; d = dirname(d)) {
-    if (existsSync(join(d, ".cf", "config.toml")) || existsSync(join(d, ".cf", "index.db"))) return d;
+    for (const name of ["config.toml", "index.db"]) {
+      const cand = join(d, ".cf", name);
+      if (isFile(cand)) return cand;
+    }
     if (dirname(d) === d) return "";
+  }
+}
+
+// 設定が、索引に持たせたもの(.db)か。そうでなければ従来の設定ファイル(config.toml)
+export const isStoredConfig = (config) => /\.(db|sqlite|sqlite3)$/i.test(config);
+
+// 設定ファイルから見た作業フォルダ(.cf の親。.cf の中に無い設定なら、設定のあるフォルダ。config.py と同じ)
+export function workspaceOf(config) {
+  const dir = dirname(config);
+  return basename(dir) === ".cf" ? dirname(dir) : dir;
+}
+
+// 索引のファイルのパス。設定が索引そのもの(.db)なら、それ。設定ファイルなら、その [index] path
+// (設定のあるフォルダからの相対。既定は index.db)。
+// text は設定ファイルの中身(省けば読む)。TOML を全部は読まず、[index] の表の path = "…" か '…' の行だけを見る。
+// 読めなければ既定の名前(誤りは ctxf.py が設定を読むときに出す)
+export function indexFile(config, text) {
+  if (isStoredConfig(config)) return config;
+  if (text === undefined) {
+    try {
+      text = readFileSync(config, "utf8");
+    } catch {
+      text = "";
+    }
+  }
+  let table = "";
+  let name = "";
+  for (const line of text.split(/\r?\n/)) {
+    const head = /^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$/.exec(line);
+    if (head) {
+      table = head[1];
+      continue;
+    }
+    if (table !== "index") continue;
+    const m = /^\s*path\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(#.*)?$/.exec(line);
+    if (m) name = m[1] !== undefined ? m[1].replace(/\\(["\\])/g, "$1") : m[2];
+  }
+  return join(dirname(config), name || "index.db");
+}
+
+function isFile(p) {
+  try {
+    return statSync(p).isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -50,21 +112,28 @@ export function parseIndexArgs(arg) {
   return { full, folders: full ? words.slice(1) : words };
 }
 
-// 何をするか。{ action: "index", workspace, full } か { action: "init", workspace, folders, full } か
-// { action: "choose", workspace, full } か { error }。
-// - 作業フォルダか親に設定があれば、その索引を作り直す(フォルダを並べたら断る。設定を黙って書き換えない)
-// - 無ければ、並べたフォルダで索引を作る。並べていなければ、フォルダを選ばせる(choose)
-export function planIndex(arg, cwd) {
+// 何をするか。{ action: "index", workspace, config, full } か { action: "init", workspace, folders, full } か
+// { action: "choose", workspace, full } か { error }。config は設定の場所(索引か config.toml。findConfig。env は環境変数)。
+// - 設定があれば(CF_CONFIG か、作業フォルダか親)、その索引を作り直す(フォルダを並べたら断る。設定を黙って書き換えない)
+// - 無ければ、並べたフォルダで作業フォルダに索引を作る(設定は索引に持たせる)。並べていなければ、フォルダを選ばせる(choose)
+export function planIndex(arg, cwd, env = {}) {
   const { full, folders } = parseIndexArgs(arg);
-  const ws = findWorkspace(cwd);
-  if (ws) {
+  let config;
+  try {
+    config = findConfig(cwd, env);
+  } catch (err) {
+    return { error: `${err.message}(CF_CONFIG を外すか、指す先を直してください)` };
+  }
+  if (config) {
     if (folders.length) {
       return {
-        error: `索引または設定がすでにあります(${join(ws, ".cf")})。フォルダを並べずに /context-index と打つと、` +
-          "以前の設定で索引を作り直します。対象の変更には ctxf index --reconfigure を使ってください",
+        error: `${isStoredConfig(config) ? "索引" : "設定"}がすでにあります(${config})。フォルダを並べずに /context-index と打つと、` +
+          "その設定で索引を作り直します。検索するフォルダを変えるなら、" +
+          (isStoredConfig(config) ? "ターミナルで ctxf.py index --reconfigure <フォルダ> ... を実行してください"
+            : "設定ファイルの [[source]] を直してください"),
       };
     }
-    return { action: "index", workspace: ws, full };
+    return { action: "index", workspace: workspaceOf(config), config, full };
   }
   if (!folders.length) return { action: "choose", workspace: resolve(cwd), full };
   const missing = folders.map((f) => resolve(cwd, f)).filter((p) => !isDir(p));
@@ -74,9 +143,9 @@ export function planIndex(arg, cwd) {
 
 // ---- 初めての /context-index で、索引に入れるフォルダを選ばせる
 
-// 選ぶ候補から外すフォルダ。ingest.py の DEFAULT_EXCLUDED_DIRS と同じ名前(どこにあっても索引に入らない)。
-// 名前が . で始まるものも外す
-const SKIP_DIRS = new Set([
+// 選ぶ候補から外すフォルダ。ingest.py の DEFAULT_EXCLUDED_DIRS と同じ名前(どこにあっても索引に入らない。
+// そろっていることは tests/test_plugin.py で確かめる)。名前が . で始まるものも外す
+export const SKIP_DIRS = new Set([
   ".git", ".svn", ".hg", ".p4", ".vs", ".vscode", ".idea", ".cf", ".index", ".cache", ".venv", "venv",
   "__pycache__", "node_modules", "build", "out", "bin", "obj", "dist", "target", "intermediate", "binaries",
   "deriveddatacache", "saved", ".gradle", "packages",
@@ -85,55 +154,88 @@ export const MAX_FOLDER_CHOICES = 40;
 // 選択肢の「作業フォルダ全体」(直下のファイルも入る)。選ぶと、ほかの選択は使わない
 export const WHOLE_WORKSPACE = ". (作業フォルダ全体。直下のファイルも入る)";
 
-// 作業フォルダの直下の、選ぶ候補のフォルダの名前(名前の順)。読めなければ []。多すぎれば先頭の MAX_FOLDER_CHOICES 個
+// 作業フォルダの直下の、選ぶ候補のフォルダ。{ names, omitted }。names は名前の順で、多すぎれば先頭の
+// MAX_FOLDER_CHOICES 個(omitted は、出せなかった数)。フォルダへのリンク・ジャンクションも候補にする
+// (ingest.py は、リンクそのものを source の root にできる)。読めなければ { names: [], omitted: 0 }
 export function folderChoices(ws) {
   let entries;
   try {
     entries = readdirSync(ws, { withFileTypes: true });
   } catch {
-    return [];
+    return { names: [], omitted: 0 };
   }
-  return entries
-    .filter((e) => e.isDirectory() && !e.name.startsWith(".") && !SKIP_DIRS.has(e.name.toLowerCase()))
+  const all = entries
+    .filter((e) => !e.name.startsWith(".") && !SKIP_DIRS.has(e.name.toLowerCase()))
+    .filter((e) => e.isDirectory() || (e.isSymbolicLink() && isDir(join(ws, e.name))))
     .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b))
-    .slice(0, MAX_FOLDER_CHOICES);
+    .sort((a, b) => a.localeCompare(b));
+  return { names: all.slice(0, MAX_FOLDER_CHOICES), omitted: Math.max(0, all.length - MAX_FOLDER_CHOICES) };
 }
 
-// フォルダを選ばせるダイアログの形(複数選べる)。初めは、候補のフォルダをすべて選んである
-export function folderSchema(names) {
+// フォルダを選ばせるダイアログの形(複数選べる)。初めは、候補のフォルダをすべて選んである(checked を渡せば、
+// それだけを選んである。フォルダを変えるときの、今の選び方)。
+// 出せなかったフォルダがあれば(omitted)、そう書く(Other に書き込めば足せる)。listed は、直下のフォルダのうち
+// 一覧に出した数(names に、直下に無い今の source を足しているときに渡す)
+export function folderSchema(names, omitted = 0, checked = null, listed = names.length) {
+  const more = omitted
+    ? `。名前の順で ${listed} 個まで出しています(ほかに ${omitted} 個。入れるなら Other に名前を書いてください)`
+    : "";
   return {
     type: "object",
     properties: {
       folders: {
         type: "array",
         title: "検索するフォルダ",
-        description: "エンジンのソース・参考にするアプリ・設計文書など。設定は索引に保存されます",
+        description: `エンジンのソース・参考にするアプリ・設計文書など。後から /context-index で変えられます${more}`,
         minItems: 1,
         items: { type: "string", enum: [...names, WHOLE_WORKSPACE] },
-        default: [...names],
+        default: checked ? [...checked] : [...names],
       },
     },
     required: ["folders"],
   };
 }
 
-// ダイアログの答え(content)から、init に渡すフォルダ。作業フォルダ全体を選んでいれば ["."]。
+// ダイアログの答え(content)から、index に渡すフォルダ。作業フォルダ全体を選んでいれば ["."]。
 // Copilot CLI は選択肢に「Other」(書き込む欄)を足すので、候補に無い答えは、書き込まれたパス(作業フォルダの外も可)
-// として後ろに足す(囲みの引用符は外す。無いフォルダなら init が断る)
+// として後ろに足す(前後の空白・囲みの引用符・末尾の区切りを外す。無いフォルダなら init が断る)。
+// 書き込まれたものが候補の名前と同じなら(大文字小文字は見ない。Windows では同じフォルダ)、候補を選んだのと同じ
+// に扱い、同じフォルダを 2 度渡さない
 export function pickedFolders(content, names) {
   const v = content?.folders;
   const got = (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).filter((s) => typeof s === "string");
-  if (got.includes(WHOLE_WORKSPACE)) return ["."];
-  const typed = got.filter((s) => !names.includes(s)).map((s) => s.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
-  return [...names.filter((n) => got.includes(n)), ...new Set(typed)];
+  const whole = got.includes(WHOLE_WORKSPACE);
+  const clean = got.filter((s) => s !== WHOLE_WORKSPACE)
+    .map((s) => s.trim().replace(/^"(.*)"$/, "$1").trim().replace(/(?<=[^:\\/])[\\/]+$/, "")).filter(Boolean);
+  const key = (s) => s.toLowerCase();
+  if (whole) {
+    // 作業フォルダ全体を選んだら、中のフォルダは要らない。絶対パスか .. で始まるもの(作業フォルダの外を指しうる)は残す
+    const seen = new Set();
+    const outside = clean.filter((s) => /^([A-Za-z]:[\\/]|[\\/]|\.\.([\\/]|$))/.test(s) && !seen.has(key(s)) && seen.add(key(s)));
+    return [".", ...outside];
+  }
+  const chosen = new Set(clean.map(key));
+  const picked = names.filter((n) => chosen.has(key(n)));
+  const seen = new Set(picked.map(key));
+  for (const s of clean) {
+    if (!seen.has(key(s))) {
+      seen.add(key(s));
+      picked.push(s);
+    }
+  }
+  return picked;
 }
+
+// ctxf.py index・sources --set に渡すフォルダの並び。- で始まる名前は、オプションと読まれないように ./ を付ける
+// (相対パスは作業フォルダから数えるので、同じフォルダを指す)
+export const folderArgs = (folders) => folders.map((f) => (f.startsWith("-") ? `./${f}` : f));
 
 // ダイアログを出せないときの文(並べて打つ例に、候補のフォルダを使う)
 export function chooseFallback(ws, names) {
   const example = names.length ? names.slice(0, 3).map((n) => (/\s/.test(n) ? `"${n}"` : n)).join(" ") : ".";
-  return `まだ索引がありません(${ws} とその親に .cf が無い)。検索したいフォルダ(エンジンのソース、` +
-    "参考にするアプリ、設計文書など)を並べて打ってください。相対パスは作業フォルダから数えます。\n" +
+  return `まだ索引がありません(${ws} とその親に .cf が無い)。このホストでは、フォルダを選ぶダイアログを出せないので、` +
+    "検索したいフォルダ(エンジンのソース、参考にするアプリ、設計文書など)を並べて打ってください。" +
+    "相対パスは作業フォルダから数えます。\n" +
     `${USAGE}(例: /context-index ${example})`;
 }
 
@@ -162,6 +264,73 @@ export function initSources(out) {
 }
 
 // できた索引が keyword だけか(埋め込みモデルが無かった)。ctxf.py index のログから見る
+// ctxf.py setup のログ(model_report の行)から、埋め込みモデルがインストールされていないか。されていなければ
+// { command, name, about, ask }。command は利用者が自分で取得するコマンド(フォルダが決まっているときは "")、
+// name はモデルの名前、about は括弧の中(名前・ライセンス・大きさ・置き場)、ask は手元のフォルダを尋ねて
+// `model use` で覚えてよいか(作業フォルダの設定の [embedding] model_dir が置き場を決めているときは、覚えても
+// そちらが先に使われるので尋ねない)。されている・使わない・分からないときは null
+export function modelMissing(out) {
+  const text = out ?? "";
+  const head = text.match(/^ {2}埋め込みモデル: インストールされていません\((.*)\)$/m);
+  if (!head) return null;
+  const m = text.match(/^ {4}使うには、モデルの入手先とライセンスを確かめてから、次を実行します: (.+)$/m);
+  return {
+    command: m ? m[1].trim() : "",
+    name: head[1].split("、")[0].trim(),
+    about: head[1],
+    ask: !/\[embedding\] model_dir のフォルダ:/.test(head[1]),
+  };
+}
+
+// ---- /context-setup の、手元に置いた埋め込みモデルのフォルダを尋ねるダイアログ(取得はしない)
+
+// フォルダを書き込む欄の形。now は初めの値(今のモデルのフォルダ。無ければ空)
+export function modelFolderSchema(now = "") {
+  return {
+    type: "object",
+    properties: {
+      folder: {
+        type: "string",
+        title: "モデルのフォルダ",
+        description: "onnx\\model.onnx(か model.onnx)と tokenizer.json の入ったフォルダ。Hugging Face のキャッシュのフォルダ" +
+          "(models--<org>--<name>)や、使う .onnx のファイルのパスでも構いません。" +
+          (now ? "そのまま送っても、空にして送っても、今のモデルを使います" : "空のままで飛ばします"),
+        ...(now ? { default: now } : {}),
+      },
+    },
+  };
+}
+
+// ダイアログの文。missing は modelMissing の戻り値(モデルが入っていて、別のフォルダに替えるときは null)、
+// retry は前の答えがだめだったわけ(初めは "")
+export function modelFolderPrompt(missing, retry = "") {
+  return "context-foundation: " + (retry ? `${retry}\n` : "") +
+    (missing ? `埋め込みモデル(${missing.about})がありません。` : "使う埋め込みモデルのフォルダを、もう一度入れてください。") +
+    "意味での検索(日本語や言葉での質問で、英語のコードを探すなど)に要ります。" +
+    "この PC に置いてあれば、そのフォルダを入れてください。1 回読み込んで確かめてから、この PC のすべての作業フォルダで使うように" +
+    "覚えます(写しも取得もしません)。" +
+    (missing ? "無ければ空のまま送るか取り消すと、keyword だけの検索で続けます" : "空のまま送るか取り消すと、今のモデルのまま続けます");
+}
+
+// ダイアログの答えから、フォルダのパス(前後の空白と囲みの引用符を外す)。無ければ ""
+export function pickedModelFolder(content) {
+  const v = content?.folder;
+  return typeof v === "string" ? v.trim().replace(/^"(.*)"$/, "$1").trim() : "";
+}
+
+// ctxf.py model use の結果(終了コードと出力)を読む。英語の result: の行と終了コードで決める。
+// { state: "saved" | "warnings" | "error", notes(「注意:」の行), detail(だめだったわけ。ログの最後の行) }
+export function modelUseResult(code, out) {
+  const text = out ?? "";
+  const notes = [...text.matchAll(/^\s*注意: (.+)$/gm)].map((m) => m[1].trim());
+  const result = text.match(/^result: (.+)$/m)?.[1] ?? "";
+  if (code === 0 && result.startsWith("saved")) return { state: "saved", notes, detail: "" };
+  if (code === 4 && result.startsWith("not saved (warnings")) return { state: "warnings", notes, detail: "" };
+  const detail = text.split(/\r?\n/).map((s) => s.trim())
+    .filter((s) => s && !s.startsWith("result: ") && !s.startsWith("モデルを読み込んで確かめます")).slice(-3).join("\n");
+  return { state: "error", notes, detail: detail || `終了コード ${code}` };
+}
+
 export const keywordOnly = (out) => /keyword\(BM25\)だけの索引を作ります|今回は keyword だけの索引になります/.test(out ?? "");
 
 // ctxf.py index の進み具合(標準エラーに出す行)から、今の段階を返す。読めなければ { phase: "start" }
@@ -219,13 +388,13 @@ export function progressNote(prev, snap, now, elapsedSec, minGap = 10000) {
 }
 
 // index が 0 以外で終わったときの文(終了コードは readme-ja.md の「コマンド」・docs/copilot.md の「索引を更新する」)。
-// out はログの中身、log はログのパス、setup は用意のやり直し方(既定のコマンド)
-export function failureMessage(code, out, log, setup) {
+// out はログの中身、log はログのパス、setup は用意のやり直し方(既定のコマンド)、index は索引のファイル(indexFile)
+export function failureMessage(code, out, log, setup, index = ".cf\\index.db") {
   const tail = logTail(out);
   const more = tail ? `\n${tail}` : "";
   switch (code) {
     case 1:
-      return "索引を置き換えられませんでした(この索引で検索しているプログラムが開いている)。できあがった索引は .cf\\index.db.new に" +
+      return `索引を置き換えられませんでした(この索引で検索しているプログラムが開いている)。できあがった索引は ${index}.new に` +
         `残したので、少し待ってからもう一度 /context-index を打つと、そこから使い回します。ログ: ${log}${more}`;
     case 2:
       return `索引を作れませんでした(設定の誤り・フォルダが無い・入るファイルが無い・モデルを読めないなど)。前の索引はそのまま使えます。ログ: ${log}${more}`;
@@ -236,8 +405,11 @@ export function failureMessage(code, out, log, setup) {
         ? "ターミナルで次を実行してから、もう一度 /context-index を打ってください"
         : "/context-setup を打つか、ターミナルで次を実行して用意をしてから、もう一度 /context-index を打ってください";
       return "この PC の用意(setup)が済んでいないか、古くなっているので、索引を作りませんでした。" + how +
-        `(PyPI から約 200 MB のパッケージ、Hugging Face から 490 MB のモデルを取得し、数分かかります):\n${cmd}`;
+        `(PyPI から約 200 MB のパッケージを取得し、数分かかります):\n${cmd}`;
     }
+    case 5:
+      return "埋め込みの計算が途中で誤りになり、索引づくりが止まりました。計算した分は残してあるので、もう一度 /context-index を" +
+        `打つと、続きから計算します(「すべて作り直す」を選ぶと、初めから計算します)。前の索引はそのまま使えます。ログ: ${log}${more}`;
     case 130:
       return `索引づくりが止められました。次の /context-index は、計算済みの埋め込みを使い回して続きから計算します。ログ: ${log}`;
     default:
@@ -248,28 +420,408 @@ export function failureMessage(code, out, log, setup) {
 // 直すコマンドが、隣の .venv(リポジトリを取得した人)向けか(ctxf.py の repair_command の形)
 const usesLocalVenv = (cmd) => /setup\.bat|-m venv --clear \.venv/.test(cmd ?? "");
 
-// ---- /context-setup(この PC の用意。ctxf.py setup を裏で動かす)
+// ---- /context-index(引数は取らず、ダイアログで尋ねてから ctxf.py sources・index を動かす)
 
-export const SETUP_HELP = `${SETUP_USAGE}
-検索に要る Python のパッケージ(PyPI から約 200 MB)と、埋め込みモデル(Hugging Face から約 490 MB)を、利用者ごとの置き場に入れます。` +
-  `1 回だけで済みます(済んでいれば、確かめるだけで終わります)。裏で動かし、モデルは呼びません。
-- no-model: モデルを取らない(検索は keyword だけになる)
-- gpu: (Windows)索引づくりの埋め込みを GPU で計算する onnxruntime-directml を入れる。cpu で戻す。選び方は次の用意に引き継ぐ`;
-
-const SETUP_WORDS = { "no-model": "--no-model", gpu: "--gpu", cpu: "--cpu" };
-
-// /context-setup の引数。{ args: ctxf.py setup に渡す指定 } か { help: true } か { error }。
-// no-model・gpu・cpu は、-- を付けても付けなくてもよい
-export function parseSetupArgs(arg) {
-  const words = splitArgs(arg).map((w) => w.toLowerCase().replace(/^--?/, ""));
-  if (words.some((w) => w === "help" || w === "h")) return { help: true };
-  const unknown = words.filter((w) => !Object.hasOwn(SETUP_WORDS, w));
-  if (unknown.length) return { error: `知らない指定です: ${unknown.join(" ")}\n${SETUP_USAGE}` };
-  const args = [...new Set(words.map((w) => SETUP_WORDS[w]))];
-  if (args.includes("--gpu") && args.includes("--cpu")) return { error: `gpu と cpu は一緒に指定できません\n${SETUP_USAGE}` };
-  return { args };
+// 1 行の JSON(出力の最後の行)を読む。読めなければ null
+function lastJson(out) {
+  const line = (out ?? "").trim().split(/\r?\n/).pop() ?? "";
+  try {
+    const v = JSON.parse(line);
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
 }
 
+// ctxf.py sources --json の出力(検索するフォルダ・索引・埋め込みの今の状態)を読む。読めなければ null
+export function indexState(out) {
+  const v = lastJson(out);
+  return v && typeof v.workspace === "string" && Array.isArray(v.sources) ? v : null;
+}
+
+// ctxf.py sources --set … --json の出力(残す・足す・外す source)を読む。読めなければ null
+export function sourcesPlan(out) {
+  const v = lastJson(out);
+  return v && typeof v.result === "string" && [v.keep, v.add, v.remove].every(Array.isArray) ? v : null;
+}
+
+// 一覧から 1 つ選ばせる。ask(retry) はダイアログを出して、その答え({ action, content })を返す。pick(content) は
+// 答えを読む(読めなければ null)。読めない答え(選択肢に無い、書き込まれた文)は、黙って初めの値にせず、
+// retryText を添えて尋ね直す(tries 回まで)。返すのは読めた答えか、null(取り消した・尋ね直しても読めなかった・
+// 尋ね直しのダイアログを出せなくなった)。始めのダイアログを出せなければ、投げる(呼ぶ側が、尋ねない形に替える)
+export async function askOneOf(ask, pick, retryText, tries = 3) {
+  let retry = "";
+  for (let i = 0; i < tries; i++) {
+    let r;
+    try {
+      r = await ask(retry);
+    } catch (err) {
+      if (i === 0) throw err;
+      return null;
+    }
+    if (r?.action !== "accept") return null;
+    const v = pick(r.content);
+    if (v !== null) return v;
+    retry = retryText;
+  }
+  return null;
+}
+
+const indexHead = (n, total) => (total > 1 ? `context-foundation の索引(${n}/${total}): ` : "context-foundation の索引: ");
+
+// 埋め込みの計算先の呼び名。provider は onnxruntime の実行先の名前(GPU で計算しないときは "")
+export const computeName = (provider) => (provider === "DmlExecutionProvider" ? "GPU(DirectML)"
+  : provider === "CUDAExecutionProvider" ? "GPU(CUDA)" : provider ? `GPU(${provider})` : "CPU");
+
+// 検索の種類と埋め込みの計算先を言う行(確かめの文と、今の状態の文に入れる)。state は indexState の戻り値
+export function embeddingLines(state, platform = process.platform) {
+  const e = state?.embedding;
+  if (!e) return [];
+  const m = e.model ?? {};
+  if (!e.enabled || m.state === "off") return ["- 検索: keyword だけ(作業フォルダの設定で、埋め込みを切っています)"];
+  if (m.state === "missing") {
+    return [`- 検索: keyword だけ(埋め込みモデル ${m.name} がありません。意味での検索を使うなら、先に /context-setup で` +
+      "モデルのフォルダを入れてください)"];
+  }
+  if (m.state !== "installed") return [`- 埋め込みモデル: 分かりません(${m.error ?? "状態を読めません"})`];
+  const cpuHint = !e.provider && e.device !== "cpu" && platform === "win32" ? "(GPU で計算するなら、/context-setup で GPU を選びます)" : "";
+  return [`- 検索: 意味と keyword(埋め込みモデル ${m.name})`, `- 埋め込みの計算: ${computeName(e.provider)}${cpuHint}`];
+}
+
+// 今の索引でしていること(選択肢。ダイアログの答えは、この文がそのまま返る)
+export const INDEX_UPDATE = "更新する(変わったファイルの分だけ計算する)";
+export const INDEX_BUILD = "索引を作る";
+export const INDEX_FOLDERS = "検索するフォルダを変える";
+export const INDEX_FULL = "すべて作り直す(埋め込みを計算し直す。時間がかかる)";
+export const INDEX_CANCEL = "やめる";
+export const MENU_RETRY = "前の答えを読めませんでした。一覧から選んでください。";
+
+// 設定があるときの選択肢。索引がまだ無い・読めないときは、更新とすべて作り直すの代わりに「索引を作る」
+export const indexMenuChoices = (state) => (state?.index && !state.index.error
+  ? [INDEX_UPDATE, INDEX_FOLDERS, INDEX_FULL, INDEX_CANCEL] : [INDEX_BUILD, INDEX_FOLDERS, INDEX_CANCEL]);
+
+export function menuSchema(choices) {
+  return {
+    type: "object",
+    properties: { action: { type: "string", title: "すること", enum: choices, default: choices[0] } },
+    required: ["action"],
+  };
+}
+
+// 答えが選択肢のどれか。選択肢に無い答え(Other に書き込まれたもの)は null(呼ぶ側が、尋ね直す)
+export function pickedAction(content, choices) {
+  const v = typeof content?.action === "string" ? content.action.trim() : "";
+  return choices.includes(v) ? v : null;
+}
+
+// フォルダの見せ方(. は作業フォルダ全体)
+const showRoot = (root) => (root === "." ? "作業フォルダ全体" : root);
+const listRoots = (items) => items.map((s) => showRoot(s.root)).join("、");
+
+// 今の検索するフォルダを 1 行で。ほかの source の中にある source(ジャンクションなど)は、数だけを言う
+export function sourcesLine(sources) {
+  const top = sources.filter((s) => !s.inside);
+  const nested = sources.length - top.length;
+  return top.map((s) => showRoot(s.root) + (s.exists === false ? "(フォルダがありません)" : "")).join("、") +
+    (nested ? `(ほかに、その中の ${nested} 個)` : "");
+}
+
+const count = (v) => Number(v ?? 0).toLocaleString("en-US");
+
+// 設定があるときの、今の状態と「何をしますか」の文。retry は、前の答えを読めなかったときに添える文
+export function indexMenuText(state, retry = "", platform = process.platform) {
+  const ix = state.index;
+  const now = state.embedding?.model;
+  const usable = now?.state === "installed" && state.embedding?.enabled;
+  // 索引の埋め込みが今のモデルと違うとき(keyword だけのときも)は、更新で、すべての passage を埋め込み直す
+  const reembed = ix && !ix.error && usable && ix.model !== now.name
+    ? (ix.model ? `。今のモデルは ${now.name} なので、更新すると、すべて埋め込み直します` : "。更新すると、意味での検索のための埋め込みを計算します")
+    // モデルが無く、前の索引に埋め込みがあるとき: 索引づくりは、keyword だけの索引に置き換えずに止まる
+    : ix && !ix.error && ix.model && now?.state === "missing"
+      ? "。埋め込みモデルが無いので、更新は止まります(前の索引の埋め込みを捨てないため。先に /context-setup でモデルのフォルダを入れてください)"
+      : "";
+  const lines = [
+    indexHead(1, 1) + (retry ? `${retry}\n` : "") +
+      (!ix ? `設定はありますが、索引がまだありません(${state.workspace})。`
+        : ix.error ? `この作業フォルダの索引を読めません(${state.workspace}。${ix.error})。作り直すと直ります。`
+          : `この作業フォルダには索引があります(${state.workspace})。`),
+    `- 検索するフォルダ: ${sourcesLine(state.sources)}`,
+    ...(ix && !ix.error
+      ? [`- 索引: ${String(ix.created_at ?? "").slice(0, 16).replace("T", " ")} に作成、${count(ix.files)} ファイル、${count(ix.passages)} passage` +
+        (ix.model ? `、埋め込みモデル ${ix.model}` : "、keyword だけ") + reembed]
+      : []),
+    ...embeddingLines(state, platform),
+    "何をしますか。取り消すと、何もしません(モデル(LLM)は呼びません)",
+  ];
+  return lines.join("\n");
+}
+
+// フォルダを選ぶ段の文。change は、今の選び方を変えるとき。missing は、無くなっていて選んでいない今のフォルダ
+export function folderPrompt(n, total, ws, change = false, missing = []) {
+  return indexHead(n, total) + (change
+    ? `検索するフォルダを選び直してください(${ws})。今のフォルダに、チェックが付いています。` +
+      (missing.length ? `無くなったフォルダ(${missing.map(showRoot).join("、")})は、選んでいません(このまま進むと、設定から外します)。` : "")
+    : `まだ索引がありません。索引に入れるフォルダを選んでください(${ws})。`) +
+    "一覧に無いフォルダは、Other にパスを書くと足せます(作業フォルダの外も可)。取り消すと、何もしません";
+}
+
+// フォルダを変えるときの、一覧に足す候補(直下に無い今の source)と、初めに選んでおくもの。
+// names は直下のフォルダ(folderChoices)、sources は今の source(indexState の sources)。{ extra, checked, missing }
+// - ほかの source の中にある source は出さない(親を選べば残り、選ばなければ外れる)
+// - 作業フォルダ全体(.)が source なら、「作業フォルダ全体」を選んでおく。その外の source は、候補に足して選んでおく
+// - フォルダが無くなった source は、選ばない(選ぶと、書き直しが「フォルダがありません」で止まる)。missing に返す
+export function folderDefaults(names, sources) {
+  const key = (s) => String(s).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const byKey = new Map(names.map((n) => [key(n), n]));
+  const extra = [];
+  const checked = [];
+  const missing = [];
+  for (const s of sources) {
+    if (s.inside) continue;
+    if (s.exists === false) {
+      missing.push(s.root);
+      continue;
+    }
+    if (s.root === ".") {
+      checked.push(WHOLE_WORKSPACE);
+      continue;
+    }
+    const name = byKey.get(key(s.root));
+    if (name) checked.push(name);
+    else {
+      extra.push(s.root);
+      checked.push(s.root);
+    }
+  }
+  return { extra, checked, missing };
+}
+
+export const INDEX_YES = "はい、索引を作る";
+export const INDEX_NO = "やめる";
+
+// 初めての索引の、まとめて確かめる文。folders は index に渡すフォルダ(. は作業フォルダ全体)
+export function indexConfirmText(n, total, ws, folders, state, platform = process.platform) {
+  return indexHead(n, total) + "次の内容で索引を作ります。よければ「" + INDEX_YES + "」を選んでください。\n" +
+    `- 検索するフォルダ: ${folders.map(showRoot).join("、")}\n` +
+    `- 設定と索引の置き場: ${join(ws, ".cf")}(索引には、ソースの本文の写しが入ります。git には入りません)\n` +
+    embeddingLines(state, platform).map((l) => `${l}\n`).join("") +
+    "- かかる時間: 大きなコードでは数十分(約 8,000 ファイルで 30 分ほど)\n" +
+    "モデル(LLM)は呼びません";
+}
+
+export const CHANGE_YES = "はい、替えて索引を作り直す";
+
+// フォルダを変えるときの、確かめの文。plan は sourcesPlan の戻り値(書く前の --dry-run のもの)
+export function changeConfirmText(n, total, plan) {
+  return indexHead(n, total) + "検索するフォルダを、次のように替えます。よければ「" + CHANGE_YES + "」を選んでください。\n" +
+    (plan.add.length ? `- 足す: ${listRoots(plan.add)}\n` : "") +
+    (plan.remove.length ? `- 外す: ${listRoots(plan.remove)}\n` : "") +
+    (plan.keep.length ? `- そのまま: ${listRoots(plan.keep)}\n` : "") +
+    (isStoredConfig(plan.config)
+      ? `索引(${plan.config})に持たせた設定の検索するフォルダだけを替えます(除外などの、ほかの設定は変えません)。`
+      : `設定(${plan.config})の [[source]] だけを書き直し、前の設定は ${backupName(plan)} に残します(除外などの、ほかの設定は` +
+        "変えません)。") +
+    "続けて索引を作り直します(変わっていないファイルの埋め込みは使い回します)";
+}
+
+// 前の設定の控えの名前(設定ファイルの名前に .bak。パスの区切りは、Windows の形も読む)
+const backupName = (plan) => String(plan.backup || "config.toml.bak").split(/[\\/]/).pop();
+
+// フォルダを替えた後の知らせ。plan は sourcesPlan の戻り値(書いた後のもの)。何も変わっていなければ ""。
+// pending は、索引づくりと一緒に替える(まだ替えていない)とき
+export function changedText(plan, pending = false) {
+  if (!plan.add.length && !plan.remove.length) return "";
+  return `検索するフォルダを${pending ? "替えます" : "替えました"}(` +
+    [plan.add.length ? `${pending ? "足す" : "足した"}: ${listRoots(plan.add)}` : "",
+      plan.remove.length ? `${pending ? "外す" : "外した"}: ${listRoots(plan.remove)}` : ""]
+      .filter(Boolean).join("、") + (plan.backup ? `。前の設定: ${plan.backup}` : "") + ")。\n";
+}
+
+// ctxf.py index のログから、埋め込みをどこで計算したか(終わりの知らせに添える)。埋め込みの行が無ければ ""
+export function embedNote(out) {
+  const text = out ?? "";
+  const m = text.match(/^埋め込み: ([\d,]+) passage を計算、([\d,]+) passage を使い回し.*、(?:GPU\(([^)]+)\)(、途中から CPU)?|CPU、\d+ プロセス)\)\s*$/m);
+  if (!m) return "";
+  if (m[1] === "0") return m[2] === "0" ? "" : "埋め込みは、すべて前の索引から使い回しました。";
+  // GPU を選んでいても、始められなければ CPU に替えて続ける(indexer の注意の行)
+  const fellBack = /^注意: GPU\(.*\)で埋め込みを始められないので、CPU で計算します/m.test(text);
+  // GPU の実行が途中で誤りになり、やり直しても通らなければ、残りを CPU で計算する(埋め込みの行の終わりに出る)
+  const midway = m[4] ? "GPU での計算が途中で誤りになったので、残りは CPU で計算しました(わけはログ)。" : "";
+  return `埋め込みは ${computeName(m[3] ?? "")} で計算しました(${m[1]} passage。${m[2]} passage は使い回し)。` +
+    (fellBack ? "GPU では始められなかったので、CPU に替えました(わけはログ)。" : "") + midway;
+}
+
+// ---- /context-setup(この PC の用意。引数は取らず、ダイアログで順に尋ねてから ctxf.py setup を動かす)
+
+// 埋め込みの計算の選択肢(ダイアログの答えは、この文がそのまま返る)
+export const GPU_CHOICE = "GPU(DirectML。DirectX 12 に対応した GPU)";
+export const CPU_CHOICE = "CPU";
+
+// ctxf.py setup --status の出力(1 行の JSON)を読む。読めなければ null
+export function setupStatus(out) {
+  const line = (out ?? "").trim().split(/\r?\n/).pop() ?? "";
+  try {
+    const v = JSON.parse(line);
+    return v && typeof v === "object" && typeof v.ready === "boolean" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// モデルのフォルダを尋ねてよいか。作業フォルダの設定の [embedding] model_dir が置き場を決めているとき
+// (覚えても、そちらが先に使われる)と、設定で埋め込みを切っているときは尋ねない
+export const modelAskable = (m) => !m || (m.state !== "off" && !(m.own_folder && m.dir_source !== "user"));
+
+// 入れたモデルのフォルダを使わなかったわけ(設定が置き場を決めている・埋め込みを切っている)。使えるなら ""
+export function modelNotUsedReason(m) {
+  if (modelAskable(m)) return "";
+  return m.state === "off" ? "作業フォルダの設定で、埋め込みを切っているため"
+    : `作業フォルダの設定の [embedding] model_dir${m.folder ? `(${m.folder})` : " "}が置き場を決めていて、そちらが先に使われるため`;
+}
+
+// 尋ねる段の並び: accel(GPU か CPU か。Windows だけ)、model(モデルのフォルダ)、confirm(まとめて確かめる)。
+// 状態を読めなかったとき(null)は、GPU を選べるかを、この OS で決める
+export function setupSteps(status, platform = process.platform) {
+  const gpu = status ? status.gpu_supported : platform === "win32";
+  return [...(gpu ? ["accel"] : []), ...(modelAskable(status?.model) ? ["model"] : []), "confirm"];
+}
+
+const stepHead = (n, total) => `context-foundation の用意(${n}/${total}): `;
+
+// retry は、前の答えを読めなかったときに添える文(初めは "")
+export function accelPrompt(n, total, status, retry = "") {
+  return stepHead(n, total) + (retry ? `${retry}\n` : "") + "索引づくりで、埋め込み(意味での検索に使う数値)をどこで計算するかを選んでください。" +
+    "GPU を選ぶと、onnxruntime の代わりに onnxruntime-directml を入れます。DirectML を使えない PC では、入れても CPU で" +
+    "計算します。" + (status?.ready ? `今は ${status.gpu ? "GPU" : "CPU"} です(変えると、onnxruntime を入れ直します)。` : "") +
+    "取り消すと、用意をやめます";
+}
+
+export function accelSchema(status) {
+  return {
+    type: "object",
+    properties: {
+      accel: {
+        type: "string",
+        title: "埋め込みの計算",
+        enum: [GPU_CHOICE, CPU_CHOICE],
+        default: status?.gpu ? GPU_CHOICE : CPU_CHOICE,
+      },
+    },
+    required: ["accel"],
+  };
+}
+
+// ダイアログの答えから、GPU を使うか。選択肢に無い答え(Other に書き込まれたもの)は、GPU・CPU の言葉で読む。
+// 読めなければ null(呼ぶ側が、尋ね直す)
+export function pickedAccel(content) {
+  const v = typeof content?.accel === "string" ? content.accel.trim() : "";
+  if (v === GPU_CHOICE) return true;
+  if (v === CPU_CHOICE) return false;
+  if (/gpu|directml/i.test(v)) return true;
+  if (/cpu/i.test(v)) return false;
+  return null;
+}
+
+export const ACCEL_RETRY = "前の答えを読めませんでした。GPU か CPU を選んでください。";
+
+// GPU か CPU かを尋ねる(askOneOf)。返すのは true(GPU)・false(CPU)か、null(取り消した・尋ね直しても
+// 読めなかった・尋ね直しのダイアログを出せなくなった)。始めのダイアログを出せなければ投げる(呼ぶ側が、尋ねずに用意する)
+export const askAccel = (ask, tries = 3) => askOneOf(ask, pickedAccel, ACCEL_RETRY, tries);
+
+// 今のモデルのフォルダ(入っているときだけ)。モデルのフォルダの欄の初めの値にする
+export const currentModelFolder = (status) => (status?.model?.state === "installed" ? status.model.folder ?? "" : "");
+
+export function modelStepPrompt(n, total, status) {
+  const m = status?.model;
+  if (m?.state === "installed") {
+    return stepHead(n, total) + `埋め込みモデル(${m.name})は入っています(${m.folder})。このまま使うなら、そのまま送って` +
+      "ください。別のフォルダのモデルを使うなら、そのフォルダを入れてください(用意のあとで 1 回読み込んで確かめてから" +
+      "覚えます)。欄を空にして送っても、今のモデルのままです" +
+      // model forget が外すのは、model use で覚えたフォルダだけ(取得して既定の置き場にあるモデルには効かない)
+      (m.dir_source === "user" ? "(覚えたフォルダを外すときは、ターミナルで ctxf.py model forget を実行します)" : "") +
+      "。取り消すと、用意をやめます";
+  }
+  // 仮想環境が無いうちは、モデルの状態を読めない(model が無い)。そのときは、既定のモデルの名前を出す
+  const about = m?.name ? `${m.name}、ライセンス ${m.license || "不明"}${m.size_mb ? `、約 ${m.size_mb} MB` : ""}`
+    : status?.default_model ? `既定は ${status.default_model}。入手先 https://huggingface.co/${status.default_model}` : "";
+  return stepHead(n, total) + `埋め込みモデル${about ? `(${about})` : ""}のフォルダを入れてください。意味での検索` +
+    "(日本語や言葉での質問で、英語のコードを探すなど)に要ります。この PC に置いてあれば、そのフォルダを入れると、" +
+    "用意のあとで 1 回読み込んで確かめてから、この PC のすべての作業フォルダで使うように覚えます(写しも取得も" +
+    "しません)。無ければ空のまま送ると、keyword だけの検索で続けます。取り消すと、用意をやめます";
+}
+
+// モデルの段の答え: { kind: "keep" }(今のまま)、{ kind: "none" }(入れない)、{ kind: "use", folder }
+export function modelChoice(folder, status) {
+  const now = currentModelFolder(status);
+  if (now && (!folder || pathKey(folder) === pathKey(now))) return { kind: "keep" };
+  return folder ? { kind: "use", folder } : { kind: "none" };
+}
+
+// はい・いいえを、日本語の選択肢で尋ねる形(session.ui.confirm は、ホストが英語の Yes・No を出す)。
+// 初めは yes を選んである
+export function choiceSchema(yes, no) {
+  return {
+    type: "object",
+    properties: { answer: { type: "string", title: "答え", enum: [yes, no], default: yes } },
+    required: ["answer"],
+  };
+}
+
+// 答えが yes か。選択肢に無い答え(Other に書き込まれたもの)は、yes とみなさない
+export const pickedYes = (content, yes) => typeof content?.answer === "string" && content.answer.trim() === yes;
+
+export const SETUP_YES = "はい、この内容で用意する";
+export const SETUP_NO = "やめる";
+// 用意の終わりに、続けて索引を作るかを尋ねるときの選択肢
+export const AFTER_SETUP_YES = "索引を作る";
+export const AFTER_SETUP_NO = "後でする";
+
+// ctxf.py setup に渡す指定。gpu が null(尋ねていない)なら、前の setup の選び方を引き継ぐ
+export const setupArgs = (plan) => (plan?.gpu === true ? ["--gpu"] : plan?.gpu === false ? ["--cpu"] : []);
+
+// 用意で入れるもの。status は尋ねる前に読んだ状態(読めなかった・尋ねなかったときは null)、plan は答え(無ければ null)
+export function setupWhat(plan, status) {
+  const gpu = plan?.gpu ?? Boolean(status?.gpu);
+  const changed = Boolean(status?.ready) && plan?.gpu != null && plan.gpu !== Boolean(status?.gpu);
+  return !status ? "Python のパッケージ(初めは PyPI から約 200 MB。済んでいれば確かめるだけです)"
+    : !status.ready ? "Python のパッケージ(PyPI から約 200 MB。初めは数分かかります)"
+      : changed ? `onnxruntime を${gpu ? " GPU 用(onnxruntime-directml)" : " CPU 用"}に入れ直します(PyPI から取得します)`
+        : "済んでいるので、確かめるだけです";
+}
+
+// 用意を始めたときの知らせ(確かめの段で出した「入れるもの」と同じことを言う)
+export function setupStartText(plan, status, home) {
+  return `用意(setup)を始めました。入れるもの: ${setupWhat(plan, status)}。置き場: ${home}(埋め込みモデルは取得しません)。`;
+}
+
+// 用意の後、モデルのフォルダを覚えたときに、今の索引について添える文。索引づくりは、索引の埋め込みが今のモデルと
+// 違うとき(keyword だけのときも)だけ、すべて埋め込み直す(indexer の _previous_vectors)。ふつうは、すべて作り直す
+// (index --full)のは要らない。違いは、モデルの名前・版・ONNX の大きさなどで見分ける(中身は比べない)ので、
+// 名前も大きさも同じ別の重みに替えたときだけ、すべて作り直すのが要る
+export const REINDEX_AFTER_MODEL = "今の索引が keyword だけか、別のモデルの埋め込みなら、/context-index で「更新する」を選ぶと、" +
+  "このモデルで埋め込み直します(同じモデルの索引なら、変わった分だけです。名前も大きさも同じ別の重みに替えたときだけ、" +
+  "「すべて作り直す」を選びます)。\n";
+
+// 最後に、まとめて確かめる文
+export function setupConfirmText(n, total, plan, status, home) {
+  const gpu = plan.gpu ?? Boolean(status?.gpu);
+  const what = setupWhat(plan, status);
+  const m = plan.model;
+  const s = status?.model;
+  const model = !m
+    ? (s?.state === "off" ? "使いません(作業フォルダの設定で、埋め込みを切っています)"
+      : s?.own_folder ? `作業フォルダの設定の model_dir のフォルダ(${s.folder})`
+        : s?.state === "installed" ? `今のまま(${s.folder})` : "用意のあとで、有無を知らせます")
+    : m.kind === "keep" ? `今のまま(${status?.model?.folder ?? ""})`
+      : m.kind === "use" ? `${m.folder}(用意のあとで、読み込んで確かめてから覚えます)`
+        : "使いません(keyword だけの検索。後から /context-setup で入れられます)";
+  return stepHead(n, total) + "次の内容で用意します。よければ「" + SETUP_YES + "」を選んでください。\n" +
+    `- 入れるもの: ${what}\n` +
+    (home ? `- 置き場: ${home}\n` : "") +
+    `- 埋め込みの計算: ${gpu ? "GPU(DirectML)" : "CPU"}\n` +
+    `- 埋め込みモデル: ${model}\n` +
+    "埋め込みモデルは取得しません。モデル(LLM)は呼びません";
+}
 // ctxf.py の data_home と同じ、利用者ごとの置き場(CF_HOME。無ければ %LOCALAPPDATA%\context-foundation など)
 export function dataHome(env, platform = process.platform, home = homedir()) {
   if (env.CF_HOME) return env.CF_HOME;
@@ -285,34 +837,29 @@ export const hasLocalVenv = (plugin) => existsSync(join(plugin, ".venv"));
 //   "venv"      仮想環境を作っている
 //   "packages"  Python のパッケージを入れている
 //   "packaged"  パッケージが入った(すでに入っていた)
-//   "model"     埋め込みモデルを確かめている
-//   "download"  モデルのファイルを取得している({ file } 付き。ログがファイルなので、取得の % は書かれない)
 //   "done"      用意ができた
 export function parseSetupProgress(text) {
   let snap = { phase: "start" };
   for (const line of (text ?? "").split(/\r?\n/)) {
-    let m;
-    if (/creating the virtual environment/.test(line)) snap = { phase: "venv" };
-    else if (/installing the Python packages/.test(line)) snap = { phase: "packages" };
-    else if (/^\s*Python packages: /.test(line)) snap = { phase: "packaged" };
-    else if (/embedding model: checking/.test(line)) snap = { phase: "model" };
-    else if ((m = line.match(/^取得します: \S+ (\S+)/))) snap = { phase: "download", file: m[1] };
-    else if (/^Setup is done/.test(line)) snap = { phase: "done" };
+    if (/仮想環境を作(?:ります|り直します)/.test(line)) snap = { phase: "venv" };
+    else if (/Python のパッケージを PyPI から入れます/.test(line)) snap = { phase: "packages" };
+    else if (/^\s*Python のパッケージ: /.test(line)) snap = { phase: "packaged" };
+    else if (/^用意ができました/.test(line)) snap = { phase: "done" };
   }
   return snap;
 }
 
-// ctxf.py setup のログの、利用者ごとの置き場("runtime folder: …" の行)。無ければ ""
-export const setupRuntimeFolder = (out) => ((out ?? "").match(/^\s*runtime folder: (.+)$/m)?.[1] ?? "").trim();
+// ctxf.py setup のログの、利用者ごとの置き場("利用者ごとの置き場: …" の行)。無ければ ""
+export const setupRuntimeFolder = (out) => ((out ?? "").match(/^\s*利用者ごとの置き場: (.+)$/m)?.[1] ?? "").trim();
 
-// 用意の進み具合を画面に出すか決める(progressNote と同じ考え方)。出すのは、段階か取得するファイルが変わったときと、
+// 用意の進み具合を画面に出すか決める(progressNote と同じ考え方)。出すのは、段階が変わったときと、
 // 同じ段階が 1 分以上続いているとき(1 分ごと)。{ note(出さなければ ""), state(次の prev) }
 export function setupProgressNote(prev, snap, now, elapsedSec) {
   const quiet = { note: "", state: prev };
   if (snap.phase === "done") return quiet;  // できたことは、終わりの知らせで出す
-  const changed = prev.phase !== snap.phase || prev.file !== snap.file;
+  const changed = prev.phase !== snap.phase;
   if (!changed && now - prev.at < 60000) return quiet;
-  const state = { phase: snap.phase, file: snap.file, at: now };
+  const state = { phase: snap.phase, at: now };
   if (snap.phase === "start" && changed) return { note: "", state };  // 始めてすぐは出さない
   // [何をしているか, 括弧に添えること]
   const what = {
@@ -320,8 +867,6 @@ export function setupProgressNote(prev, snap, now, elapsedSec) {
     venv: ["仮想環境を作っています", ""],
     packages: ["Python のパッケージを PyPI から入れています", "初めては約 200 MB"],
     packaged: ["Python のパッケージが入りました", ""],
-    model: ["埋め込みモデルを確かめています", ""],
-    download: ["埋め込みモデルを Hugging Face から取得しています", snap.file ?? ""],
   }[snap.phase];
   if (what === undefined) return quiet;
   const [label, detail] = what;
@@ -368,9 +913,33 @@ export async function loadSdk(load, names = SDK_NAMES) {
 // @github/copilot-sdk は commands。どちらの SDK も、知らない方の置き場は読まないので、両方に同じものを置く
 export const joinOptions = (commands) => ({ commands, interaction: { commands } });
 
-// ふつうの(level の無い)session.log は Markdown として表示され、\ の後ろが記号だと \ が消える
-// (E:\src\Proj\.cf が E:\src\Proj.cf と出る)。その \ を二重にする。error の表示はそのまま出るので通さない
-export const escapeMarkdown = (s) => s.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\");
+// ふつうの(level の無い)session.log は Markdown として表示され、\ の後ろが記号だと \ が消える(ws\.cf が ws.cf と
+// 出る)。ただし Copilot CLI 1.0.115 は、ドライブ名で始まる絶対パスだけは \ をそのまま出す(そこで \ を二重にすると、
+// E:\ws\\.cf と 2 つ出る)。どちらの読み方でもそのまま出るように、Windows の絶対パスはコードの囲み(`…`)に入れ
+// (囲みの中は、どの版も文字どおりに出す)、ほかの場所の \ は、これまでどおり二重にする。元からある囲みの中は
+// 触らない。error の表示はそのまま出るので通さない
+// パスの並び: ドライブ名か \\ で始まり、空白・引用符・括弧・全角の句読点と括弧の手前まで。空白 1 つの後ろに、
+// \ を含む続きがあれば(C:\Program Files\x のような、空白を含むパス)、そこまでを 1 つの囲みにする
+// "…" で囲んだパス(コマンドの引数)は、引用符ごと囲みに入れる(Copilot CLI は囲みの両側に空白を出すので、引用符の
+// 内側に囲みを置くと、写したコマンドのパスの前後に空白が入る)
+const PATH_CHAR = "[^\\s`\"'<>|*?()、。「」()]";
+const PATH_START = "(?:[A-Za-z]:[\\\\/]|\\\\\\\\(?=[^\\\\\\s]))";
+const PATH_RUN = new RegExp(
+  `"${PATH_START}[^"\`\\n]*"|(?<![A-Za-z0-9\`])${PATH_START}${PATH_CHAR}*(?: (?=${PATH_CHAR}*\\\\)${PATH_CHAR}+)*`, "g");
+const doubleBackslash = (s) => s.replace(/\\(?=[!-/:-@[-`{-~])/g, "\\\\");
+export function escapeMarkdown(s) {
+  const outside = (text) => {
+    let out = "";
+    let last = 0;
+    for (const m of text.matchAll(PATH_RUN)) {
+      out += doubleBackslash(text.slice(last, m.index)) + "`" + m[0] + "`";
+      last = m.index + m[0].length;
+    }
+    return out + doubleBackslash(text.slice(last));
+  };
+  // 元からあるコードの囲み(ctxf.py の文にある `ctxf.py index` など)は、そのまま残す
+  return s.split(/(`[^`\n]*`)/).map((part, i) => (i % 2 ? part : outside(part))).join("");
+}
 
 // パスを比べられる形にする(\\?\ を外す・/ を \ に・末尾の \ を外す・小文字に)。在る場所なら実体に揃える。空なら ""
 export function pathKey(p) {
@@ -410,7 +979,8 @@ export function wantDialog(env, app = !runsUnderCli(env)) {
 // { tell(文, level), say(文) } を返す。
 // - タイムライン(session.log): level の無い文は Markdown として表示されるので escapeMarkdown を通す。error はそのまま出る
 // - ダイアログ: wantDialog のとき、tell の文のうち error でないものをダイアログにも出す(error はアプリでも表示される)。
-//   say(進み具合)はダイアログにしない。ダイアログは 1 つずつ出す。待たないので、コマンドは先へ進む
+//   say(進み具合)はダイアログにしない。ダイアログは 1 つずつ出す。待たないので、コマンドは先へ進む。
+//   waits はダイアログを出すか、settled() は出したダイアログがすべて閉じるのを待つ(commandHandler が使う)
 // - アプリでダイアログを出せないときは、アプリでも表示される error で出し直す
 export function makeNotifier(getSession, env) {
   const app = !runsUnderCli(env);
@@ -437,7 +1007,34 @@ export function makeNotifier(getSession, env) {
       if (useDialog && level !== "error") queue = queue.then(() => show(message)).catch(() => { });
       return log(message, level);
     },
-    // 出したダイアログがすべて閉じたら解ける(選ぶダイアログを、知らせのダイアログに重ねないため)
-    settled: () => queue,
+    // ダイアログを出す fn を、知らせのダイアログと同じ列に並べて動かし、その結果を返す(先に出したダイアログが
+    // 閉じてから出し、出している間の tell のダイアログは、閉じてから出す。重ねないため)
+    exclusive: (fn) => {
+      const p = queue.then(fn);
+      queue = p.catch(() => { });
+      return p;
+    },
+    waits: useDialog,
+    // 待っている間に足されたダイアログも待つ
+    settled: async () => {
+      for (let q = null; q !== queue;) {
+        q = queue;
+        await q;
+      }
+    },
+  };
+}
+
+// スラッシュコマンドのハンドラー。fn(ctx) は仕事の全体(失敗は onError で知らせる)。
+// GitHub Copilot app は、どのコマンドも待っていないダイアログが開くと、閉じた後も実行中の表示(スピナー)を続け、
+// スラッシュコマンドを使えなくする(m365 の拡張で見つけたこと)。そのため、ダイアログを出すとき(notifier.waits)は、
+// 仕事が終わり、出したダイアログがすべて閉じるまで、コマンドを終えない。
+// ダイアログを出さないとき(Copilot CLI の既定)は、これまでどおり待たずに戻り、仕事は裏で続ける
+export function commandHandler(fn, notifier, onError) {
+  return async (ctx) => {
+    const work = Promise.resolve().then(() => fn(ctx)).catch((err) => onError(err));
+    if (!notifier.waits) return;
+    await work.catch(() => { });
+    await notifier.settled();
   };
 }
