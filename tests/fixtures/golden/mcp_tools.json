@@ -1,19 +1,19 @@
 [
  {
   "name": "search",
-  "description": "Find where something is implemented or documented in this workspace. Searches a local index of the code and design docs by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, text and the other names in the same file. Call it before grep, unless the question already names the exact identifier. Before answering, check the related names that matter. Passages are the nearest matches, not proof that the thing exists: if none shows it, confirm with grep.",
+  "description": "Find where something is implemented or documented. Searches local indexes of code and docs by meaning and keywords; returns ranked passages (source:path:start-end, scope, signature, text, other names in the file). Call it before grep unless the question names the exact identifier. Before answering, check the related names that matter. Passages are nearest matches, not proof: if none shows it, confirm with grep.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "query": {
      "type": "string",
-     "description": "What to find: what the code does, in English, plus identifiers you expect (function, class or file names). Keep the user's non-English terms too."
+     "description": "What the code does, in English, plus identifiers you expect (function, class, file); keep the user's non-English terms too."
     },
     "top_k": {
      "type": "integer",
      "minimum": 1,
      "maximum": 20,
-     "description": "Passages to return (workspace default, usually 8)."
+     "description": "Index default, usually 8."
     },
     "mode": {
      "type": "string",
@@ -22,11 +22,23 @@
       "keyword",
       "semantic"
      ],
-     "description": "Workspace default, usually hybrid."
+     "description": "Index default, usually hybrid."
     },
     "source_id": {
      "type": "string",
      "description": "Limit to one source (see status)."
+    },
+    "directory": {
+     "type": "string",
+     "description": "Relative to the workspace, or absolute."
+    },
+    "directories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "description": "Several directories."
     }
    },
    "required": [
@@ -41,10 +53,48 @@
  },
  {
   "name": "status",
-  "description": "Source names and roots, folders left out of the index, build time. Call it before using source_id or when a source:path does not open.",
+  "description": "Sources (names, roots), folders left out, passage counts, build time. Call before source_id or when a source:path does not open; `directory` for another index.",
   "inputSchema": {
    "type": "object",
-   "properties": {},
+   "properties": {
+    "directory": {
+     "type": "string",
+     "description": "Relative to the workspace, or absolute."
+    }
+   },
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "references",
+  "description": "List indexes under external, with keyword hints for choosing which to search.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Optional English terms or identifiers for keyword hints."
+    },
+    "directory": {
+     "type": "string",
+     "description": "Parent directory; default is workspace/external."
+    },
+    "offset": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Page offset, default 0."
+    },
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 30,
+     "description": "Page size, default 20."
+    }
+   },
    "additionalProperties": false
   },
   "annotations": {

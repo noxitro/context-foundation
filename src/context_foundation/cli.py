@@ -1,6 +1,7 @@
 """コマンドライン: index / search / status / eval / serve / validate / model / copilot / wizard。
 
   ctxf index                    設定(.cf/config.toml)に従って索引を作り直す
+  ctxf auto-index               セッションの始まりに hook が裏で流す差分更新(変わっていなければ何もしない)
   ctxf search "<質問>"          検索する(端末なら人が読む形、そうでなければエージェント向けの形)
   ctxf status                   索引の版・件数・作成日時
   ctxf sources                  検索するフォルダ(設定の [[source]])を見る・替える(--set <フォルダ> ...)
@@ -18,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from . import __version__, command_hint
 from .config import MODES, ConfigError, find_config, load_config
@@ -55,8 +57,8 @@ def _load(args):
                 "Search with grep as usual. Building an index takes minutes; ask the user first.\n")
         else:
             sys.stderr.write(
-                "設定(.cf/config.toml)が見つかりません。作業フォルダで "
-                f"`{command_hint('init <フォルダ> [<フォルダ> ...]')}` と `{command_hint('index')}` を実行するか、"
+                "索引(.cf/index.db)が見つかりません。作業フォルダで "
+                f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` を実行するか、"
                 "--config で場所を指定してください\n")
         raise SystemExit(EXIT_NO_INDEX)
     return load_config(path)
@@ -65,14 +67,62 @@ def _load(args):
 def cmd_index(args) -> int:
     from .embed import ModelUnavailable, download_model, resolve_model
     from .indexer import BuildError, EmbedError, ReplaceError, build_index
+    from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, SourceConfig, apply_overrides, new_config
 
-    cfg = _load(args)
+    if args.workspace and (args.config or os.environ.get("CF_CONFIG")):
+        raise ConfigError("--workspace と --config / CF_CONFIG は同時に使えません")
+    if args.workspace:
+        workspace = Path(args.workspace).resolve()
+        cf = workspace / CONFIG_DIR_NAME
+        path = next((p for p in (cf / CONFIG_FILE_NAME, cf / INDEX_FILE_NAME) if p.is_file()), None)
+    else:
+        path = find_config(args.config)
+        workspace = (Path(path).parent.parent if path and Path(path).parent.name == CONFIG_DIR_NAME
+                     else Path(path).parent if path else Path(os.getcwd()).resolve())
+    overrides = bool(args.folders or args.include is not None or args.exclude is not None or
+                     args.model_dir is not None or args.auto_update is not None or args.settings)
+    if path:
+        cfg = load_config(path)
+        if overrides and not args.reconfigure:
+            raise ConfigError("既存の索引の設定を変更するには --reconfigure を指定してください")
+        if overrides and path.suffix.lower() == ".toml":
+            raise ConfigError("以前の設定を変更するには設定ファイルを編集するか、先に migrate してください")
+        if args.folders:
+            plan = _sources_plan(cfg, args.folders)
+            if isinstance(plan, str):
+                raise ConfigError(plan)
+            keep, add, _removed = plan
+            # 残す source は設定ごと残し、足すものだけを新しく作る(sources --set と同じ決め方)
+            cfg.sources = keep + [SourceConfig(sid, Path(os.path.normpath(cfg.workspace / root))) for sid, root in add]
+    else:
+        if args.config or os.environ.get("CF_CONFIG"):
+            raise ConfigError("指定した設定または索引が見つかりません")
+        cfg = new_config(workspace, args.folders or ["."])
+    if args.include is not None:
+        for source in cfg.sources:
+            source.include = args.include
+    if args.exclude is not None:
+        for source in cfg.sources:
+            source.exclude = args.exclude
+    if args.model_dir is not None:
+        cfg.embedding.model_dir = args.model_dir
+    if args.auto_update is not None:
+        cfg.index.auto_update = args.auto_update
+    if args.settings:
+        cfg = apply_overrides(cfg, args.settings)
+    cfg.cf_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        with (cfg.cf_dir / ".gitignore").open("x", encoding="utf-8") as ignore:
+            ignore.write("*\n")
+    except FileExistsError:
+        pass
     use_embedding = False if args.no_embed else None
     try:
         if args.download and not args.no_embed and cfg.embedding.enabled:
             download_model(resolve_model(cfg.embedding), log=lambda s: print(s, file=sys.stderr))
         result = build_index(cfg, use_embedding=use_embedding, require_embedding=args.require_embedding,
-                             progress=not args.quiet, revision=args.revision, reuse=not args.full)
+                             progress=not args.quiet, revision=args.revision, reuse=not args.full,
+                             snapshot=args.snapshot, replace_snapshot=args.replace_snapshot)
     except ModelUnavailable as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
@@ -98,14 +148,18 @@ def cmd_init(args) -> int:
     """作業フォルダに .cf/config.toml を作る(対話なし。エージェントや .bat から呼ぶ)。"""
     from pathlib import Path
 
-    from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, config_template, linked_sources, source_id_for,
-                         source_root)
+    from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, config_template, linked_sources,
+                         source_id_for, source_root)
 
     # フォルダのリンク・ジャンクションは解決しない(external\Engine のようなジャンクションを、そのパスで書く)
     ws = Path(os.path.abspath(args.workspace or os.getcwd()))
     cfg_path = ws / CONFIG_DIR_NAME / CONFIG_FILE_NAME
+    index_path = ws / CONFIG_DIR_NAME / INDEX_FILE_NAME
     if cfg_path.is_file() and not args.force:
         sys.stderr.write(f"設定がすでにあります: {cfg_path}\n(作り直すなら --force。索引を作るなら `{command_hint('index')}`)\n")
+        return EXIT_USAGE
+    if index_path.is_file():
+        sys.stderr.write(f"索引がすでにあります: {index_path}\n設定を変えるには `{command_hint('index --reconfigure')}` を使ってください\n")
         return EXIT_USAGE
     sources: list[tuple[str, str]] = []
     folders: list[Path] = []
@@ -142,6 +196,93 @@ def cmd_init(args) -> int:
     print(f"次は `{command_hint('index')}` で索引を作ります(大きなコードでは時間がかかります)。")
     print("Perforce を使うなら、.cf を .p4ignore に足してください(索引には、ソースの本文の写しが入ります)。")
     return 0
+
+
+def cmd_migrate(args) -> int:
+    """以前の設定を索引に保存し、設定ファイルをバックアップしてから切り替える。"""
+    import sqlite3
+    from contextlib import closing
+
+    from .autoindex import LOCK_NAME, _release_lock, _take_lock
+    from .config import INDEX_FILE_NAME, _reject_path_link, config_data
+    from .indexer import config_digest
+    from .store import IndexError_, open_readonly, read_meta, readonly_uri
+
+    path = find_config(args.config)
+    if path is None or path.suffix.lower() != ".toml":
+        raise ConfigError("移行する以前の config.toml が見つかりません")
+    _reject_path_link(path.parent)
+    _reject_path_link(path)
+    before = path.read_bytes()
+    cfg = load_config(path, reject_index_links=True)
+    original = cfg.index_path
+    if not original.is_file():
+        raise ConfigError(f"移行する索引がありません: {original}")
+    _reject_path_link(original)
+    if original.stat().st_nlink > 1:
+        raise ConfigError(f"ハードリンクされた索引は移行できません: {original}")
+    lock = cfg.cf_dir / LOCK_NAME
+    if not _take_lock(lock):
+        raise ConfigError(f"別の索引作成か自動更新が動いています: {lock}")
+    temp = None
+    try:
+        if path.read_bytes() != before:
+            raise ConfigError("設定が移行中に変更されました。もう一度実行してください")
+        backup = path.with_name(path.name + ".migrated")
+        number = 1
+        while True:
+            try:
+                with backup.open("xb") as f:
+                    f.write(before)
+                    f.flush()
+                    os.fsync(f.fileno())
+                break
+            except FileExistsError:
+                backup = path.with_name(path.name + f".migrated.{number}")
+                number += 1
+        old_digest = config_digest(cfg)
+        dest = cfg.cf_dir / INDEX_FILE_NAME
+        if original != dest:
+            if os.path.lexists(dest):
+                raise ConfigError(f"移行先の索引がすでにあります: {dest}")
+            temp = dest.with_name(dest.name + f".migrating-{os.getpid()}")
+            fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            with closing(open_readonly(original)) as source, closing(sqlite3.connect(str(temp))) as target:
+                read_meta(source)
+                source.backup(target)
+            cfg.index.path = Path(INDEX_FILE_NAME)
+            target_path = temp
+        else:
+            target_path = original
+        uri = readonly_uri(target_path).replace("?mode=ro", "?mode=rw")
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("BEGIN IMMEDIATE")
+            meta = read_meta(db)
+            data = json.dumps({"version": 1, "data": config_data(cfg)}, ensure_ascii=False)
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('config', ?)", (data,))
+            if original != dest and meta.get("config_digest") == old_digest:
+                db.execute("UPDATE meta SET value = ? WHERE key = 'config_digest'",
+                           (json.dumps(config_digest(cfg)),))
+            db.commit()
+        if temp is not None:
+            os.link(temp, dest)
+            temp.unlink()
+            temp = None
+        if path.read_bytes() != before:
+            raise ConfigError(f"設定が移行中に変更されました。元の設定を残しました: {path}")
+        path.unlink()
+        print(f"設定を索引に移しました: {dest}\n以前の設定の控え: {backup}")
+        if original != dest:
+            print(f"以前の索引は残しています: {original}")
+        return 0
+    except (OSError, sqlite3.Error, IndexError_, ValueError) as e:
+        raise ConfigError(f"設定を移行できませんでした。以前の設定は残しています: {e}") from e
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        _release_lock(lock, False)
 
 
 def _path_key(p) -> str:
@@ -294,18 +435,23 @@ def cmd_sources(args) -> int:
             sys.stdout.write(json.dumps(state, ensure_ascii=False) + "\n")
             return 0
         if not cfg:
-            sys.stderr.write("設定(.cf/config.toml)が見つかりません。"
-                             f"`{command_hint('init <フォルダ> [<フォルダ> ...]')}` で作ります\n")
+            sys.stderr.write("索引(.cf/index.db)が見つかりません。"
+                             f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` で作ります\n")
             return EXIT_NO_INDEX
         print(f"設定: {cfg.config_path}")
         for s in state["sources"]:
             print(f"  source {s['id']}: {s['root']}" + ("" if s["exists"] else "(フォルダがありません)"))
         return 0
     if path is None:
-        sys.stderr.write("設定(.cf/config.toml)が見つかりません。"
-                         f"`{command_hint('init <フォルダ> [<フォルダ> ...]')}` で作ります\n")
+        sys.stderr.write("索引(.cf/index.db)が見つかりません。"
+                         f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` で作ります\n")
         return EXIT_NO_INDEX
     cfg = load_config(path)
+    stored = path.suffix.lower() != ".toml"      # 設定を索引に保存している(設定ファイルは無い)
+    if stored and not args.dry_run:
+        sys.stderr.write("索引に保存された設定は、索引と一緒にだけ替えられます。"
+                         f"`{command_hint('index --reconfigure <フォルダ> [<フォルダ> ...]')}` を使ってください\n")
+        return EXIT_USAGE
     plan = _sources_plan(cfg, args.set)
     if isinstance(plan, str):
         sys.stderr.write(plan + "\n")
@@ -319,8 +465,8 @@ def cmd_sources(args) -> int:
               "keep": [{"id": s.id, "root": source_root(s.root, cfg.workspace)} for s in keep],
               "add": [{"id": sid, "root": root} for sid, root in add],
               "remove": [{"id": s.id, "root": source_root(s.root, cfg.workspace)} for s in remove],
-              "backup": str(backup) if changed else ""}
-    if changed:
+              "backup": str(backup) if changed and not stored else ""}
+    if changed and not stored:
         old_bytes = path.read_bytes()
         # 先頭の BOM(load_config は読み飛ばす)は、付いていれば付けたまま書く
         bom = b"\xef\xbb\xbf" if old_bytes.startswith(b"\xef\xbb\xbf") else b""
@@ -386,6 +532,7 @@ def cmd_search(args) -> int:
 
 
 def cmd_status(args) -> int:
+    from .autoindex import read_state
     from .render import status_agent, status_human
     from .search import Searcher, freshness
     from .store import IndexError_
@@ -399,10 +546,33 @@ def cmd_status(args) -> int:
     except IndexError_ as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_NO_INDEX
+    st["auto_update"] = read_state(cfg)
     if fmt == "json":
         sys.stdout.write(json.dumps(st, ensure_ascii=False, indent=1) + "\n")
     else:
         sys.stdout.write(status_human(st) if fmt == "human" else status_agent(st))
+    return 0
+
+
+def cmd_auto_index(args) -> int:
+    """hook が切り離して始める差分更新。何が起きても 0 で終わる(経過と結果は .cf/auto-index.log と .json)。"""
+    path = None
+    try:
+        from .autoindex import run
+
+        path = find_config(getattr(args, "config", None))
+        if path is None:
+            sys.stderr.write("索引(.cf/index.db)が見つかりません。何もしません\n")
+            return 0
+        run(load_config(path))
+    except BaseException as e:      # 設定の誤りなども、セッションを止めない
+        try:
+            sys.stderr.write(f"自動の差分更新を始められませんでした: {type(e).__name__}: {e}\n")
+            if path is not None:
+                from .autoindex import release_hook_lock
+                release_hook_lock(path.parent)
+        except Exception:
+            pass
     return 0
 
 
@@ -597,6 +767,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="設定がすでにあっても書き直す")
     p.set_defaults(func=cmd_init)
 
+    p = sub.add_parser("migrate", help="以前の設定を索引に移し、config.toml をバックアップする",
+                       allow_abbrev=False)
+    common(p)
+    p.set_defaults(func=cmd_migrate)
+
     p = sub.add_parser("sources", help="検索するフォルダ(設定の [[source]])を見る・替える", allow_abbrev=False)
     common(p)
     p.add_argument("--workspace", help="設定を探し始めるフォルダ(省くと今のフォルダ)")
@@ -606,17 +781,39 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="1 行の JSON で出す")
     p.set_defaults(func=cmd_sources)
 
-    p = sub.add_parser("index",help="索引を作る(前の索引の埋め込みは、変わっていない passage の分を使い回す)",
+    p = sub.add_parser("index", help="索引を作る(設定は索引に保存し、変わっていない passage の埋め込みを使い回す)",
                        allow_abbrev=False)
     common(p)
+    p.add_argument("folders", nargs="*", help="検索対象のフォルダ(新規作成時、省くと作業フォルダ全体)")
+    p.add_argument("--workspace", help="索引を置く作業フォルダ(省くと今のフォルダ)")
+    p.add_argument("--reconfigure", action="store_true", help="既存索引の対象や設定の変更を明示する")
+    p.add_argument("--include", action="append", help="含めるパターン(繰り返せる。全 source に適用)")
+    p.add_argument("--exclude", action="append", help="除外するパターン(繰り返せる。全 source に適用)")
+    p.add_argument("--model-dir", help="手元の埋め込みモデルのフォルダ")
+    auto = p.add_mutually_exclusive_group()
+    auto.add_argument("--auto-update", dest="auto_update", action="store_true", default=None,
+                      help="セッション開始時の自動更新を有効にする")
+    auto.add_argument("--no-auto-update", dest="auto_update", action="store_false",
+                      help="セッション開始時の自動更新を無効にする")
+    p.add_argument("--set", dest="settings", action="append", default=[], metavar="SECTION.KEY=VALUE",
+                   help="保存設定を TOML 値で上書き(繰り返せる。例: --set search.top_k=12、--set \"source.docs.exclude=['**/old/**']\")")
     p.add_argument("--full", action="store_true", help="前の索引の分割と埋め込みも、途中までの埋め込み(.partial)も使い回さず、すべて分け直し、埋め込み直す")
     p.add_argument("--no-embed", action="store_true", help="埋め込みを作らない(keyword だけの索引。前の索引の埋め込みは捨てる)")
     p.add_argument("--download", action="store_true", help="埋め込みモデルが無ければ、先に取得する")
     p.add_argument("--require-embedding", action="store_true", help="モデルが無いとき、keyword だけで作らずに止まる")
     p.add_argument("--revision", default="", help="コーパスの版(コミットやチェンジリストの番号)。索引に記録する")
+    p.add_argument("--snapshot", action="store_true",
+                   help="ソースを後で外せる保存用索引にする(自動更新しない。検索結果は作成時の内容)")
+    p.add_argument("--replace-snapshot", action="store_true",
+                   help="既存の保存用索引を明示して置き換える(ソースが一部だけなら索引も一部になる)")
     p.add_argument("--quiet", action="store_true", help="途中の進み具合を出さない")
     p.add_argument("--json", action="store_true", help="結果(統計と所要時間)を JSON で出す")
     p.set_defaults(func=cmd_index)
+
+    p = sub.add_parser("auto-index", help="差分更新を 1 回流す(セッションの始まりに hook が裏で使う。変わっていなければ何もしない)",
+                       allow_abbrev=False)
+    common(p)
+    p.set_defaults(func=cmd_auto_index)
 
     p = sub.add_parser("search", help="検索する", allow_abbrev=False)
     common(p)

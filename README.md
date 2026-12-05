@@ -47,8 +47,8 @@ copilot plugin marketplace add noxitro/context-foundation
 copilot plugin install context-foundation@context-foundation
 ```
 
-The plugin adds a read-only **MCP server** with two tools, `search` and
-`status`, and a **session-start hook** that tells the agent to search before
+The plugin adds a read-only **MCP server** with `search`, `status`, and
+`references`, and a **session-start hook** that tells the agent to search before
 grepping, only in workspaces that have an index. A **skill**
 (`context-search`) that runs the same search through the command line stays
 as a fallback for when the MCP tools are not available. A Copilot CLI
@@ -85,6 +85,37 @@ the plugin (`/plugin install`) to building the index can be done inside a
 Copilot CLI session.
 Until version 0.2 the skill was the default; why the MCP server replaced it
 is in [docs/copilot.md](docs/copilot.md).
+
+Create an index without a configuration file with
+`ctxf index --workspace <workspace> <source-folder>...`; settings are stored
+inside `.cf/index.db`. Later `index`, `search`, and `status` calls find that
+index from the current directory upward. Use `--config <folder>` to select a
+specific index, or `--reconfigure` with `index` options to change its saved
+settings. Existing `.cf/config.toml` workspaces remain supported; run
+`ctxf migrate --config <workspace>` to back up the TOML file and move its
+settings into the index.
+
+For MCP searches in referenced repositories, pass one path as `directory` or
+several as `directories`. Each uses the nearest `.cf/index.db` or legacy
+`.cf/config.toml` from that directory upward. Only the selected indexes are
+searched; missing ones are reported, not built automatically. Without either
+argument, search uses the session workspace index.
+
+`references` lists the immediate children of `external` (or a specified parent)
+and gives optional keyword hints for choosing among their own indexes. It does
+not load vectors, build indexes, or access a VCS; unmatched indexes may still
+be relevant. Reference-directory junctions are supported, but links in `.cf`
+or its configuration and index paths are not inspected automatically.
+A retained index can be built with
+`ctxf index --snapshot --revision <revision>`. It is not automatically updated,
+and search results are explicitly identified as unverified index-time content
+even when the source is absent. Replacing it requires `--replace-snapshot`;
+restore the entire source first, since an index made from a partial checkout
+omits the remaining files. A pending snapshot or an index whose metadata cannot
+be read is also protected until replacement is explicitly requested. Use a
+commit or changelist rather than just a moving branch name when the original
+version must be restored. Retrieving the source is left to the user or agent;
+no VCS commands are run by the tool.
 
 How to install either way, the first-time setup, and what was verified are in
 [docs/copilot.md](docs/copilot.md).
@@ -199,7 +230,7 @@ beforehand; 80% acceptable answers is the threshold):
   a comparison with grep answers from another day gave 4% and 3% lower, so
   these figures move from day to day.
 - Godot has not been measured again with version 0.4.9.
-- Version 0.4.24 rewrote the texts sent to the agent on every call (the
+- Version 0.5.1 rewrote the texts sent to the agent on every call (the
   session-start hint, the MCP server instructions and the tool descriptions).
   Both rows above were measured with the texts before that rewrite; the
   rewritten texts have not been measured again.
