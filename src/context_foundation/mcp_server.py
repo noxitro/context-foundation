@@ -35,14 +35,20 @@ from .config import MODES, ConfigError, find_config, load_config
 from .render import HARD_MAX_BYTES, status_agent, to_agent
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+# 索引のある作業フォルダでの挨拶。手順は、始めの 1 文(ctxf.py の SESSION_HINT_MCP)・道具の説明・結果の終わりの
+# 文と同じ 2 つの決まりにそろえる: 質問が識別子を名指ししていれば grep が先。答える前に、同じファイルの名前を開き、
+# 足りない分だけ grep する。始めの 1 文を出さないホスト(hook が無い)は、この文だけを読む
 INSTRUCTIONS = (
-    "Call `search` first, before grepping, to find where something is implemented or documented. "
-    "Describe what the code does in English and add identifiers you expect. Pass a referenced directory as "
-    "`directory`, or several as `directories`, to search their nearest .cf indexes. Omit both for the session "
-    "workspace index. To find reference projects, call `references` with the query and follow pagination, then search "
-    "only relevant directories; keyword hints can miss relevant indexes. Search returns ranked passages with "
-    "source:path:start-end and their text, which point you to the right place; before answering, grep the names "
-    "in the passages you rely on to find related code (the other variant, the caller, the next step).")
+    "If the question already names the exact function, class or macro, grep that name first. Otherwise call "
+    "`search` first, before grepping, to find where something is implemented or documented: describe what the "
+    "code does in English, add identifiers you expect, and keep the user's own terms when they are not English. "
+    "Pass a referenced directory as `directory`, or several as `directories`, to search their nearest .cf indexes. "
+    "Omit both for the session workspace index. To find reference projects, call `references` with the query and "
+    "follow pagination, then search only relevant directories; keyword hints can miss relevant indexes. Search "
+    "returns ranked passages with source:path:start-end and their text: use them to find the right place, not as "
+    "the whole answer. Before answering, cover related code (the other variant, the caller, the next step): each "
+    "top passage lists the other names in its file ('same file also has'); open the relevant ones, and grep only "
+    "for what they do not cover.")
 # 索引の無い作業フォルダ(プラグインは利用者ごとに入るので、どの作業フォルダでもサーバーが起動する)での挨拶。
 # 検索を grep より先に呼ぶようには促さない(呼んでも、索引が無いという誤りが返るだけ)
 INSTRUCTIONS_NO_INDEX = "No context-foundation index in this workspace; search with grep."
@@ -60,23 +66,26 @@ TOOLS = [
     {
         "name": "search",
         "description": (
-            "Find where something is implemented or documented. Searches local indexes of the code and design docs "
-            "by meaning and by keywords, and returns ranked passages as source:path:start-end with scope, signature, "
-            "text and the other names in the same file. Call it before grep, unless the question already names the "
-            "exact identifier; then, before answering, check the related names that matter."),
+            "Find where something is implemented or documented. Searches local indexes of code and docs by meaning "
+            "and keywords; returns ranked passages (source:path:start-end, scope, signature, text, other "
+            "names in the file). Call it before grep unless the question names the exact identifier. Before "
+            "answering, check the related names that matter. Passages are nearest matches, not proof: if none shows "
+            "it, confirm with grep."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string",
-                          "description": ("What to find: what the code does, in English, plus identifiers you "
-                                          "expect (function, class or file names).")},
-                "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "description": "Passages to return (8)."},
-                "mode": {"type": "string", "enum": list(MODES), "description": "Default hybrid."},
+                          "description": ("What the code does, in English, plus identifiers you expect (function, "
+                                          "class, file); keep the user's non-English terms too.")},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 20,
+                          "description": "Index default, usually 8."},
+                "mode": {"type": "string", "enum": list(MODES),
+                         "description": "Index default, usually hybrid."},
                 "source_id": {"type": "string", "description": "Limit to one source (see status)."},
                 "directory": {"type": "string",
-                              "description": "Target directory (relative to the workspace, or absolute)."},
+                              "description": "Relative to the workspace, or absolute."},
                 "directories": {"type": "array", "items": {"type": "string"}, "minItems": 1,
-                                "description": "Several target directories."},
+                                "description": "Several directories."},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -85,12 +94,13 @@ TOOLS = [
     },
     {
         "name": "status",
-        "description": "Index version, sources, passage counts and build time; pass `directory` for another index.",
+        "description": ("Sources (names, roots), folders left out, passage counts, build time. Call before "
+                        "source_id or when a source:path does not open; `directory` for another index."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "directory": {"type": "string",
-                              "description": "Target directory (relative to the workspace, or absolute)."},
+                              "description": "Relative to the workspace, or absolute."},
             },
             "additionalProperties": False,
         },
@@ -403,7 +413,7 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
         # 道具の定義の enum を確かめないホストもある。エージェントが読む誤りの文は、英語で返す
         if mode not in (None, "") and mode not in MODES:
             return True, (f"`mode` must be one of {', '.join(MODES)} (got {short_repr(mode)}). "
-                          "Omit it to use the workspace default.")
+                          "Omit it to use the index default.")
         source = args.get("source_id")
         # 文字列でない値(配列など)を黙って捨てると、絞れたつもりで、全部の source の結果を読むことになる
         if source is not None and not isinstance(source, str):
