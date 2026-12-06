@@ -888,6 +888,124 @@ export function setupFailureMessage(code, out, log) {
   }
 }
 
+// ---- セッションの始めの自動の更新(0.5.2 から) ----
+// hook(ctxf.py session-hint)が切り離して始める ctxf.py auto-index は、.cf\auto-index.json に様子を書く
+// (state: running か done。書き直すと決まったら phase: updating と reason。終わったら result・message・seconds)。
+// 拡張はそれを数秒おきに読み、更新の始まり・進み具合・終わりを画面に出す。
+export const AUTO_POLL_MS = 2000;
+// hook が動いてから(autoAnchor)、更新が現れるのを待つ長さ(現れなければ、何も出さずにやめる。自動の更新を
+// 切ってある・ほかのセッションの更新が動いている、など)
+export const AUTO_WAIT_MS = 60000;
+// 起点より少し前に書かれた結果も、この長さの内なら、このセッションのものとして知らせる(時計の差の分)
+export const AUTO_FRESH_MS = 5000;
+
+// hook が見る索引の .cf(作業フォルダから親へさかのぼって、最初の .cf\index.db。ctxf.py の find_index と同じ)。無ければ ""
+export function autoIndexDir(cwd) {
+  if (!cwd) return "";
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    if (isFile(join(d, ".cf", "index.db"))) return join(d, ".cf");
+    if (dirname(d) === d) return "";
+  }
+}
+
+// 見回りの待ちの起点(ms)。hook が動いた時刻: sessionStart の hook.start か、無ければ最初の user.message。
+// Copilot CLI の対話の画面は、sessionStart の hook を、起動したときではなく最初の依頼を送ったときに動かす
+// (1.0.122 で確かめた)。まだ無ければ null(起点が来るまでは、待ちを打ち切らない)
+export function autoAnchor(events) {
+  let message = null;
+  for (const e of events ?? []) {
+    const t = Date.parse(e?.timestamp ?? "");
+    if (!Number.isFinite(t)) continue;
+    if (e.type === "hook.start" && e.data?.hookType === "sessionStart") return t;
+    if (e.type === "user.message" && message === null) message = t;
+  }
+  return message;
+}
+
+// auto-index.json の中身。読めなければ null(書き換えの途中など)
+export function autoStateOf(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+// auto-index.log の進み具合。行の頭の時刻([12:34:56] )を外してから、parseProgress で読む
+export const parseAutoProgress = (text) => parseProgress((text ?? "").replace(/^\[\d\d:\d\d:\d\d\] /gm, ""));
+
+// "2026-12-07T10:00:00+0900"(Python の %z)を ms に。読めなければ null
+export function autoStartedAt(s) {
+  const t = Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
+  return Number.isFinite(t) ? t : null;
+}
+
+const endPeriod = (s) => {
+  const t = String(s ?? "").trim();
+  return !t || /[。.]$/.test(t) ? t : `${t}。`;
+};
+
+// 1 回分の見回り。prev は前に返した state(初めは {})。input は
+//   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), now,
+//     since: 待ちの起点(autoAnchor。まだ無ければ Infinity: 打ち切らず、走っている更新だけを拾う),
+//     alive: pid を受け取り、生きていれば true・いなければ false・分からなければ null を返す関数,
+//     log: auto-index.log の中身(更新中のときだけ要る), logPath }
+// { notes: [{ text, level }](level は "" か "warning"), state, stop(見回りをやめるか) } を返す。
+// 出すのは: 書き直しが始まったとき・その進み具合(/context-index と同じ間隔)・終わったとき(確かめだけで
+// 済んだときも、その 1 行)。走っていない古い様子と、終わってから時間のたった様子は、出さない
+export function autoIndexStep(prev, input) {
+  const { st, mtime = 0, now, since, alive, log = "", logPath = "" } = input;
+  const seen = Boolean(prev.seen);
+  const notes = [];
+  const wait = (state = prev) => ({ notes, state, stop: !state.seen && now - since > AUTO_WAIT_MS });
+  if (st?.state === "running") {
+    const live = typeof st.pid === "number" ? alive(st.pid) : null;
+    if (live === false) {
+      if (!seen) return wait();          // 前に止まった更新の跡。このセッションのものではない
+      notes.push({
+        text: "context-foundation: 索引の自動の更新が、終わる前に止まりました(前の索引のままです)。" +
+          `次のセッションの始めに、もう一度確かめます。ログ: ${logPath}`,
+        level: "warning",
+      });
+      return { notes, state: prev, stop: true };
+    }
+    const state = { ...prev, seen: true };
+    if (st.phase === "updating") {
+      if (!prev.updating) {
+        state.updating = true;
+        state.t0 = autoStartedAt(st.started) ?? now;
+        state.progress = {};
+        notes.push({
+          text: `context-foundation: 索引を自動で更新しています。${endPeriod(st.reason || "ファイルが変わりました")}` +
+            `終わるまでは、前の索引で検索します。終わったら知らせます。ログ: ${logPath}`,
+          level: "",
+        });
+      } else {
+        const r = progressNote(prev.progress ?? {}, parseAutoProgress(log), now, Math.round((now - prev.t0) / 1000));
+        state.progress = r.state;
+        if (r.note) notes.push({ text: r.note, level: "" });
+      }
+    }
+    return { notes, state, stop: false };
+  }
+  if (st?.state === "done" && (seen || mtime >= since - AUTO_FRESH_MS)) {
+    const sec = typeof st.seconds === "number" ? `${st.seconds} 秒` : "";
+    const msg = endPeriod(st.message);
+    const text = {
+      updated: `索引の自動の更新が終わりました(${sec})。${msg}次の検索から、新しい索引を使います`,
+      // 変わったファイルが無いときは「最新」。保存用索引で飛ばしたときなどは、わけだけを出す
+      skipped: /^変わったファイルはありません/.test(msg) ? `索引は最新です(確かめに ${sec})。${msg}` : `索引の自動の更新はしませんでした。${msg}`,
+      busy: `索引の自動の更新はしませんでした。${msg}`,
+    }[st.result];
+    notes.push(text
+      ? { text: `context-foundation: ${text}`, level: "" }
+      : { text: `context-foundation: 索引の自動の更新が止まりました。${msg}検索は前の索引のままです。ログ: ${logPath}`, level: "warning" });
+    return { notes, state: { ...prev, seen: true }, stop: true };
+  }
+  return wait();
+}
+
 // 拡張の SDK の名前。ホストが、この名前の import を自分の同梱の SDK に向ける。Copilot CLI 1.0.113 から
 // @microsoft/copilot-sdk になった(1.0.112 まで と GitHub Copilot app のランタイム 1.0.106-8 は @github/copilot-sdk)。
 // どちらか一方の名前しか向けないので、新しい名前から順に試す
@@ -976,7 +1094,7 @@ export function wantDialog(env, app = !runsUnderCli(env)) {
 }
 
 // 利用者に見せる文の出し方。getSession は拡張のセッション(joinSession の戻り値)を返す関数、env は process.env。
-// { tell(文, level), say(文) } を返す。
+// { tell(文, level), say(文, level) } を返す。
 // - タイムライン(session.log): level の無い文は Markdown として表示されるので escapeMarkdown を通す。error はそのまま出る
 // - ダイアログ: wantDialog のとき、tell の文のうち error でないものをダイアログにも出す(error はアプリでも表示される)。
 //   say(進み具合)はダイアログにしない。ダイアログは 1 つずつ出す。待たないので、コマンドは先へ進む。
@@ -1002,7 +1120,8 @@ export function makeNotifier(getSession, env) {
     if (app) await log(`${message}\n(${why})`, "error");
   };
   return {
-    say: (message) => log(message),
+    // level を渡せば、その重さで出す(ダイアログにはしない。コマンドの外から出す知らせにも使う)
+    say: (message, level) => log(message, level),
     tell: (message, level) => {
       if (useDialog && level !== "error") queue = queue.then(() => show(message)).catch(() => { });
       return log(message, level);

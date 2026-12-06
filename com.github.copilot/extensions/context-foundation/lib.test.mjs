@@ -13,6 +13,7 @@ import {
   askOneOf, CHANGE_YES, changeConfirmText, changedText, computeName, embedNote, embeddingLines, folderDefaults, folderPrompt, INDEX_BUILD, INDEX_CANCEL,
   INDEX_FOLDERS, INDEX_FULL, INDEX_UPDATE, INDEX_YES, indexConfirmText, indexMenuChoices, indexMenuText, indexState, MENU_RETRY, menuSchema, pickedAction,
   folderArgs, sourcesLine, sourcesPlan,
+  AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -670,8 +671,9 @@ test("makeNotifier: SDK の場所が分からなければアプリとみなし�
   await n.tell("できました C:\\w\\.cf");
   await n.tell("だめでした", "error");
   await n.say("進み具合");
+  await n.say("止まりました", "warning");
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(logs, [["できました `C:\\w\\.cf`", ""], ["だめでした", "error"], ["進み具合", ""]]);
+  assert.deepEqual(logs, [["できました `C:\\w\\.cf`", ""], ["だめでした", "error"], ["進み具合", ""], ["止まりました", "warning"]]);
   assert.deepEqual(dialogs, ["できました `C:\\w\\.cf`"]);
 });
 
@@ -835,4 +837,121 @@ test("modelUseResult は model use の終了コードと result: の行で決め
   assert.equal(modelUseResult(0, "").state, "error");
   assert.equal(modelUseResult(1, "result: saved\n").state, "error");
   assert.equal(modelUseResult(null, "").detail, "終了コード null");
+});
+
+// ---- セッションの始めの自動の更新の知らせ ----
+
+const T = 1_800_000_000_000;
+const step = (prev, over) => autoIndexStep(prev, {
+  st: null, mtime: 0, now: T, since: T - 4000, alive: () => true, log: "", logPath: "L", ...over,
+});
+const texts = (r) => r.notes.map((n) => [n.text, n.level]);
+
+test("autoIndexDir: 作業フォルダから親へ、最初の .cf\\index.db の .cf(ctxf.py の find_index と同じ)", () => {
+  const root = tree();
+  try {
+    writeFileSync(join(root, "indexed", ".cf", "index.db"), "");
+    assert.equal(autoIndexDir(join(root, "indexed", "deep", "er")), join(root, "indexed", ".cf"));
+    assert.equal(autoIndexDir(join(root, "ws")), "");          // config.toml だけでは、hook は何も始めない
+    assert.equal(autoIndexDir(""), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("autoStateOf と autoStartedAt と parseAutoProgress", () => {
+  assert.deepEqual(autoStateOf('{"state":"done"}'), { state: "done" });
+  assert.equal(autoStateOf("{"), null);
+  assert.equal(autoStateOf("[1]"), null);
+  assert.equal(autoStartedAt("2026-12-07T10:00:00+0900"), Date.parse("2026-12-07T01:00:00Z"));
+  assert.equal(autoStartedAt("x"), null);
+  const log = "[10:00:00] 自動の差分更新を始めます: x\n  埋め込み中: 1,000 / 4,000 passage\n[10:00:05] 取り込みと分割: 3 ファイル / 9 行 / 4,000 passage\n";
+  assert.deepEqual(parseAutoProgress(log), { phase: "ingested", files: 3, passages: 4000 });
+  assert.deepEqual(parseAutoProgress("  埋め込み中: 1,000 / 4,000 passage"), { phase: "embed", done: 1000, total: 4000, eta: null });
+});
+
+test("autoIndexStep: 確かめだけで済んだら、最新だと 1 行出してやめる", () => {
+  const running = step({}, { st: { state: "running", pid: 5, started: "2026-12-07T10:00:00+0900" }, mtime: T });
+  assert.deepEqual(running.notes, []);                         // 確かめの間は出さない(すぐ終わるため)
+  assert.equal(running.stop, false);
+  const done = step(running.state, {
+    st: { state: "done", result: "skipped", seconds: 0.1, message: "変わったファイルはありません(1,212 ファイルを確かめました)" }, mtime: T,
+  });
+  assert.deepEqual(texts(done), [["context-foundation: 索引は最新です(確かめに 0.1 秒)。変わったファイルはありません(1,212 ファイルを確かめました)。", ""]]);
+  assert.equal(done.stop, true);
+});
+
+test("autoIndexStep: 書き直しの始まり・進み具合・終わりを出す", () => {
+  const st = { state: "running", pid: 5, started: new Date(T - 20000).toISOString(), phase: "updating", reason: "変わったファイルがあります(src:a.cpp など)" };
+  const a = step({}, { st });
+  assert.deepEqual(texts(a), [["context-foundation: 索引を自動で更新しています。変わったファイルがあります(src:a.cpp など)。" +
+    "終わるまでは、前の索引で検索します。終わったら知らせます。ログ: L", ""]]);
+  // 同じ様子なら繰り返さない。埋め込みが進めば、/context-index と同じ形で出す
+  const b = step(a.state, { st, now: T + 2000, log: "  埋め込み中: 100 / 1,000 passage" });
+  assert.deepEqual(texts(b), [["context-foundation: 埋め込みを計算しています 100/1,000 passage(10%、22 秒)", ""]]);
+  const c = step(b.state, { st, now: T + 4000, log: "  埋め込み中: 150 / 1,000 passage" });
+  assert.deepEqual(c.notes, []);
+  const d = step(c.state, {
+    st: { state: "done", result: "updated", seconds: 31.5, phase: "updating", message: "変わったファイルがあります(src:a.cpp など)。720 ファイル(分け直し 1・埋め込み 3 passage)で作り直しました" },
+    now: T + 90000, mtime: T + 90000,
+  });
+  assert.deepEqual(texts(d), [["context-foundation: 索引の自動の更新が終わりました(31.5 秒)。変わったファイルがあります(src:a.cpp など)。" +
+    "720 ファイル(分け直し 1・埋め込み 3 passage)で作り直しました。次の検索から、新しい索引を使います", ""]]);
+  assert.equal(d.stop, true);
+});
+
+test("autoIndexStep: 止まった・手動の索引づくりと重なった・保存用索引は、そう出す", () => {
+  const failed = step({}, { st: { state: "done", result: "failed", seconds: 2, message: "モデルを読めません(前の索引は変更していません)" }, mtime: T });
+  assert.deepEqual(texts(failed), [["context-foundation: 索引の自動の更新が止まりました。モデルを読めません(前の索引は変更していません)。検索は前の索引のままです。ログ: L", "warning"]]);
+  const busy = step({}, { st: { state: "done", result: "busy", message: "手動の索引づくり(pid 9)が動いていたので、始めませんでした" }, mtime: T });
+  assert.deepEqual(texts(busy), [["context-foundation: 索引の自動の更新はしませんでした。手動の索引づくり(pid 9)が動いていたので、始めませんでした。", ""]]);
+  const snap = step({}, { st: { state: "done", result: "skipped", seconds: 0, message: "保存用索引は自動更新しません。更新するときは明示的に索引を作ってください" }, mtime: T });
+  assert.match(snap.notes[0].text, /^context-foundation: 索引の自動の更新はしませんでした。保存用索引は/);
+  // 見ていた更新の pid が消えたら、終わる前に止まったと出す
+  const seen = step({}, { st: { state: "running", pid: 5, phase: "updating", reason: "r" } }).state;
+  const gone = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false });
+  assert.equal(gone.notes[0].level, "warning");
+  assert.match(gone.notes[0].text, /終わる前に止まりました/);
+  assert.equal(gone.stop, true);
+});
+
+test("autoIndexStep: 古い様子は出さず、更新が現れなければ黙ってやめる", () => {
+  // 前のセッションの結果(終わってから時間がたった)は、このセッションのものではない
+  const old = step({}, { st: { state: "done", result: "skipped", message: "m" }, mtime: T - 4000 - AUTO_FRESH_MS - 1 });
+  assert.deepEqual(old.notes, []);
+  assert.equal(old.stop, false);
+  // 拡張が加わる少し前に終わった結果は、出す
+  assert.equal(step({}, { st: { state: "done", result: "skipped", message: "m" }, mtime: T - 4000 - AUTO_FRESH_MS }).notes.length, 1);
+  // 走っていたまま止まった跡(pid がいない)は、見ていなければ出さない
+  const stale = step({}, { st: { state: "running", pid: 5 }, alive: () => false });
+  assert.deepEqual(stale.notes, []);
+  assert.equal(stale.stop, false);
+  // 待つ長さを過ぎたら、やめる。見はじめた後なら、待つ長さを過ぎても続ける
+  assert.equal(step({}, { now: T - 4000 + AUTO_WAIT_MS + 1 }).stop, true);
+  assert.equal(step({ seen: true }, { now: T - 4000 + AUTO_WAIT_MS + 1 }).stop, false);
+  // pid の生死が分からなければ、走っているとみなす
+  assert.equal(step({}, { st: { state: "running", pid: 5, phase: "updating" }, alive: () => null }).notes.length, 1);
+});
+
+test("autoAnchor: sessionStart の hook.start の時刻。無ければ最初の user.message。どちらも無ければ null", () => {
+  const ev = (type, iso, data = {}) => ({ type, timestamp: iso, data });
+  assert.equal(autoAnchor([ev("session.start", "2026-12-07T00:00:00Z")]), null);
+  assert.equal(autoAnchor([ev("session.start", "2026-12-07T00:00:00Z"), ev("user.message", "2026-12-07T00:03:00Z"),
+    ev("user.message", "2026-12-07T00:05:00Z")]), Date.parse("2026-12-07T00:03:00Z"));
+  assert.equal(autoAnchor([ev("user.message", "2026-12-07T00:03:00Z"), ev("hook.start", "2026-12-07T00:03:01Z", { hookType: "preToolUse" }),
+    ev("hook.start", "2026-12-07T00:03:02Z", { hookType: "sessionStart" })]), Date.parse("2026-12-07T00:03:02Z"));
+  assert.equal(autoAnchor([ev("user.message", "x")]), null);
+  assert.equal(autoAnchor(undefined), null);
+});
+
+test("autoIndexStep: hook がまだ動いていない(起点が無い)間は、打ち切らず、終わった結果も拾わない", () => {
+  const before = { since: Infinity, now: T + 10 * AUTO_WAIT_MS };
+  // 起動してから長くたっても、待ち続ける
+  assert.equal(step({}, before).stop, false);
+  // ほかのセッションの、終わったばかりの結果は拾わない(このセッションの hook は、まだこれから)
+  const other = step({}, { ...before, st: { state: "done", result: "skipped", message: "m" }, mtime: before.now });
+  assert.deepEqual(other.notes, []);
+  assert.equal(other.stop, false);
+  // 走っている更新は拾う(ほかのセッションが始めたものでも、索引は今まさに書き直されている)
+  assert.equal(step({}, { ...before, st: { state: "running", pid: 5, phase: "updating", reason: "r" } }).notes.length, 1);
 });

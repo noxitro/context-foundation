@@ -664,7 +664,9 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
   セッションには、検索の道具は出ません
 - セッションを始めると、索引のある作業フォルダでは、索引の差分更新が裏で
   自動に流れます(0.5.0 から)。変わったファイルが無ければ、索引は書き直し
-  ません。自動の更新の結果は `status` に出ます。要らないときは、
+  ません。自動の更新の結果は `status` に出ます。Copilot CLI では、書き直しの
+  始まり・進み具合・終わりがタイムラインにも出ます(0.5.2 から。GitHub
+  Copilot app では出ません)。要らないときは、
   `index --reconfigure --no-auto-update` で自動更新を切れます
   ([docs/copilot.md](docs/copilot.md) の「セッションの始めの自動の更新」)
 - 検索の道具が出ない・効かないときは、[docs/copilot.md](docs/copilot.md)

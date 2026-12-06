@@ -132,6 +132,30 @@ def test_unchanged_corpus_is_not_rewritten(built, auto_on):
     assert not list((ws / ".cf").glob("index.db.tmp-*"))
 
 
+def test_updating_phase_is_written_before_the_rebuild(built, auto_on, monkeypatch, capsys):
+    """書き直すと決まったら、終わる前に phase と理由を書く(Copilot CLI の拡張が「更新中」と出す)。
+    確かめだけで済むときは書かない。書き直しの進み具合もログ(標準エラー)に出す。"""
+    ws, cfg, corpus = built
+    seen = {}
+    real = autoindex._update
+
+    def spy(c, reason):
+        seen.update(json.loads(autoindex.state_path(c).read_text(encoding="utf-8")))
+        return real(c, reason)
+
+    monkeypatch.setattr(autoindex, "_update", spy)
+    _edit(corpus)
+    assert autoindex.run(cfg) == "updated"
+    assert seen["state"] == "running" and seen["phase"] == "updating" and seen["reason"].startswith(
+        ("変わったファイル", "増えたファイル", "消えたファイル"))
+    assert "取り込み中:" in capsys.readouterr().err
+    done = json.loads(autoindex.state_path(cfg).read_text(encoding="utf-8"))
+    assert done["state"] == "done" and done["result"] == "updated" and done["phase"] == "updating"
+
+    assert autoindex.run(cfg) == "skipped"
+    assert "phase" not in json.loads(autoindex.state_path(cfg).read_text(encoding="utf-8"))
+
+
 def test_snapshot_is_not_rebuilt_when_a_source_is_removed(tmp_path, corpus_copy, auto_on):
     ws = tmp_path / "ws"
     _build(ws, corpus_copy, snapshot=True, revision="branch-42")

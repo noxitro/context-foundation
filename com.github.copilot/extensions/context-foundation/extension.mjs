@@ -26,11 +26,15 @@
 //     ダイアログを出すとき(GitHub Copilot app)は、終わって結果のダイアログを閉じるまで、コマンドを終えない。
 //     索引づくりと用意は、同時には動かさない(用意は、索引づくりが使う仮想環境を作り直すことがある)。
 //
+// セッションの始めの自動の更新の知らせ(0.5.2 から。コマンドではない)
+//     hook が裏で始める索引の差分更新(.cf\auto-index.json)を数秒おきに見て、書き直しが始まったとき・
+//     その進み具合・終わったとき(確かめだけで済んだときも 1 行)を、タイムラインに出す(watchAutoIndex)。
+//
 // 拡張は Copilot CLI の実験的機能で、実験的機能を有効にしたとき(--experimental か /settings experimental on。
 // 1.0.114 で確かめた)か、機能フラグ EXTENSIONS を有効にしたとき(1.0.112・1.0.113 で確かめた)だけ読み込まれる。
 // SDK は、ホストの版で名前が違う(lib.mjs の SDK_NAMES)ので、静的な import にせず、名前を順に試して読む。
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -42,6 +46,7 @@ import {
   AFTER_SETUP_NO, AFTER_SETUP_YES, askOneOf, CHANGE_YES, changeConfirmText, changedText, computeName, embedNote, folderDefaults, folderPrompt,
   INDEX_BUILD, INDEX_CANCEL, INDEX_FULL, INDEX_NO, INDEX_UPDATE, INDEX_YES, indexConfirmText, indexMenuChoices, indexMenuText, indexState,
   folderArgs, logTail, MENU_RETRY, menuSchema, pickedAction, sourcesPlan,
+  AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStateOf,
 } from "./lib.mjs";
 
 const { joinSession } = await loadSdk((name) => import(name));
@@ -569,3 +574,63 @@ const commands = [
   },
 ];
 const session = await joinSession(joinOptions(commands));
+
+// pid のプロセスが生きているか。分からなければ null(Windows でも、kill の 0 は有無を確かめるだけ)
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM" ? true : err?.code === "ESRCH" ? false : null;
+  }
+}
+
+// 見回りの待ちは、プロセスを引き止めない(unref。ホストとのつながりがある間は、そのまま動く。
+// 偽の SDK で拡張を動かすスモークテストは、コマンドが終われば終わる)
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
+
+// セッションの始めの自動の更新(hook が切り離して始める ctxf.py auto-index)を見て、書き直しの始まり・進み具合・
+// 終わりを画面に出す(0.5.2 から。lib.mjs の autoIndexStep)。タイムラインにだけ出し、ダイアログにはしない
+// (GitHub Copilot app では、コマンドの外で開いたダイアログが、スラッシュコマンドを使えなくするため。アプリは
+// info と warning を出さないので、アプリでは見えない)。hook が動いてから(対話の画面では、最初の依頼を送ったとき)
+// 1 分のうちに更新が現れなければ、何も出さずにやめる
+async function watchAutoIndex() {
+  if (process.env.CF_AUTO_INDEX === "0") return;
+  let cf = "";
+  let anchor = null;      // hook が動いた時刻(lib.mjs の autoAnchor)
+  let prev = {};
+  for (;;) {
+    await sleep(AUTO_POLL_MS);
+    const now = Date.now();
+    if (!cf || anchor === null) {
+      // 作業フォルダと hook の時刻は、セッションの出来事から読む(拡張はプラグインのフォルダで動く)
+      const events = await session.getEvents().catch(() => []);
+      anchor = autoAnchor(events);
+      if (!cf) {
+        const cwd = lastCwd(events);
+        if (!cwd) {
+          if (anchor !== null && now - anchor > AUTO_WAIT_MS) return;
+          continue;
+        }
+        cf = autoIndexDir(cwd);
+        if (!cf) return;               // 索引が無い作業フォルダでは、hook は何も始めない
+      }
+    }
+    const file = join(cf, "auto-index.json");
+    const logPath = join(cf, "auto-index.log");
+    let mtime = 0;
+    try {
+      mtime = statSync(file).mtimeMs;
+    } catch {
+      // まだ無い
+    }
+    const r = autoIndexStep(prev, {
+      st: autoStateOf(readText(file)), mtime, now, since: anchor ?? Infinity, alive: pidAlive,
+      log: prev.updating ? readText(logPath) : "", logPath,
+    });
+    for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
+    prev = r.state;
+    if (r.stop) return;
+  }
+}
+watchAutoIndex().catch(() => { });
