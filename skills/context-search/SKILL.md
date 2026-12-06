@@ -1,17 +1,29 @@
 ---
 name: context-search
-description: Use first when you must find WHERE something is implemented or documented but do not know its name or file - the question uses another engine's or library's term, a plain-language or Japanese description ("which part handles X", "X に相当する処理はどこ"), or asks for the design doc behind some code. Searches a local index of the code and design docs by meaning and keywords, and returns ranked passages with path and line range. Needs a .cf folder (index) in the workspace. Not when you already know the identifier (where is Foo::Bar defined or used) - use grep or a reference index for that.
+description: Use first when you must find WHERE something is implemented or documented but do not know its name or file - the question uses another engine's or library's term, a plain-language or Japanese description ("which part handles X", "X に相当する処理はどこ"), or asks for the design doc behind some code. Searches local indexes of code and design docs by meaning and keywords, and returns ranked passages with path and line range. Needs a .cf folder (index) in the workspace or referenced directory. Not when you already know the identifier (where is Foo::Bar defined or used) - use grep or a reference index for that.
 ---
 
 # context-search
 
-Run it in PowerShell from the workspace, as a command of its own (nothing
-chained with `;`, `|` or `&&`):
+When the context-foundation MCP tools are available, use `search`. For a
+specific referenced directory, pass it as `directory`; for multiple directories,
+pass `directories`. Each uses the nearest `.cf` from that directory upward.
+To choose among reference projects, call `references` with the question,
+follow its pagination, and search only the relevant directories. Keyword hints
+can miss relevant indexes; they are not a relevance guarantee. If the selected
+index is missing, do not silently substitute the workspace index.
+
+When MCP is unavailable, run the CLI in PowerShell from the workspace, as a
+command of its own (nothing chained with `;`, `|` or `&&`):
 
 ```powershell
 python -I "<base directory of this skill>\ctxf.py" search "<question>"
 ```
 
+- To search a referenced index instead, add `--config "<folder containing .cf>"`
+  or pass its `.cf\index.db` directly. Legacy `.cf\config.toml` also works.
+  Unlike MCP's `directory`, `--config`
+  does not search parent folders. Search multiple indexes in separate calls.
 - `<base directory of this skill>`: the absolute path of the folder that
   holds this file (shown with this skill as its base directory). `ctxf.py`
   is directly in that folder: append the file name to that path as it is,
@@ -42,6 +54,9 @@ python -I "<base directory of this skill>\ctxf.py" search "<question>"
   it to check the current lines. `[file no longer exists]` means it was
   deleted; its text is not shown, do not cite it. Files added after
   indexing are not searched: grep for those
+- A snapshot's passages are from the recorded index version. Report that
+  revision and do not assume the current source exists or matches; restore
+  and verify it separately when current source is needed
 - `note:` lines say what the tool did with the query (for example, the
   glossary terms it added) or why it fell back to keyword search
 - `source` is an alias, not a folder name. A `roots:` line names the
@@ -82,9 +97,10 @@ before running one, say what it does, and run it only after they agree.
   folders outside the workspace, then asks to confirm): it builds
   the index in the background without calling the model (it needs
   extensions, an experimental feature of Copilot CLI:
-  `/settings experimental on`). Without it, the commands
-  are `python -I "<...>\ctxf.py" init "<folder>" "<folder>"`, then
-  `python -I "<...>\ctxf.py" index`, in the workspace. The first index of
+  `/settings experimental on`). Without it, run
+  `python -I "<...>\ctxf.py" index "<folder>" "<folder>"` in the workspace.
+  Existing `.cf\config.toml` workspaces can be migrated with
+  `python -I "<...>\ctxf.py" migrate`. The first index of
   a large codebase takes tens of minutes (about 30 minutes for 8,000
   files); suggest the user run them in their own terminal. Later runs
   (`/context-index`, then "更新する") reuse the embeddings of unchanged

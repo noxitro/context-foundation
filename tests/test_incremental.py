@@ -18,7 +18,7 @@ import pytest
 
 from context_foundation.cli import main as cli_main
 from context_foundation.config import load_config
-from context_foundation.indexer import build_index
+from context_foundation.indexer import BuildError, build_index
 from context_foundation.search import Searcher
 from context_foundation.store import IndexError_, load_meta, load_vectors, open_readonly, read_meta, unpack_text
 
@@ -153,10 +153,13 @@ def test_rebuild_over_unreadable_index(tmp_path, corpus_copy, damage):
         other.write_bytes(b"x")
         os.replace(other, dest)                       # 開いたままなら、Windows ではここで断られる
         dest.write_bytes(damaged)
-        _build(tmp_path, corpus_copy)
+        with pytest.raises(BuildError, match="--replace-snapshot"):
+            _build(tmp_path, corpus_copy)
+        assert dest.read_bytes() == damaged
+        _build(tmp_path, corpus_copy, replace_snapshot=True)
         assert load_meta(dest)["embedding"]
         dest.write_bytes(damaged)
-        _build(tmp_path, corpus_copy, use_embedding=False)
+        _build(tmp_path, corpus_copy, use_embedding=False, replace_snapshot=True)
         assert load_meta(dest)["embedding"] is None
     finally:
         gc.enable()

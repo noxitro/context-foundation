@@ -27,27 +27,33 @@ export function lastCwd(events) {
   return cwd;
 }
 
-// 設定ファイル(config.toml)のパス。無ければ ""。ctxf.py の find_config と同じ探し方で、MCP サーバーや検索と
-// 同じ設定を選ぶ: 環境変数 CF_CONFIG があればそれ(ファイルか、config.toml か .cf\config.toml を持つフォルダ。
-// 指す先に無ければ例外)、無ければ作業フォルダから親へさかのぼって、最初の .cf\config.toml
+// 設定の場所のパス。無ければ ""。設定は、索引(.cf\index.db。設定を索引に持つ)か、従来の設定ファイル(config.toml)。
+// ctxf.py の find_config と同じ探し方で、MCP サーバーや検索と同じものを選ぶ: 環境変数 CF_CONFIG があればそれ
+// (ファイルか、config.toml・index.db・.cf\config.toml・.cf\index.db を持つフォルダ。指す先に無ければ例外)、
+// 無ければ作業フォルダから親へさかのぼって、最初の .cf\config.toml か .cf\index.db(同じ .cf にあれば config.toml が先)
 export function findConfig(start, env = {}) {
   const explicit = env.CF_CONFIG;
   if (explicit) {
     const p = resolve(explicit.replace(/^~(?=$|[\\/])/, () => homedir()));
     if (isFile(p)) return p;
     if (isDir(p)) {
-      for (const cand of [join(p, "config.toml"), join(p, ".cf", "config.toml")]) {
+      for (const cand of [join(p, "config.toml"), join(p, "index.db"), join(p, ".cf", "config.toml"), join(p, ".cf", "index.db")]) {
         if (isFile(cand)) return cand;
       }
     }
-    throw new Error(`環境変数 CF_CONFIG の指す設定ファイルが見つかりません: ${explicit}`);
+    throw new Error(`環境変数 CF_CONFIG の指す設定または索引が見つかりません: ${explicit}`);
   }
   for (let d = resolve(start); ; d = dirname(d)) {
-    const cand = join(d, ".cf", "config.toml");
-    if (isFile(cand)) return cand;
+    for (const name of ["config.toml", "index.db"]) {
+      const cand = join(d, ".cf", name);
+      if (isFile(cand)) return cand;
+    }
     if (dirname(d) === d) return "";
   }
 }
+
+// 設定が、索引に持たせたもの(.db)か。そうでなければ従来の設定ファイル(config.toml)
+export const isStoredConfig = (config) => /\.(db|sqlite|sqlite3)$/i.test(config);
 
 // 設定ファイルから見た作業フォルダ(.cf の親。.cf の中に無い設定なら、設定のあるフォルダ。config.py と同じ)
 export function workspaceOf(config) {
@@ -55,10 +61,12 @@ export function workspaceOf(config) {
   return basename(dir) === ".cf" ? dirname(dir) : dir;
 }
 
-// 設定の [index] path から、索引のファイルのパス(設定のあるフォルダからの相対。既定は index.db)。
+// 索引のファイルのパス。設定が索引そのもの(.db)なら、それ。設定ファイルなら、その [index] path
+// (設定のあるフォルダからの相対。既定は index.db)。
 // text は設定ファイルの中身(省けば読む)。TOML を全部は読まず、[index] の表の path = "…" か '…' の行だけを見る。
 // 読めなければ既定の名前(誤りは ctxf.py が設定を読むときに出す)
 export function indexFile(config, text) {
+  if (isStoredConfig(config)) return config;
   if (text === undefined) {
     try {
       text = readFileSync(config, "utf8");
@@ -105,9 +113,9 @@ export function parseIndexArgs(arg) {
 }
 
 // 何をするか。{ action: "index", workspace, config, full } か { action: "init", workspace, folders, full } か
-// { action: "choose", workspace, full } か { error }。config は設定ファイルのパス(findConfig。env は環境変数)。
+// { action: "choose", workspace, full } か { error }。config は設定の場所(索引か config.toml。findConfig。env は環境変数)。
 // - 設定があれば(CF_CONFIG か、作業フォルダか親)、その索引を作り直す(フォルダを並べたら断る。設定を黙って書き換えない)
-// - 無ければ、並べたフォルダで作業フォルダに設定を作ってから索引を作る。並べていなければ、フォルダを選ばせる(choose)
+// - 無ければ、並べたフォルダで作業フォルダに索引を作る(設定は索引に持たせる)。並べていなければ、フォルダを選ばせる(choose)
 export function planIndex(arg, cwd, env = {}) {
   const { full, folders } = parseIndexArgs(arg);
   let config;
@@ -119,8 +127,10 @@ export function planIndex(arg, cwd, env = {}) {
   if (config) {
     if (folders.length) {
       return {
-        error: `設定がすでにあります(${config})。フォルダを並べずに /context-index と打つと、` +
-          "その設定で索引を作り直します。検索するフォルダを変えるなら、設定ファイルの [[source]] を直してください",
+        error: `${isStoredConfig(config) ? "索引" : "設定"}がすでにあります(${config})。フォルダを並べずに /context-index と打つと、` +
+          "その設定で索引を作り直します。検索するフォルダを変えるなら、" +
+          (isStoredConfig(config) ? "ターミナルで ctxf.py index --reconfigure <フォルダ> ... を実行してください"
+            : "設定ファイルの [[source]] を直してください"),
       };
     }
     return { action: "index", workspace: workspaceOf(config), config, full };
@@ -186,7 +196,7 @@ export function folderSchema(names, omitted = 0, checked = null, listed = names.
   };
 }
 
-// ダイアログの答え(content)から、init に渡すフォルダ。作業フォルダ全体を選んでいれば ["."]。
+// ダイアログの答え(content)から、index に渡すフォルダ。作業フォルダ全体を選んでいれば ["."]。
 // Copilot CLI は選択肢に「Other」(書き込む欄)を足すので、候補に無い答えは、書き込まれたパス(作業フォルダの外も可)
 // として後ろに足す(前後の空白・囲みの引用符・末尾の区切りを外す。無いフォルダなら init が断る)。
 // 書き込まれたものが候補の名前と同じなら(大文字小文字は見ない。Windows では同じフォルダ)、候補を選んだのと同じ
@@ -216,7 +226,7 @@ export function pickedFolders(content, names) {
   return picked;
 }
 
-// ctxf.py init・sources --set に渡すフォルダの並び。- で始まる名前は、オプションと読まれないように ./ を付ける
+// ctxf.py index・sources --set に渡すフォルダの並び。- で始まる名前は、オプションと読まれないように ./ を付ける
 // (相対パスは作業フォルダから数えるので、同じフォルダを指す)
 export const folderArgs = (folders) => folders.map((f) => (f.startsWith("-") ? `./${f}` : f));
 
@@ -410,7 +420,7 @@ export function failureMessage(code, out, log, setup, index = ".cf\\index.db") {
 // 直すコマンドが、隣の .venv(リポジトリを取得した人)向けか(ctxf.py の repair_command の形)
 const usesLocalVenv = (cmd) => /setup\.bat|-m venv --clear \.venv/.test(cmd ?? "");
 
-// ---- /context-index(引数は取らず、ダイアログで尋ねてから ctxf.py init・sources・index を動かす)
+// ---- /context-index(引数は取らず、ダイアログで尋ねてから ctxf.py sources・index を動かす)
 
 // 1 行の JSON(出力の最後の行)を読む。読めなければ null
 function lastJson(out) {
@@ -589,7 +599,7 @@ export function folderDefaults(names, sources) {
 export const INDEX_YES = "はい、索引を作る";
 export const INDEX_NO = "やめる";
 
-// 初めての索引の、まとめて確かめる文。folders は init に渡すフォルダ(. は作業フォルダ全体)
+// 初めての索引の、まとめて確かめる文。folders は index に渡すフォルダ(. は作業フォルダ全体)
 export function indexConfirmText(n, total, ws, folders, state, platform = process.platform) {
   return indexHead(n, total) + "次の内容で索引を作ります。よければ「" + INDEX_YES + "」を選んでください。\n" +
     `- 検索するフォルダ: ${folders.map(showRoot).join("、")}\n` +
@@ -607,18 +617,23 @@ export function changeConfirmText(n, total, plan) {
     (plan.add.length ? `- 足す: ${listRoots(plan.add)}\n` : "") +
     (plan.remove.length ? `- 外す: ${listRoots(plan.remove)}\n` : "") +
     (plan.keep.length ? `- そのまま: ${listRoots(plan.keep)}\n` : "") +
-    `設定(${plan.config})の [[source]] だけを書き直し、前の設定は ${backupName(plan)} に残します(除外などの、ほかの設定は` +
-    "変えません)。続けて索引を作り直します(変わっていないファイルの埋め込みは使い回します)";
+    (isStoredConfig(plan.config)
+      ? `索引(${plan.config})に持たせた設定の検索するフォルダだけを替えます(除外などの、ほかの設定は変えません)。`
+      : `設定(${plan.config})の [[source]] だけを書き直し、前の設定は ${backupName(plan)} に残します(除外などの、ほかの設定は` +
+        "変えません)。") +
+    "続けて索引を作り直します(変わっていないファイルの埋め込みは使い回します)";
 }
 
 // 前の設定の控えの名前(設定ファイルの名前に .bak。パスの区切りは、Windows の形も読む)
 const backupName = (plan) => String(plan.backup || "config.toml.bak").split(/[\\/]/).pop();
 
-// フォルダを替えた後の知らせ。plan は sourcesPlan の戻り値(書いた後のもの)。何も変わっていなければ ""
-export function changedText(plan) {
+// フォルダを替えた後の知らせ。plan は sourcesPlan の戻り値(書いた後のもの)。何も変わっていなければ ""。
+// pending は、索引づくりと一緒に替える(まだ替えていない)とき
+export function changedText(plan, pending = false) {
   if (!plan.add.length && !plan.remove.length) return "";
-  return "検索するフォルダを替えました(" +
-    [plan.add.length ? `足した: ${listRoots(plan.add)}` : "", plan.remove.length ? `外した: ${listRoots(plan.remove)}` : ""]
+  return `検索するフォルダを${pending ? "替えます" : "替えました"}(` +
+    [plan.add.length ? `${pending ? "足す" : "足した"}: ${listRoots(plan.add)}` : "",
+      plan.remove.length ? `${pending ? "外す" : "外した"}: ${listRoots(plan.remove)}` : ""]
       .filter(Boolean).join("、") + (plan.backup ? `。前の設定: ${plan.backup}` : "") + ")。\n";
 }
 

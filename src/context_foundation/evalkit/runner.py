@@ -157,7 +157,7 @@ def main(args) -> int:
         from ..store import IndexError_
         path = find_config(args.config)
         if path is None:
-            sys.stderr.write("設定(.cf/config.toml)が見つかりません。--config で指定してください\n")
+            sys.stderr.write("索引(.cf/index.db)が見つかりません。--config で指定してください\n")
             return 3
         cfg = load_config(path)
         searcher = Searcher.from_config(cfg)

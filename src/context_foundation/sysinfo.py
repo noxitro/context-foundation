@@ -86,3 +86,53 @@ def pid_alive(pid: int) -> bool | None:
         return False
     except OSError:                                       # 権限が無いなど
         return None
+
+
+def process_start_id(pid: int) -> str | None:
+    """PID が同じ別プロセスかを見分ける識別子。取得できない OS・権限では None。"""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class FileTime(ctypes.Structure):
+                _fields_ = [("low", wintypes.DWORD), ("high", wintypes.DWORD)]
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.GetProcessTimes.argtypes = [wintypes.HANDLE, ctypes.POINTER(FileTime),
+                                            ctypes.POINTER(FileTime), ctypes.POINTER(FileTime),
+                                            ctypes.POINTER(FileTime)]
+            k32.GetProcessTimes.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                created = FileTime()
+                exited, kernel, user = FileTime(), FileTime(), FileTime()
+                if not k32.GetProcessTimes(handle, ctypes.byref(created), ctypes.byref(exited),
+                                           ctypes.byref(kernel), ctypes.byref(user)):
+                    return None
+                ticks = (created.high << 32) | created.low
+                return f"windows:{ticks:x}"
+            finally:
+                k32.CloseHandle(handle)
+        except (AttributeError, OSError):
+            return None
+    if sys.platform.startswith("linux"):
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as f:
+                stat = f.read()
+            fields = stat[stat.rfind(")") + 2:].split()
+            if len(fields) <= 19 or not fields[19].isdigit():
+                return None
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+                boot_id = f.read().strip()
+            return f"linux:{boot_id}:{fields[19]}" if boot_id else None
+        except OSError:
+            return None
+    return None

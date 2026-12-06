@@ -5,10 +5,11 @@
 //     (エージェントからは呼べない。MCP サーバーは読み取り専用のまま)。
 //     始めに ctxf.py sources --json で今の状態(検索するフォルダ・索引・埋め込みの計算先とモデル)を読み、
 //     ダイアログで尋ねる。
-//     - 設定(.cf\config.toml)が無ければ: 索引に入れるフォルダを選ばせ(複数選べるダイアログ)、まとめて確かめてから、
-//       ctxf.py init で設定を作り、続けて索引を作る
+//     - 索引(.cf\index.db。設定は索引に持たせる)も設定(.cf\config.toml)も無ければ: 索引に入れるフォルダを選ばせ
+//       (複数選べるダイアログ)、まとめて確かめてから、ctxf.py index <フォルダ> ... で索引を作る
 //     - あれば: 今の状態を見せて、することを選ばせる。更新する(変わっていない passage の埋め込みは使い回す)・
-//       検索するフォルダを変える(ctxf.py sources --set。[[source]] だけを書き直す)・すべて作り直す(index --full)
+//       検索するフォルダを変える(索引に持たせた設定なら index --reconfigure <フォルダ>。従来の config.toml なら
+//       ctxf.py sources --set で [[source]] だけを書き直す)・すべて作り直す(index --full)
 //     - この PC の用意(setup)ができていなければ、何も尋ねずに、用意の仕方を出す(大きな取得は、利用者が自分で始める)
 //     ダイアログを出せないホストでだけ、前の版の引数の形([full] [<フォルダ> ...])で動かす。
 //     走っている間は進み具合をときどき出し、終わったらそう出す(埋め込みを GPU と CPU のどちらで計算したかも)。
@@ -33,7 +34,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  chooseFallback, commandHandler, dataHome, failureMessage, findConfig, folderChoices, folderSchema, hasLocalVenv, indexFile, initSources, joinOptions,
+  chooseFallback, commandHandler, dataHome, failureMessage, findConfig, folderChoices, folderSchema, hasLocalVenv, indexFile, isStoredConfig, joinOptions,
   keywordOnly, lastCwd, loadSdk, makeNotifier, modelFolderPrompt, modelFolderSchema, modelMissing, modelUseResult, parseProgress,
   accelPrompt, accelSchema, askAccel, choiceSchema, currentModelFolder, pickedYes, SETUP_NO, SETUP_YES, modelChoice, modelStepPrompt, parseSetupProgress, pickedFolders, pickedModelFolder,
   planIndex, pluginRoot, progressNote, setupArgs, setupConfirmText, setupFailureMessage, setupProgressNote, setupRuntimeFolder, setupStatus,
@@ -183,36 +184,26 @@ async function askModelFolder(ctxf, env, missing, first = "") {
   return { state: "skipped", why: `${MODEL_TRIES} 回とも使えませんでした(${retry})` };
 }
 
-// 設定を作る(ctxf.py init)。作れたら、始めの知らせに添える文。作れなければ、わけを知らせて null
-async function makeConfig(ctxf, setup, ws, folders) {
-  // 用意ができていなければ、入口が init の前に 4 で終わる(設定は作らない)
-  const r = await runText([ctxf, "init", "--workspace", ws, ...folderArgs(folders)]);
-  if (r.code !== 0) {
-    await tell(`context-foundation: ${r.error ? cannotStart(r)
-      : r.code === 4 ? failureMessage(4, r.out, "", setup)
-        : `設定を作れませんでした(終了コード ${r.code})\n${r.out.trim()}`}`, "error");
-    return null;
-  }
-  return `設定を作りました(${join(ws, ".cf", "config.toml")}。source: ${initSources(r.out).join("、")})。` +
-    "Perforce を使うなら、.cf を .p4ignore に足してください(索引には、ソースの本文の写しが入ります)。\n";
-}
-
-// 索引を作って(ctxf.py index)、結果を知らせる。config は設定のファイル(無ければ、作業フォルダの .cf\config.toml)、
-// made は始めの知らせの前に添える文、init は設定を作ったばかりか、compute は埋め込みの計算先の呼び名(分からなければ "")
-async function buildIndex(ctxf, setup, ws, { config, full = false, made = "", init = false, compute = "" } = {}) {
+// 索引を作って(ctxf.py index)、結果を知らせる。config は設定の場所(索引か config.toml。無ければ、作業フォルダに
+// 新しく索引を作る)、made は始めの知らせの前に添える文、init は索引を新しく作るか、compute は埋め込みの計算先の
+// 呼び名(分からなければ "")。folders は、新しく作るときの検索するフォルダ。reconfigure は、索引に持たせた設定の
+// 検索するフォルダを、folders に替えて作り直す
+async function buildIndex(ctxf, setup, ws, { config, full = false, made = "", init = false, compute = "", folders = [], reconfigure = false } = {}) {
   running = `索引づくり(${ws})`;
   const t0 = Date.now();
-  // 設定ファイルを渡す(作業フォルダを渡すと、ctxf.py は .cf\config.toml より先に、作業フォルダの直下の
-  // config.toml を探す。そこにあるのは、ほかの道具の設定のことがある)
-  const cfg = config ?? join(ws, ".cf", "config.toml");
+  // 設定の場所を渡す(作業フォルダを渡すと、ctxf.py は .cf より先に、作業フォルダの直下の config.toml を探す。
+  // そこにあるのは、ほかの道具の設定のことがある)。新しく作るときは、作業フォルダを --workspace で渡す
+  const cfg = config ?? join(ws, ".cf", "index.db");
   const log = join(dirname(cfg), "context-index.log");
   const index = indexFile(cfg);
   const first = init || !existsSync(index);
+  if (init) mkdirSync(dirname(cfg), { recursive: true });
   const what = first ? "初めての索引" : full ? "作り直し。すべて埋め込み直す" : "更新。変わっていない passage の埋め込みは使い回す";
   await tell(`context-foundation: ${made}索引づくりを始めました(${what}、${ws}${compute ? `、埋め込みの計算: ${compute}` : ""})。` +
     (first ? "大きなコードでは数十分かかります(約 8,000 ファイルで 30 分ほど)。" : "") +
     `${carryOn}ログ: ${log}`);
-  const args = [ctxf, "index", "--config", cfg, ...(full ? ["--full"] : [])];
+  const args = [ctxf, "index", ...(init ? ["--workspace", ws] : ["--config", cfg]), ...(reconfigure ? ["--reconfigure"] : []),
+    ...(full ? ["--full"] : []), ...(init || reconfigure ? folderArgs(folders) : [])];
   const stop = watchProgress(log, t0);
   const r = await run(args, log).finally(stop);
   const sec = Math.round((Date.now() - t0) / 1000);
@@ -243,12 +234,9 @@ async function indexByArgs(args, ctxf, setup, cwd) {
     await tell(`context-foundation: ${chooseFallback(plan.workspace, folderChoices(plan.workspace).names)}`, "error");
     return;
   }
-  let made = "";
-  if (plan.action === "init") {
-    made = await makeConfig(ctxf, setup, plan.workspace, plan.folders);
-    if (made === null) return;
-  }
-  await buildIndex(ctxf, setup, plan.workspace, { config: plan.config, full: plan.full, made, init: plan.action === "init" });
+  await buildIndex(ctxf, setup, plan.workspace, {
+    config: plan.config, full: plan.full, init: plan.action === "init", folders: plan.folders,
+  });
 }
 
 // 初めての索引: 索引に入れるフォルダを選ばせ、まとめて確かめる。{ action: "init", folders } か、{ error } か、
@@ -264,7 +252,7 @@ async function askFirstIndex(ws, state, lead) {
     if (r.action !== "accept") return null;
     folders = pickedFolders(r.content, names);
     if (!folders.length) return null;
-    // 書き込まれたパス(Other)が無ければ、設定を作る前に断る
+    // 書き込まれたパス(Other)が無ければ、索引を作る前に断る
     const missing = folders.map((f) => resolve(ws, f)).filter((f) => !existsSync(f));
     if (missing.length) return { error: `フォルダがありません: ${missing.join(", ")}。もう一度 /context-index を打って、選び直してください` };
   }
@@ -274,7 +262,7 @@ async function askFirstIndex(ws, state, lead) {
   return ok ? { action: "init", folders } : null;
 }
 
-// 設定があるとき: 今の状態を見せて、することを選ばせる。{ action: "index", full } か { action: "change", folders } か、
+// 索引か設定があるとき: 今の状態を見せて、することを選ばせる。{ action: "index", full } か { action: "change", folders, plan } か、
 // { done }(何もせずに終わるときの知らせ)か、{ error } か、やめたら null。始めのダイアログを出せなければ、投げる
 async function askExistingIndex(ctxf, config, ws, state, lead) {
   const choices = indexMenuChoices(state);
@@ -304,13 +292,15 @@ async function askExistingIndex(ctxf, config, ws, state, lead) {
       return { done: "検索するフォルダは、今と同じです。設定も索引も変えていません(索引を更新するなら、もう一度 /context-index を打って「更新する」を選びます)" };
     }
     if (!(await askYesNo(changeConfirmText(2, 2, plan), CHANGE_YES, INDEX_NO))) return null;
-    return { action: "change", folders };
+    return { action: "change", folders, plan };
   } catch (err) {
     // 途中の段でダイアログを出せなくなった(複数選ぶダイアログを描けないホストなど): 答えの一部だけで書き直さず、
     // ほかの変え方を知らせる
     return {
       error: `フォルダを選ぶダイアログを出せませんでした(${err?.message ?? err})。設定は変えていません。検索するフォルダを変えるには、` +
-        `ターミナルで次を実行するか、${config} の [[source]] を直してください: python -I "${ctxf}" sources --config "${config}" --set <フォルダ> ...`,
+        (isStoredConfig(config)
+          ? `ターミナルで次を実行してください: python -I "${ctxf}" index --config "${config}" --reconfigure <フォルダ> ...`
+          : `ターミナルで次を実行するか、${config} の [[source]] を直してください: python -I "${ctxf}" sources --config "${config}" --set <フォルダ> ...`),
     };
   }
 }
@@ -344,7 +334,7 @@ async function indexFlow(args) {
   const state = indexState(st.out);
   if (!state) {
     await tell(`context-foundation: 今の状態を読めませんでした(${logTail(st.out, 2) || `終了コード ${st.code}`})。` +
-      (config ? `設定(${config})を直してから、もう一度 /context-index を打ってください` : ""), "error");
+      (config ? `${isStoredConfig(config) ? "索引" : "設定"}(${config})を確かめてから、もう一度 /context-index を打ってください` : ""), "error");
     return;
   }
   // 引数は取らない(前の版の full とフォルダの並びも、尋ねる形に替えた)。付いていれば、そう断る
@@ -370,9 +360,11 @@ async function indexFlow(args) {
     return;
   }
   let made = "";
-  if (plan.action === "init") {
-    made = await makeConfig(ctxf, setup, ws, plan.folders);
-    if (made === null) return;
+  let reconfigure = false;
+  if (plan.action === "change" && isStoredConfig(config)) {
+    // 索引に持たせた設定は、索引を作り直すときにだけ替える(書き直す設定ファイルは無い)
+    reconfigure = true;
+    made = changedText({ ...plan.plan, backup: "" }, true);
   } else if (plan.action === "change") {
     const r = await runText([ctxf, "sources", "--config", config, "--set", ...folderArgs(plan.folders), "--json"]);
     const done = r.error ? null : sourcesPlan(r.out);
@@ -385,7 +377,10 @@ async function indexFlow(args) {
   }
   const e = state.embedding;
   const compute = e?.enabled && e.model?.state === "installed" ? computeName(e.provider) : "";
-  await buildIndex(ctxf, setup, ws, { config: config || undefined, full: plan.full, made, init: plan.action === "init", compute });
+  await buildIndex(ctxf, setup, ws, {
+    config: config || undefined, full: plan.full, made, init: plan.action === "init", compute,
+    folders: plan.folders, reconfigure,
+  });
 }
 
 async function indexCommand(ctx) {
