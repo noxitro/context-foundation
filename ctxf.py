@@ -3,6 +3,7 @@
   python -I ctxf.py setup                初回の用意: 依存の入った仮想環境(埋め込みモデルは入れない。有無だけを出す)
   python -I ctxf.py search "<質問>"      検索(init / index / status などのコマンドも同じ形で渡す)
   python -I ctxf.py session-hint         Copilot の sessionStart の hook 用(標準入力に JSON。索引の差分更新も裏で始める)
+  python -I ctxf.py auto-index-start <作業フォルダ>  Copilot CLI の拡張用(起動したときに、同じ差分更新を裏で始める)
   python -I ctxf.py where                使う python と置き場、モデル、索引を出す(うまく動かないときの確認)
 
 埋め込みモデル(Hugging Face の OSS)は、setup では取得しない。使ってよいかは利用者の環境(ライセンス・利用の条件・
@@ -315,6 +316,29 @@ def session_hint(mcp=False):
 
 
 # セッションの始まりの差分更新(0.4.6 から)。名前と決まりは src/context_foundation/autoindex.py と同じ
+def auto_index_start(argv):
+    """Copilot CLI の拡張が、拡張を起動したときに呼ぶ(`auto-index-start <作業フォルダ>`。0.5.2 から)。
+    対話の画面の Copilot CLI は、sessionStart の hook を最初の依頼を送ったときに動かすので、それより先に、hook と
+    同じ差分更新を切り離して始める(_start_auto_index。同じロックを使うので、後から hook が動いても 2 つは走らない)。
+    結果を 1 行の JSON で出す: {"index": 索引のパスか null, "started": 始めたプロセスの pid か null}。
+    索引が無い・用意ができていない・自動の更新を切ってある・ほかの更新が動いているときは、始めない。何が起きても 0 で終わる。"""
+    index = started = None
+    try:
+        index = find_index(argv[0] if argv else os.getcwd())
+        if index is not None:
+            py, _kind, _reason = find_python()
+            if py is not None:
+                started = _start_auto_index(index, py)
+    except BaseException:        # 拡張を止めない
+        pass
+    try:
+        sys.stdout.write(json.dumps({"index": index, "started": started}) + "\n")
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
 AUTO_INDEX_LOCK, AUTO_INDEX_LOG = "auto-index.lock", "auto-index.log"
 AUTO_LOCK_GRACE_SECONDS = 60             # 中身(pid)をまだ書いていないロックを、使われているとみなす秒数
 # Windows: 窓を出さない・Ctrl+C を受けない・低い優先度・hook を呼んだプロセスのジョブから外す
@@ -1274,6 +1298,7 @@ LAUNCHER_HELP = """context-foundation launcher. Its own commands:
   setup [--no-model] [--gpu | --cpu]   install the Python packages; reports the model (setup --help says more)
   where                                show the Python, runtime folder, model and index in use (troubleshooting)
   session-hint [--mcp]                 used by the Copilot sessionStart hook (also starts a background index update)
+  auto-index-start [<folder>]          used by the Copilot CLI extension: starts the same background index update
 Every other command goes to the tool:"""
 # Windows の仮想環境の python.exe が、仮想環境を作った python を見つけられないときの終了コード
 VENV_LAUNCHER_LOST = 103
@@ -1352,6 +1377,8 @@ def main():
     os.environ["CF_ENTRY"] = entry_command()     # 子が出す文面は、この入口の呼び方でコマンドを案内する
     if argv[:1] == ["session-hint"]:
         return session_hint(mcp="--mcp" in argv[1:])
+    if argv[:1] == ["auto-index-start"]:
+        return auto_index_start(argv[1:])
     if argv[:1] == ["setup"]:
         return setup(argv[1:])
     if argv[:1] == ["where"]:

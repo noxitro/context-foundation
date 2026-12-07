@@ -922,6 +922,17 @@ export function autoAnchor(events) {
   return message;
 }
 
+// ctxf.py auto-index-start の出力(1 行の JSON)から、更新を始めたか(started が pid)
+export function autoStarted(out) {
+  const line = String(out ?? "").trim().split(/\r?\n/).pop() ?? "";
+  try {
+    const v = JSON.parse(line);
+    return Number.isInteger(v?.started) && v.started > 0;
+  } catch {
+    return false;
+  }
+}
+
 // auto-index.json の中身。読めなければ null(書き換えの途中など)
 export function autoStateOf(text) {
   try {

@@ -13,7 +13,7 @@ import {
   askOneOf, CHANGE_YES, changeConfirmText, changedText, computeName, embedNote, embeddingLines, folderDefaults, folderPrompt, INDEX_BUILD, INDEX_CANCEL,
   INDEX_FOLDERS, INDEX_FULL, INDEX_UPDATE, INDEX_YES, indexConfirmText, indexMenuChoices, indexMenuText, indexState, MENU_RETRY, menuSchema, pickedAction,
   folderArgs, sourcesLine, sourcesPlan,
-  AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
+  AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -954,4 +954,12 @@ test("autoIndexStep: hook がまだ動いていない(起点が無い)間は、�
   assert.equal(other.stop, false);
   // 走っている更新は拾う(ほかのセッションが始めたものでも、索引は今まさに書き直されている)
   assert.equal(step({}, { ...before, st: { state: "running", pid: 5, phase: "updating", reason: "r" } }).notes.length, 1);
+});
+
+test("autoStarted: auto-index-start の出力から、更新を始めたかを読む", () => {
+  assert.equal(autoStarted(JSON.stringify({ index: "C:\\w\\.cf\\index.db", started: 4242 }) + "\n"), true);
+  assert.equal(autoStarted('注意\n{"index": "x", "started": null}'), false);
+  assert.equal(autoStarted('{"index": null, "started": null}'), false);
+  assert.equal(autoStarted("context-foundation is not set up"), false);
+  assert.equal(autoStarted(""), false);
 });

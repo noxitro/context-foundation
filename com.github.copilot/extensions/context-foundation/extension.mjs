@@ -46,7 +46,7 @@ import {
   AFTER_SETUP_NO, AFTER_SETUP_YES, askOneOf, CHANGE_YES, changeConfirmText, changedText, computeName, embedNote, folderDefaults, folderPrompt,
   INDEX_BUILD, INDEX_CANCEL, INDEX_FULL, INDEX_NO, INDEX_UPDATE, INDEX_YES, indexConfirmText, indexMenuChoices, indexMenuText, indexState,
   folderArgs, logTail, MENU_RETRY, menuSchema, pickedAction, sourcesPlan,
-  AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStateOf,
+  AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
 } from "./lib.mjs";
 
 const { joinSession } = await loadSdk((name) => import(name));
@@ -592,12 +592,16 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
 // セッションの始めの自動の更新(hook が切り離して始める ctxf.py auto-index)を見て、書き直しの始まり・進み具合・
 // 終わりを画面に出す(0.5.2 から。lib.mjs の autoIndexStep)。タイムラインにだけ出し、ダイアログにはしない
 // (GitHub Copilot app では、コマンドの外で開いたダイアログが、スラッシュコマンドを使えなくするため。アプリは
-// info と warning を出さないので、アプリでは見えない)。hook が動いてから(対話の画面では、最初の依頼を送ったとき)
-// 1 分のうちに更新が現れなければ、何も出さずにやめる
+// info と warning を出さないので、アプリでは見えない)。
+// 対話の画面の Copilot CLI は、sessionStart の hook を最初の依頼を送ったときに動かすので、拡張が起動したときに
+// 同じ更新を自分で始める(ctxf.py auto-index-start。hook と同じロックなので、2 つは走らない)。始めなかったとき
+// (自動の更新を切ってある・ほかの更新が動いているなど)は、hook が動いてから 1 分のうちに更新が現れなければ、
+// 何も出さずにやめる
 async function watchAutoIndex() {
   if (process.env.CF_AUTO_INDEX === "0") return;
   let cf = "";
-  let anchor = null;      // hook が動いた時刻(lib.mjs の autoAnchor)
+  let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
+  let started = false;
   let prev = {};
   for (;;) {
     await sleep(AUTO_POLL_MS);
@@ -613,7 +617,12 @@ async function watchAutoIndex() {
           continue;
         }
         cf = autoIndexDir(cwd);
-        if (!cf) return;               // 索引が無い作業フォルダでは、hook は何も始めない
+        if (!cf) return;               // 索引が無い作業フォルダでは、hook も何も始めない
+        const t0 = Date.now();
+        const r = await runText([join(plugin(), "ctxf.py"), "auto-index-start", cwd]);
+        started = !r.error && autoStarted(r.out);
+        // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)
+        if (started) anchor = Math.min(anchor ?? t0, t0);
       }
     }
     const file = join(cf, "auto-index.json");

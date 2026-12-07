@@ -547,6 +547,37 @@ def test_hook_starts_a_detached_process_and_answers(hook, monkeypatch, capsys):
     assert (ws / ".cf" / "auto-index.lock").read_text(encoding="ascii").split("|", 1)[0] == str(os.getpid())
 
 
+def test_extension_start_begins_the_same_update_and_shares_the_lock(hook, monkeypatch, capsys):
+    """拡張の auto-index-start は、hook と同じ差分更新を始め、同じロックを使う(後から hook が動いても 2 つ目は始めない)。"""
+    mod, ws = hook
+    assert mod.auto_index_start([str(ws / "sub")]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == {"index": str(ws / ".cf" / "index.db"), "started": os.getpid()}
+    assert len(FakePopen.started) == 1
+    assert FakePopen.started[0].argv[3:] == ["--run", "auto-index", "--config", str(ws / ".cf" / "config.toml")]
+    _session_start(monkeypatch, mod, ws, capsys)
+    assert len(FakePopen.started) == 1
+    assert mod.auto_index_start([str(ws)]) == 0
+    assert json.loads(capsys.readouterr().out)["started"] is None
+
+
+def test_extension_start_does_nothing_without_an_index_setup_or_when_off(hook, monkeypatch, capsys, tmp_path,
+                                                                         outside_any_workspace):
+    mod, ws = hook
+    other = tmp_path / "other"
+    other.mkdir()
+    assert mod.auto_index_start([str(other)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"index": None, "started": None}
+    monkeypatch.setenv("CF_AUTO_INDEX", "0")
+    mod.auto_index_start([str(ws)])
+    assert json.loads(capsys.readouterr().out)["started"] is None
+    monkeypatch.delenv("CF_AUTO_INDEX")
+    monkeypatch.delenv("CF_PYTHON")
+    mod.auto_index_start([str(ws)])
+    assert json.loads(capsys.readouterr().out)["started"] is None
+    assert not FakePopen.started and not (ws / ".cf" / "auto-index.lock").exists()
+
+
 def test_hook_does_not_start_twice(hook, monkeypatch, capsys):
     mod, ws = hook
     _session_start(monkeypatch, mod, ws, capsys)

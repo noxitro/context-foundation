@@ -195,7 +195,9 @@ def main() -> int:
         ws2 = work / "workspace2"
         ws2.mkdir()
         shutil.copytree(corpus / "engine", ws2 / "engine")
-        ext_env = dict(env, FAKE_CWD=str(ws2), CF_DISPLAY="timeline")
+        # CF_AUTO_INDEX=0: 拡張が起動したときに始める自動の更新(0.5.2 から)が、ここで確かめるコマンドの索引づくりと
+        # ロックを取り合わないように切る(自動の更新は tests/test_auto_index.py と lib.test.mjs で確かめる)
+        ext_env = dict(env, FAKE_CWD=str(ws2), CF_DISPLAY="timeline", CF_AUTO_INDEX="0")
         fake_sdk("@github/copilot-sdk")
         p = run([node, work / "drive.mjs", ext, "context-index", "engine"], env=ext_env, timeout=600)
         check(p.returncode == 0 and "索引ができました" in p.stdout and "keyword だけ" not in p.stdout
