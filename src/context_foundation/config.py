@@ -125,8 +125,10 @@ def _resolve_explicit(explicit: str) -> Path:
     if p.is_file():
         return p.resolve()
     if p.is_dir():
-        for cand in (p / CONFIG_FILE_NAME, p / INDEX_FILE_NAME,
-                     p / CONFIG_DIR_NAME / CONFIG_FILE_NAME, p / CONFIG_DIR_NAME / INDEX_FILE_NAME):
+        # 作業フォルダ(.cf の親)を渡されたときは、その .cf を先に見る(0.6.0 から。作業フォルダの直下に、索引と
+        # 関係の無い config.toml があっても取り違えない)。無ければ、.cf フォルダそのものを渡されたとみなす
+        for cand in (p / CONFIG_DIR_NAME / CONFIG_FILE_NAME, p / CONFIG_DIR_NAME / INDEX_FILE_NAME,
+                     p / CONFIG_FILE_NAME, p / INDEX_FILE_NAME):
             if cand.is_file():
                 return cand.resolve()
     raise ConfigError(f"設定または索引が見つかりません: {explicit}")

@@ -29,7 +29,8 @@ export function lastCwd(events) {
 
 // 設定の場所のパス。無ければ ""。設定は、索引(.cf\index.db。設定を索引に持つ)か、従来の設定ファイル(config.toml)。
 // ctxf.py の find_config と同じ探し方で、MCP サーバーや検索と同じものを選ぶ: 環境変数 CF_CONFIG があればそれ
-// (ファイルか、config.toml・index.db・.cf\config.toml・.cf\index.db を持つフォルダ。指す先に無ければ例外)、
+// (ファイルか、フォルダ。フォルダなら .cf\config.toml・.cf\index.db・config.toml・index.db の順に見る。0.6.0 から
+// .cf が先で、作業フォルダの直下に無関係な config.toml があっても取り違えない。指す先に無ければ例外)、
 // 無ければ作業フォルダから親へさかのぼって、最初の .cf\config.toml か .cf\index.db(同じ .cf にあれば config.toml が先)
 export function findConfig(start, env = {}) {
   const explicit = env.CF_CONFIG;
@@ -37,7 +38,7 @@ export function findConfig(start, env = {}) {
     const p = resolve(explicit.replace(/^~(?=$|[\\/])/, () => homedir()));
     if (isFile(p)) return p;
     if (isDir(p)) {
-      for (const cand of [join(p, "config.toml"), join(p, "index.db"), join(p, ".cf", "config.toml"), join(p, ".cf", "index.db")]) {
+      for (const cand of [join(p, ".cf", "config.toml"), join(p, ".cf", "index.db"), join(p, "config.toml"), join(p, "index.db")]) {
         if (isFile(cand)) return cand;
       }
     }

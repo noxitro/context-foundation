@@ -5,6 +5,7 @@
   ctxf search "<質問>"          検索する(端末なら人が読む形、そうでなければエージェント向けの形)
   ctxf status                   索引の版・件数・作成日時
   ctxf sources                  検索するフォルダ(設定の [[source]])を見る・替える(--set <フォルダ> ...)
+  ctxf references <親> [質問]   親フォルダの直下の索引を並べる(検索を取り次ぐツールが候補を絞る。--format json)
   ctxf eval --cases cases.jsonl 評価(keyword・semantic・hybrid を回して要約を書く。別に取った結果も並べる)
   ctxf serve                    読み取り専用の MCP サーバー(stdio)
   ctxf validate --cases ...     cases.jsonl / results.jsonl の検査
@@ -554,6 +555,40 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_references(args) -> int:
+    """親フォルダの直下の索引を並べる(質問があれば keyword のヒントも)。検索を取り次ぐ側のツールが、候補を安く
+    絞るためのもの。ベクトルは読まない。"""
+    from .references import MAX_PAGE_SIZE, PAGE_SIZE, catalog, list_references
+
+    parent = Path(os.path.abspath(os.path.expanduser(args.parent)))
+    if not parent.is_dir():
+        sys.stderr.write(f"フォルダがありません: {parent}\n")
+        return EXIT_USAGE
+    query = " ".join(args.query).strip() or None
+    if query is not None and len(query.encode("utf-8", "surrogatepass")) > 8_192:
+        sys.stderr.write("質問が長すぎます(8,192 バイトまで)\n")
+        return EXIT_USAGE
+    fmt = args.format or "agent"
+    if args.offset < 0:
+        sys.stderr.write("--offset は 0 以上です\n")
+        return EXIT_USAGE
+    if args.limit is None:
+        args.limit = PAGE_SIZE
+    if args.limit < 1 or (fmt == "agent" and args.limit > MAX_PAGE_SIZE):
+        sys.stderr.write(f"--limit は 1 以上です(agent の形では {MAX_PAGE_SIZE} まで)\n")
+        return EXIT_USAGE
+    try:
+        if fmt == "json":
+            sys.stdout.write(json.dumps(catalog(parent, query, args.offset, args.limit), ensure_ascii=False, indent=1)
+                             + "\n")
+        else:
+            sys.stdout.write(list_references(parent, query, args.offset, args.limit))
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"{e}\n")
+        return EXIT_USAGE
+    return 0
+
+
 def cmd_auto_index(args) -> int:
     """hook が切り離して始める差分更新。何が起きても 0 で終わる(経過と結果は .cf/auto-index.log と .json)。"""
     path = None
@@ -834,6 +869,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="索引の後に変わった・増えた・消えたファイルを数える(フォルダを歩いて読むので、大きいと時間がかかる)")
     p.set_defaults(func=cmd_status)
 
+    p = sub.add_parser("references", help="親フォルダの直下の索引を並べる(質問があれば keyword のヒントも。ベクトルは読まない)",
+                       allow_abbrev=False)
+    p.add_argument("parent", help="索引を持つフォルダが並んだ親フォルダ(直下だけを見る)")
+    p.add_argument("query", nargs="*", help="質問(省くとヒントを出さない)")
+    p.add_argument("--offset", type=int, default=0, help="何番目のフォルダから並べるか(既定 0)")
+    p.add_argument("--limit", type=int, help="1 回に並べる数(既定 20。agent の形では 30 まで)")
+    p.add_argument("--format", choices=("agent", "json"), help="出力の形(既定は agent。英語の文)")
+    p.set_defaults(func=cmd_references)
+
     p = sub.add_parser("eval", help="評価を回して要約を書く(検索だけの手法)。別に取った結果も並べる",
                        allow_abbrev=False)
     common(p)
@@ -899,6 +943,9 @@ def main(argv: list[str] | None = None) -> int:
     if (len(extra) == 1 and not extra[0].startswith("-") and getattr(args, "func", None) is cmd_model
             and args.folder is None):
         args.folder, extra = extra[0], []
+    # `references <親> --format json <質問>` のように、オプションの後ろに来た質問の語も、質問として受け取る
+    if extra and getattr(args, "func", None) is cmd_references and not any(e.startswith("-") for e in extra):
+        args.query, extra = list(args.query) + extra, []
     if extra:
         parser.error("unrecognized arguments: " + " ".join(extra))
     try:

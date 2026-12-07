@@ -74,6 +74,16 @@ test("findConfig は CF_CONFIG を先に見る(ctxf.py の find_config と同じ
   writeFileSync(join(flat, "config.toml"), "");
   assert.equal(findConfig(join(root, "ws"), { CF_CONFIG: flat }), join(flat, "config.toml"));
   assert.equal(workspaceOf(join(flat, "config.toml")), flat);
+  // フォルダを渡したら .cf が先(config.py の _resolve_explicit と同じ。0.6.0 から)。直下に無関係な config.toml・
+  // index.db があっても、.cf のものを選ぶ
+  const ws2 = join(root, "ws2");
+  mkdirSync(join(ws2, ".cf"), { recursive: true });
+  writeFileSync(join(ws2, ".cf", "index.db"), "");
+  writeFileSync(join(ws2, "config.toml"), "[tool]\nname = \"x\"\n");      // ほかの道具の設定
+  writeFileSync(join(ws2, "index.db"), "");
+  assert.equal(findConfig(join(root, "ws"), { CF_CONFIG: ws2 }), join(ws2, ".cf", "index.db"));
+  writeFileSync(join(ws2, ".cf", "config.toml"), "");
+  assert.equal(findConfig(join(root, "ws"), { CF_CONFIG: ws2 }), join(ws2, ".cf", "config.toml"));
 });
 
 test("設定を索引に持たせた作業フォルダ(.cf\\index.db だけ)も、設定として見つける", () => {

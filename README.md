@@ -47,9 +47,11 @@ copilot plugin marketplace add noxitro/context-foundation
 copilot plugin install context-foundation@context-foundation
 ```
 
-The plugin adds a read-only **MCP server** with `search`, `status`, and
-`references`, and a **session-start hook** that tells the agent to search before
-grepping, only in workspaces that have an index. A **skill**
+The plugin adds a read-only **MCP server** with `search` and `status`, a
+**session-start hook** that tells the agent to search before grepping, only in
+workspaces that have an index, and (since version 0.6.0) a **postToolUse hook**
+that notes when a tool touches another folder with its own index, so the
+agent searches that index. A **skill**
 (`context-search`) that runs the same search through the command line stays
 as a fallback for when the MCP tools are not available. A Copilot CLI
 **extension** adds two slash commands that the user types and that run
@@ -93,19 +95,57 @@ index from the current directory upward. Use `--config <folder>` to select a
 specific index, or `--reconfigure` with `index` options to change its saved
 settings. Existing `.cf/config.toml` workspaces remain supported; run
 `ctxf migrate --config <workspace>` to back up the TOML file and move its
-settings into the index.
+settings into the index. Given a folder, `--config` looks for
+`<folder>/.cf/config.toml` and `<folder>/.cf/index.db` first, then for
+`<folder>/config.toml` and `<folder>/index.db` (a `.cf` folder passed
+directly); before 0.6.0 the order was the reverse.
 
-For MCP searches in referenced repositories, pass one path as `directory` or
-several as `directories`. Each uses the nearest `.cf/index.db` or legacy
-`.cf/config.toml` from that directory upward. Only the selected indexes are
-searched; missing ones are reported, not built automatically. Without either
-argument, search uses the session workspace index.
+An index belongs to the folder that holds its `.cf`; no folder name has a
+special meaning. Since version 0.6.0 the MCP tools appear only when the
+workspace (or a parent) has an index. Version 0.5 also showed them when only
+`external` held indexes, and had a `references` tool; both were removed
+without a compatibility mode. For MCP searches in referenced repositories,
+pass one path as `directory` or several as `directories`. Each uses the
+nearest `.cf/index.db` or legacy `.cf/config.toml` from that directory upward.
+Only the selected indexes are searched; missing ones are reported, not built
+automatically. Without either argument, search uses the session workspace
+index. In a workspace without an index, the MCP tools do not appear; use the
+fallback skill or `search --config <folder>` from the command line instead.
 
-`references` lists the immediate children of `external` (or a specified parent)
-and gives optional keyword hints for choosing among their own indexes. It does
-not load vectors, build indexes, or access a VCS; unmatched indexes may still
-be relevant. Reference-directory junctions are supported, but links in `.cf`
-or its configuration and index paths are not inspected automatically.
+The postToolUse hook (`ctxf.py path-hint --mcp`, `timeoutSec` 5) reads the
+path-like arguments of each tool call (`path`, `paths`, `file_path`, `root`,
+`directory`, `command` and a few more; never file contents or search
+patterns), walks up from each path to the nearest `.cf/index.db`, and, for an
+index other than the workspace's own, appends one sentence to the tool result:
+search that folder (MCP `directory` when the tools are shown, otherwise the
+skill with `--config`). Each index is noted at most once per session; the
+record is a set of empty files under `path-hint` in the per-user folder, and
+records older than seven days are removed when a new session's record is
+created. URLs and UNC or device paths
+(including `//depot/...`) are dropped without touching the file system.
+Nothing is noted before setup, when `CF_CONFIG` is set, or with
+`CF_PATH_HINT=0`. Things to know: the hook starts the launcher on every tool
+call, which took about 70 to 150 ms per start on the development PC; paths
+inside shell commands can be missed; the note only comes after the agent
+first touches the folder, is not repeated if the conversation is compacted,
+and sends the folder path (absolute when outside the workspace) to the model;
+when the note spells out the command (in a workspace without an index), it
+also carries the absolute path of the index folder (even one inside the
+workspace) and of the plugin's `ctxf.py`; a `.cf` that came with a fetched
+repository is suggested too. That a postToolUse hook's `additionalContext` is
+appended to the tool result was observed in Copilot CLI 1.0.115 session logs
+from earlier sessions, and
+`toolArgs` arrives as a JSON string in older and as an object in newer
+Copilot CLI versions. An end-to-end run of the new hook in Copilot CLI, whether
+the hook input `cwd` always equals the session folder, and the behaviour on
+timeout have not been verified.
+
+`ctxf references <parent> [question...]` (command line only since 0.6.0)
+lists the immediate children of a parent folder that must be given, and adds
+optional keyword hints for choosing among their own indexes. It does not load
+vectors, build indexes, or access a VCS; unmatched indexes may still be
+relevant. Links in `.cf` or its configuration and index paths are not read,
+and an index that resolves outside its `.cf` is reported, not read.
 A retained index can be built with
 `ctxf index --snapshot --revision <revision>`. It is not automatically updated,
 and search results are explicitly identified as unverified index-time content
@@ -119,6 +159,64 @@ no VCS commands are run by the tool.
 
 How to install either way, the first-time setup, and what was verified are in
 [docs/copilot.md](docs/copilot.md).
+
+### Repositories with no local source (Perforce and similar)
+
+A tool that reads files straight from a server, such as a remote-access tool
+for a Perforce depot, keeps no synced copy on the PC. That tool (outside this
+repository) relays the search: it keeps an index-only folder per application
+(for example `dev\cf\AppA\.cf`) and calls this tool from the command line.
+context-foundation never runs a VCS command; reading the depot, exporting
+files and deleting them are the relaying tool's job.
+
+1. Export the application's code and documents to `dev\cf\AppA\` for a while.
+2. Build a retained index. No folder is given, so the whole of `dev\cf\AppA`
+   is indexed (`.cf` is not):
+   `ctxf index --workspace dev\cf\AppA --snapshot --revision "//depot/AppA/...@123"`
+3. Delete the exported files, keeping only `.cf`.
+
+To update, export every file again, then run
+`ctxf index --workspace dev\cf\AppA --snapshot --replace-snapshot --revision "//depot/AppA/...@456"`
+and delete the files. Exporting only some files makes an index of only those
+files. Without `--replace-snapshot` the retained index is not overwritten.
+Put the changelist in `--revision`; the string is recorded as given and not
+checked. The default exclusions still apply; add `--no-embed` for a
+keyword-only index. The `.cf` folder can be copied elsewhere and still
+searched.
+
+Search with `ctxf search --config dev\cf\AppA --format json "<question>"`
+(`--config` also accepts the `.cf` folder itself). The source need not exist;
+passages carry their index-time text. Fields the relaying tool uses:
+`passages[].source_id` (here the folder name, `AppA`), `passages[].path`
+(relative to the application root, `/`-separated), `passages[].start_line`
+and `end_line` (index-time lines), `passages[].text` (index-time text),
+`index.revision` (the string given with `--revision`), `index.snapshot`
+(`true`), and `notes`. Source root paths (`roots`) are not part of the JSON.
+To map a passage to the depot, take the part of `index.revision` before
+`...` and append `path`, then the changelist after `@`:
+`//depot/AppA/...@456` and `Source/Net/PacketQueue.cpp` give
+`//depot/AppA/Source/Net/PacketQueue.cpp@456`, lines `start_line` to
+`end_line`. The mapping is the relaying tool's choice; this tool does not know
+the revision format.
+
+To choose among dozens of applications, run
+`ctxf references dev\cf "<question>" --format json`. It returns `parent`,
+`offset`, `limit` (default 20), `total` (immediate child folders, not
+counting names that start with `.`), `next_offset` (`null` at the end) and
+`entries` in name order, each with `directory` (absolute), `state`
+(`indexed`, `not_indexed`, `not_built` or `error`), and for indexed folders
+`snapshot`, `revision` (may be empty) and `created_at`; `matched` when a
+question is given; `hints` (`source_id`, `path`, `detail`) from a keyword
+search (top two); and `error` for `error`. Without `--format` it prints English
+text for an agent, folders with hints first, at most 30 per page.
+
+Keep in mind: an index holds the source text, so do not distribute the
+index-only folders, do not put them in a cloud-synced folder, and keep `.cf`
+out of version control; delete the exported files after indexing; put the
+changelist in the revision; and check the depot at that revision before
+relying on current contents. This flow (build, delete, search, re-export and
+replace, search, `references`) is covered by `tests/test_remote_vcs.py` and
+was also run by hand with `--no-embed`.
 
 ## Evaluation requirements
 
@@ -172,7 +270,7 @@ This tool does not include:
 | `src/context_foundation` | The tool: ingest, chunking, index, search, evaluation, MCP server |
 | `skills/context-search` | The skill that tells an agent when and how to search |
 | `skills/context-search-setup` | The skill that sets the tool up end to end, asking the user (packages, the folder of a model already on disk, the index) |
-| `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the session-start hook, and the `/context-index` extension |
+| `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the hooks (session start and after each tool call), and the `/context-index` extension |
 | `ctxf.py` | Launcher (standard library only): finds the Python environment and runs the tool; `setup` prepares it |
 | `bench` | Runs the agent methods with Copilot CLI and records the results |
 | `tests` | Tests and a small synthetic corpus (C++, C#, Markdown) |

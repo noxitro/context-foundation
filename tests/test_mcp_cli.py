@@ -83,7 +83,7 @@ def test_mcp_handshake_and_tool_list(mcp):
     mcp.send({"jsonrpc": "2.0", "method": "notifications/initialized"})      # 通知には返事が無い
     assert mcp.call("ping")["result"] == {}
     tools = mcp.call("tools/list")["result"]["tools"]
-    assert [t["name"] for t in tools] == ["search", "status", "references"]
+    assert [t["name"] for t in tools] == ["search", "status"]
     search = tools[0]
     assert set(search["inputSchema"]["properties"]) == {"query", "top_k", "mode", "source_id",
                                                        "directory", "directories"}
@@ -176,18 +176,23 @@ def test_snapshot_searches_indexed_content_after_source_removal(tmp_path, corpus
         server.close()
 
 
-def test_reference_catalog_finds_keyword_hints_without_loading_vectors(tmp_path, monkeypatch):
+def _references(capsys, *args) -> tuple[int, str, str]:
+    """`ctxf references ...` を、このプロセスの中で動かす(ベクトルを読まないことを差し替えで確かめるため)。"""
+    from context_foundation.cli import main as cli_main
+    code = cli_main(["references", *map(str, args)])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_reference_catalog_finds_keyword_hints_without_loading_vectors(tmp_path, monkeypatch, capsys):
     from context_foundation.config import load_config
     from context_foundation.indexer import build_index
-    from context_foundation.mcp_server import _State, call_tool
     from context_foundation.search import Searcher
 
-    workspace = tmp_path / "workspace"
-    write_config(workspace)
-    external = workspace / "external"
+    parent = tmp_path / "cf"
     for name, body in (("app-a", "AudioMixer sound playback."),
                        ("app-b", "InputBuffer keyboard input buffering.")):
-        project = external / name
+        project = parent / name
         project.mkdir(parents=True)
         (project / "README.md").write_text(body, encoding="utf-8")
         (project / ".cf").mkdir()
@@ -196,35 +201,114 @@ def test_reference_catalog_finds_keyword_hints_without_loading_vectors(tmp_path,
         build_index(load_config(project / ".cf" / "config.toml"), snapshot=True, revision=f"{name}-branch",
                     progress=False, log=lambda s: None)
         (project / "README.md").unlink()
-    unindexed = external / "app-c"
+    unindexed = parent / "app-c"
     unindexed.mkdir()
+    unbuilt = parent / "app-d"
+    (unbuilt / ".cf").mkdir(parents=True)
+    (unbuilt / ".cf" / "config.toml").write_text("[[source]]\nid = 'app'\nroot = '.'\n", encoding="utf-8")
+    (parent / ".hidden").mkdir()
+    (parent / "file.txt").write_text("not a folder", encoding="utf-8")
 
-    monkeypatch.chdir(workspace)
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Searcher, "_load_vectors", lambda self: pytest.fail("catalog must not load vectors"))
-    is_error, text = call_tool(_State(None), "references", {"query": "InputBuffer keyboard"})
-    assert not is_error
-    assert text.index("app-b") < text.index("app-a")
+    code, text, _ = _references(capsys, parent, "InputBuffer", "keyboard")
+    assert code == 0
+    assert text.index("app-b") < text.index("app-a")                         # ヒントのあるものが前
     assert "keyword hints" in text and "README.md" in text
     assert 'revision "app-b-branch"' in text
     assert "no keyword hint" in text and "app-c" in text and "not indexed" in text
+    assert '"app-d": index not built' in text
     assert "unmatched references may still be useful" in text
+    assert "external" not in text and "MCP" not in text
     assert not (unindexed / ".cf").exists()
 
-    is_error, first = call_tool(_State(None), "references", {"limit": 2})
-    assert not is_error and "app-a" in first and "app-b" in first and "offset 2" in first
-    is_error, last = call_tool(_State(None), "references", {"offset": 2})
-    assert not is_error and "app-c" in last and "app-a" not in last
-    for arguments in ({"offset": -1}, {"offset": True}, {"limit": 0}, {"query": ""}, {"directory": None}):
-        assert call_tool(_State(None), "references", arguments)[0] is True
-    assert call_tool(_State("some-config"), "references", {})[0] is True
+    # json: 並べ替えない(名前の順)。続きが無ければ next_offset は null
+    code, out, _ = _references(capsys, parent, "--format", "json", "InputBuffer", "keyboard")
+    assert code == 0
+    data = json.loads(out)
+    assert (data["parent"], data["offset"], data["limit"], data["total"], data["next_offset"]) == (
+        str(parent), 0, 20, 4, None)
+    by_name = {Path(e["directory"]).name: e for e in data["entries"]}
+    assert [Path(e["directory"]).name for e in data["entries"]] == ["app-a", "app-b", "app-c", "app-d"]
+    assert all(Path(e["directory"]).is_absolute() for e in data["entries"])
+    b = by_name["app-b"]
+    assert (b["state"], b["snapshot"], b["revision"], b["matched"]) == ("indexed", True, "app-b-branch", True)
+    assert b["created_at"] and b["hints"][0]["source_id"] == "app" and b["hints"][0]["path"] == "README.md"
+    assert set(b["hints"][0]) == {"source_id", "path", "detail"}
+    assert (by_name["app-a"]["matched"], by_name["app-a"]["hints"]) == (False, [])
+    assert by_name["app-c"] == {"directory": str(unindexed), "state": "not_indexed", "hints": [], "matched": False}
+    assert by_name["app-d"]["state"] == "not_built"
+    # 質問が無ければ、ヒントも matched も無い
+    code, out, _ = _references(capsys, parent, "--format", "json")
+    assert code == 0 and all("matched" not in e and e["hints"] == [] for e in json.loads(out)["entries"])
+
+    code, first, _ = _references(capsys, parent, "--limit", "2")
+    assert code == 0 and "app-a" in first and "app-b" in first and "--offset 2" in first
+    code, last, _ = _references(capsys, parent, "--offset", "2")
+    assert code == 0 and "app-c" in last and "app-a" not in last and "--offset" not in last
+    code, out, _ = _references(capsys, parent, "--offset", "1", "--limit", "2", "--format", "json")
+    data = json.loads(out)
+    assert code == 0 and data["next_offset"] == 3 and [Path(e["directory"]).name for e in data["entries"]] == [
+        "app-b", "app-c"]
+    code, out, _ = _references(capsys, parent, "--limit", "100", "--format", "json")     # json に上限は無い
+    assert code == 0 and len(json.loads(out)["entries"]) == 4
+    for bad in (["--offset", "-1"], ["--limit", "0"], ["--limit", "31"]):
+        assert _references(capsys, parent, *bad)[0] == 2, bad
+    code, _, err = _references(capsys, tmp_path / "no-such-folder")
+    assert code == 2 and "フォルダがありません" in err
+
+
+def test_references_help_states_the_page_sizes(capsys):
+    """--limit の help に書いた既定と上限が、references.py の定数と同じ(値を変えたら、help も変える)。"""
+    from context_foundation.cli import main as cli_main
+    from context_foundation.references import MAX_PAGE_SIZE, PAGE_SIZE
+    with pytest.raises(SystemExit):
+        cli_main(["references", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert f"既定 {PAGE_SIZE}。agent の形では {MAX_PAGE_SIZE} まで" in help_text
+
+
+def test_reference_catalog_reports_an_index_outside_its_cf(tmp_path, monkeypatch, capsys):
+    """.cf の外を指す索引は読まない(error にする)。設定の確かめ(_index_file)をすり抜けた場合の、最後の守り。"""
+    from context_foundation import references
+    from context_foundation.config import load_config as real_load_config
+
+    parent = tmp_path / "cf"
+    (parent / "app" / ".cf").mkdir(parents=True)
+    (parent / "app" / ".cf" / "config.toml").write_text("[[source]]\nid = 'app'\nroot = '.'\n", encoding="utf-8")
+    outside = tmp_path / "elsewhere" / "index.db"
+    outside.parent.mkdir()
+    outside.write_bytes(b"")
+
+    def load_config(path, *args, **kwargs):
+        cfg = real_load_config(path, *args, **kwargs)
+        cfg.index.path = outside                      # cf_dir / 絶対パス は、その絶対パス
+        return cfg
+
+    monkeypatch.setattr(references, "load_config", load_config)
+    monkeypatch.setattr(references, "Searcher", lambda *a, **k: pytest.fail("index outside .cf was opened"))
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = _references(capsys, parent, "--format", "json", "anything")
+    (entry,) = json.loads(out)["entries"]
+    assert code == 0 and (entry["state"], entry["error"]) == ("error", references.OUTSIDE_CF)
+    assert entry["hints"] == [] and entry["matched"] is False
+    code, text, _ = _references(capsys, parent)
+    assert code == 0 and '"app": index resolves outside its .cf directory; not inspected' in text
+    assert "cannot read index" not in text
+
+
+def test_references_needs_a_parent_folder(tmp_path, monkeypatch, capsys):
+    from context_foundation.cli import main as cli_main
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        cli_main(["references"])
+    assert e.value.code == 2
 
 
 @pytest.mark.parametrize("linked_part", [".cf", "config.toml", "cache", "index.db"])
-def test_reference_catalog_rejects_links_before_inspecting_target(tmp_path, monkeypatch, linked_part):
-    from context_foundation.mcp_server import _State, call_tool
-
-    workspace = tmp_path / "workspace"
-    cf = workspace / "external" / "app" / ".cf"
+def test_reference_catalog_rejects_links_before_inspecting_target(tmp_path, monkeypatch, capsys, linked_part):
+    parent = tmp_path / "cf"
+    cf = parent / "app" / ".cf"
     (cf / "cache").mkdir(parents=True)
     (cf / "config.toml").write_text(
         f"[[source]]\nid = 'app'\nroot = '.'\n[index]\npath = '{Path('cache') / 'index.db'}'\n",
@@ -248,19 +332,20 @@ def test_reference_catalog_rejects_links_before_inspecting_target(tmp_path, monk
             pytest.fail("link target was resolved")
         return original_resolve(path, *args, **kwargs)
 
-    monkeypatch.chdir(workspace)
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Path, "lstat", lstat)
     monkeypatch.setattr(Path, "is_file", is_file)
     monkeypatch.setattr(Path, "resolve", resolve)
-    is_error, text = call_tool(_State(None), "references", {})
-    assert not is_error and "cannot read index" in text and "リパースポイント" in text
+    code, text, _ = _references(capsys, parent)
+    assert code == 0 and "cannot read index" in text and "リパースポイント" in text
+    code, out, _ = _references(capsys, parent, "--format", "json")
+    (entry,) = json.loads(out)["entries"]
+    assert code == 0 and entry["state"] == "error" and "リパースポイント" in entry["error"]
 
 
-def test_reference_catalog_rejects_a_real_index_directory_junction(tmp_path, monkeypatch):
-    from context_foundation.mcp_server import _State, call_tool
-
-    workspace = tmp_path / "workspace"
-    cf = workspace / "external" / "app" / ".cf"
+def test_reference_catalog_rejects_a_real_index_directory_junction(tmp_path, monkeypatch, capsys):
+    parent = tmp_path / "cf"
+    cf = parent / "app" / ".cf"
     cf.mkdir(parents=True)
     target = tmp_path / "other"
     target.mkdir()
@@ -275,9 +360,9 @@ def test_reference_catalog_rejects_a_real_index_directory_junction(tmp_path, mon
     else:
         link.symlink_to(target, target_is_directory=True)
 
-    monkeypatch.chdir(workspace)
-    is_error, text = call_tool(_State(None), "references", {})
-    assert not is_error and "cannot read index" in text and "リパースポイント" in text
+    monkeypatch.chdir(tmp_path)
+    code, text, _ = _references(capsys, parent)
+    assert code == 0 and "cannot read index" in text and "リパースポイント" in text
 
 
 def test_mcp_searches_only_selected_indexes_and_labels_overlapping_source_ids(tmp_path, monkeypatch):
@@ -380,10 +465,13 @@ def test_mcp_reuses_a_junction_target_index(tmp_path):
     else:
         link.symlink_to(target, target_is_directory=True)
 
+    r = run_cli("references", str(workspace / "external"), "JunctionSearchMarker", "--format", "json", cwd=workspace)
+    assert r.returncode == 0, r.stderr
+    (entry,) = json.loads(r.stdout)["entries"]
+    assert entry["directory"] == str(link) and entry["state"] == "indexed"       # リンクは解決しない
+    assert entry["hints"] and entry["hints"][0]["source_id"] == "nox" and entry["hints"][0]["path"] == "Search.md"
     server = Mcp(workspace)
     try:
-        is_error, text = server.tool("references", {"query": "JunctionSearchMarker"})
-        assert not is_error and "Nox" in text and "nox:Search.md" in text
         is_error, text = server.tool("search", {
             "query": "JunctionSearchMarker", "mode": "keyword", "directory": "external/Nox"})
         assert not is_error and "nox:Search.md" in text and f"roots: nox = {target}" in text
@@ -778,32 +866,40 @@ def test_tools_appear_with_a_notification_when_an_index_is_built(indexed_workspa
         reader.start()
         reader.join(timeout=20)
         assert got and json.loads(got[0]) == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
+        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status"]
     finally:
         server.close()
 
 
-def test_tools_are_offered_when_only_references_have_an_index(indexed_workspace, tmp_path, outside_any_workspace):
-    """作業フォルダに索引が無くても、external の下に参照用の索引があれば、道具と、参照を探す指示を出す。"""
+def test_an_index_in_a_subfolder_named_external_does_not_offer_tools(indexed_workspace, tmp_path, outside_any_workspace):
+    """0.6.0 から、作業フォルダの下の特定の名前のフォルダ(以前の external)は特別に扱わない。作業フォルダに索引が
+    無ければ、下のフォルダに索引があっても、道具は出さず、挨拶も索引の無い 1 文のまま。"""
     import shutil
     from context_foundation import mcp_server
     ws = tmp_path / "project"
     (ws / "external").mkdir(parents=True)
+    shutil.copytree(indexed_workspace / ".cf", ws / "external" / "Engine" / ".cf")
     server = Mcp(ws)
     try:
         init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
         assert init["instructions"] == mcp_server.INSTRUCTIONS_NO_INDEX
         assert server.call("tools/list")["result"]["tools"] == []
-        shutil.copytree(indexed_workspace / ".cf", ws / "external" / "Engine" / ".cf")
+        # 道具は出していないが、directory で渡せば、その索引を探せる(hook の知らせが無いホストでも、壊れない)
+        is_error, text = server.tool("search", {"query": "job scheduler steal", "mode": "keyword",
+                                                "directory": "external/Engine"})
+        assert not is_error and "Core/JobScheduler.cpp" in text
     finally:
         server.close()
-    server = Mcp(ws)
-    try:
-        init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
-        assert init["instructions"] == mcp_server.INSTRUCTIONS_REFERENCES
-        assert [t["name"] for t in server.call("tools/list")["result"]["tools"]] == ["search", "status", "references"]
-    finally:
-        server.close()
+    assert not hasattr(mcp_server, "INSTRUCTIONS_REFERENCES") and not hasattr(mcp_server, "REFERENCES_DIR")
+
+
+def test_references_is_not_an_mcp_tool(mcp):
+    """references は 0.6.0 から CLI だけ(MCP で呼ぶと、知らない道具)。"""
+    mcp.call("initialize", {"protocolVersion": "2025-06-18"})
+    reply = mcp.call("tools/call", {"name": "references", "arguments": {}})
+    assert reply["error"]["code"] == -32602 and "Unknown tool: references" in reply["error"]["message"]
+    from context_foundation import mcp_server
+    assert mcp_server.call_tool(mcp_server._State(None), "references", {}) == (True, "Unknown tool: references")
 
 
 def test_watch_index_notifies_once_per_change(monkeypatch):

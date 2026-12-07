@@ -13,7 +13,7 @@ Visual Studio Code は、今回の確認と手順の対象にしていません�
 このリポジトリは、Copilot のプラグイン `context-foundation` で、リポジトリ
 自身がそのプラグインを載せた Marketplace です(`plugin.json`、
 `.github/plugin/marketplace.json`)。プラグインには、読み取り専用の MCP
-サーバー(`mcp.json`)、セッションの始めの hook、控えの skill
+サーバー(`mcp.json`)、hook(セッションの始めと、道具の後)、控えの skill
 `context-search` が入っています。
 
 | 入れ方 | 向いている人 | Python の依存の置き場 |
@@ -463,8 +463,8 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
 - 版管理・ビルドの出力・依存物のフォルダ(`.git`・`node_modules`・`build`・
   `bin` など、索引に入らない名前)と、名前が `.` で始まるものは、出しません。
   フォルダへのリンク・ジャンクションは出します
-- `external\Engine` のように、直下のフォルダの中にあるジャンクションは一覧に
-  出ませんが、「. (作業フォルダ全体)」か `external` を選べば、`index` がそれを
+- `deps\Engine` のように、直下のフォルダの中にあるジャンクションは一覧に
+  出ませんが、「. (作業フォルダ全体)」か `deps` を選べば、`index` がそれを
   root にした source を足します(選んだフォルダの 2 段下まで。0.4.15 から。
   readme-ja.md の「複数のリポジトリを横断して検索する」)
 - 一覧は名前の順で 40 個までで、それより多いときは、出していない数を一覧の
@@ -828,7 +828,7 @@ copilot plugin install context-foundation@context-foundation
 
 | 出し方 | 中身 | 入れ方 |
 | --- | --- | --- |
-| MCP サーバーと hook(既定) | ツールは `search`・`status`・`references`。読み取り専用。`references` は `external` 直下の索引を一覧にし、keyword のヒントを出す。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新)) | プラグイン(`mcp.json` と `hooks.json`) |
+| MCP サーバーと hook(既定) | ツールは `search`・`status`(0.5 にあった `references` は、0.6.0 で CLI だけにした)。読み取り専用。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。セッションの始めの hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新))。道具の後の hook は、道具が触れた別のフォルダに索引があれば知らせる(下の「[道具の後の hook](#道具の後の-hook別のフォルダの索引を知らせる)」) | プラグイン(`mcp.json` と `hooks.json`) |
 | skill(控え) | `skills/context-search`。MCP の道具が使えない場面で、検索の CLI を 1 回呼ぶ。最初の用意(setup)のしかたも、ここに書いてある | プラグイン |
 | skill(用意) | `skills/context-search-setup`。用意を、利用者に尋ねながら進める(パッケージ、手元に置いたモデルのフォルダ) | プラグイン |
 | 拡張(`/context-setup`・`/context-index`) | 利用者が打つ、用意をするコマンドと、索引を作る・作り直すコマンド。モデルを呼ばない。Copilot CLI の実験的機能を有効にすると読み込まれる(上の「`/context-index`」) | プラグイン(`com.github.copilot\extensions`) |
@@ -880,8 +880,11 @@ MCP の形で気を付けること:
   になり、道具の一覧は空で返す(0.4.7 から)。道具の定義は、使わない回でも
   毎回モデルに送られ、2 つで 381 トークンになるため(Copilot CLI 1.0.114 の
   `/context` で数えた)【実測】。この数字は、0.4.23 までの定義(2 つ、1,296
-  バイト)でのもの。0.5.0 で道具が 3 つ(2,312 バイト)になり、0.5.1 からは
-  2,398 バイトで、トークンは数え直していない【未確認】。サーバーは 3 秒おきに索引の有無を見て、
+  バイト)でのもの。0.5.0 で道具が 3 つ(2,312 バイト)になり、0.5.1 では
+  2,398 バイト、0.6.0 で `references` を外して 2 つ(1,742 バイト)にした。
+  トークンは数え直していない【未確認】。道具を出すかは、作業フォルダ(か、
+  その親)の索引だけで決める(0.6.0 から。0.5 では、作業フォルダに索引が
+  無くても、`external` の直下に索引があれば出していた)。サーバーは 3 秒おきに索引の有無を見て、
   変わったら `notifications/tools/list_changed` で知らせる。Copilot CLI
   1.0.114 は、知らせを受けると、次にモデルを呼ぶときに一覧を取り直す。
   そのため、セッションの途中で `/context-index` で索引を作ると、次の依頼
@@ -905,6 +908,116 @@ skill の形(控え)の弱み【実測】:
   の索引で、中央値 2.0 秒)
 - shell の許可が要る(下の「許可」)
 - skill を読むかどうかは、モデルが決める
+
+## 道具の後の hook(別のフォルダの索引を知らせる)
+
+0.6.0 から、プラグインの `hooks.json` に postToolUse の hook があります
+(`python -I "${PLUGIN_ROOT}/ctxf.py" path-hint --mcp`、`timeoutSec` は
+5 秒)。エージェントが道具で別のフォルダに触れたとき、そのフォルダに
+索引があれば、道具の結果に 1 文を添えて、検索にそのフォルダを渡すよう
+知らせます。0.5 までは、作業フォルダの `external` の下の索引を MCP の
+`references` で探す決まりでしたが、0.6.0 で外しました。
+
+見るもの:
+
+- hook の入力(`sessionId`・`cwd`・`toolName`・`toolArgs` など)の
+  `toolArgs` のうち、パスを書く項目だけ: `path`・`paths`・`file_path`・
+  `filePath`・`root`・`dir`・`directory`・`directories`・`folder`・`cwd`・
+  `command`。本文や検索の語(`file_text`・`old_str`・`new_str`・`pattern`・
+  `query`・`description`・`glob` など)は見ません。`toolArgs` は、JSON の
+  文字列でもオブジェクトでも読みます(Copilot CLI の版で、どちらも来ます
+  【実測】)。JSON として読めない文字列からは、何も拾いません
+- `command`(シェルの道具)は、引用符(`"`・`'`)の中を 1 語にし、残りを
+  空白で切って、`\` か `/` を含む語か、ドライブ文字で始まる語だけを
+  パスとみなします。`--name=<パス>` と、PowerShell の `-Name:<パス>` は、
+  値を使います。`--config` の値は、区切りが無くても(`--config sub`)
+  パスとみなします。引用符の中がコマンドの列のとき(`bash -c "cd X && ls"`・
+  `powershell -Command "..."`・`cmd /c "..."`)は、中身からも同じ決まりで
+  拾います(1 段まで)。ほかの項目の値は、1 つのパスとして扱います
+- 相対パスは、入力の `cwd` から解決します。`~` は展開します。Windows では
+  `/c/...`(Git Bash の形)を `C:\...` に読み替えます。ただし、`/s/b` の
+  ように 1 文字の区切りだけが並ぶ語は、cmd のスイッチとみなして捨てます
+  (`/c/a` のような 1 文字のフォルダも、拾いません)。`*`・`?` があれば、
+  その前までを使います
+- 見ないもの: URL(`://` を含む)、UNC とデバイスのパス(`\\server\share`・
+  `\\?\`・`//depot/...` など。ファイルに一切触れずに捨てます)、Windows で
+  ドライブの無い `/s`・`\foo` の形、プラグインのフォルダの中。調べるパスは
+  1 回に 16 個までです。割り当てたネットワークドライブ(`Z:\...`)は、
+  ほかのドライブと区別できないので、そのまま調べます
+- 各パスから親へ(64 段まで)たどり、最初の `.cf\index.db` を探します。
+  リンクは解決せずに字面のままたどり、見つかった索引は、リンクを解決した
+  場所で比べます。作業フォルダ(`cwd`)から親へたどって見つかる索引と同じ
+  ものは、知らせません。作業フォルダの中の別の索引(`sub\.cf` など)は
+  知らせます
+
+知らせ方:
+
+- 同じ索引は、セッションごとに 1 回だけです。並列に動いた hook でも
+  1 回です
+- このプラグインの道具(`context-foundation-search`・
+  `context-foundation-status`)で渡したフォルダの索引と、シェルで `ctxf.py`
+  を動かしたときに渡したフォルダ(`--config` の値と、コマンドの中から拾えた
+  パス)の索引は、知らせ済みにするだけで、文は出しません。拾えなかった
+  フォルダ(変数で渡したものなど)は、後で触れたときに知らせます
+- 用意(setup)が済んでいないときは、何も出しません
+- 作業フォルダに索引があって、検索の道具が出ているときは、
+  「`<フォルダ>` has its own context-foundation index. … call the
+  context-foundation-search tool with directory `<フォルダ>` before grepping
+  it.」と、道具が使えないときの skill の使い方を出します。作業フォルダに
+  索引が無く、道具が出ていないときは、skill `context-search` と
+  `--config <フォルダ>` を案内します。パスとプラグインのフォルダが安全な
+  文字だけのときは、`python -I "<…>\ctxf.py" search --config "<フォルダ>"
+  "<question>"` のコマンドも書きます(`$`・`;`・`"` などを含むフォルダと、
+  `\` で終わるドライブの根(`P:\`)では書きません)
+- 文の中のフォルダは、作業フォルダの下なら作業フォルダからの相対パス、外
+  なら絶対パスで書きます。コマンドの形の `--config` には、作業フォルダの下
+  でも絶対パスを書きます(どのフォルダから動かしても、同じ索引を指すため)。
+  400 文字を超えるフォルダと、制御文字・改行を含むフォルダは知らせません
+  (全角スペースなどの空白を含むフォルダは知らせます)。1 回に知らせる索引は
+  8 つまで、文は 3,000 文字までです
+  (postToolUse の `additionalContext` は合計 10 KB まで【公式】)
+- 環境変数 `CF_CONFIG` があるとき(MCP サーバーは、いつもその索引を使う)と、
+  `CF_PATH_HINT=0` のときは、何もしません。入力が 1 MiB を超えるとき
+  (入力には道具の結果 `toolResult` も入るので、大きなファイルを読んだ回や
+  長い出力の回は、パスが短くても知らせません。次に触れた回に知らせます)、
+  入力の JSON が壊れているときも、何もしません。何が起きても終了コード 0 で
+  終わり、出すのは JSON 1 つか、何も出さないかです
+
+知らせ済みの記録は、利用者ごとの置き場の `path-hint` の下に、セッション
+ごとのフォルダと、索引ごとの空のファイルで置きます(名前はハッシュ)。
+フォルダの更新日時が 7 日より前のセッションの記録は、新しいセッションの
+記録を作るときに消します。入力に `sessionId` が無いときは、作業フォルダ
+ごとに記録し、2 時間たつと、また知らせます。記録の置き場に書けないときは、
+知らせません(覚えられないと、道具のたびに繰り返すため)。
+
+気を付けること:
+
+- 道具を呼ぶたびに、入口(`python -I ctxf.py`)を 1 回起動します。この PC
+  での起動の時間は、1 回 約 70〜150 ミリ秒でした(同じ入口の `session-hint`
+  で 5 回測りました)【実測】。道具をたくさん呼ぶセッションでは、その分だけ
+  遅くなります
+- 知らせは、エージェントがそのフォルダに最初に触れた後に出ます。触れる前に、
+  別のフォルダの索引を勧めることはありません
+- シェルのコマンドの中のパスは、取りこぼすことがあります(変数、
+  `cd` の後の相対パス、ドライブの無いパスなど)。逆に、引用符の中の文
+  (`echo "..."` など)に書いたパスを拾って、触れていないフォルダの索引を
+  知らせることもあります(セッションごとに 1 回だけです)
+- 知らせには、索引のあるフォルダのパス(作業フォルダの外なら絶対パス)が
+  入り、モデルに送られます。コマンドの形を書くとき(道具が出ていない作業
+  フォルダ)は、索引のフォルダの絶対パス(作業フォルダの下の索引でも)と、
+  入口の `ctxf.py` の絶対パスも入ります。パスには、利用者の名前が入ること
+  があります(GitHub から入れたプラグインの入口は、既定では利用者のホームの
+  下の `.copilot` にあります)
+- 取ってきたリポジトリに入っていた `.cf` も、索引として勧めてしまいます。
+  そういう `.cf` は、消して作り直します([readme-ja.md](../readme-ja.md) の
+  「データの扱い」)
+- 会話が圧縮されて知らせが消えても、同じセッションでは、もう一度は出し
+  ません
+- 索引の無い作業フォルダでは、MCP の道具が出ないので、別のフォルダの索引は
+  skill か CLI の `--config` で使います。postToolUse の hook を動かさない
+  ホストでは、知らせも出ません。エージェントに、フォルダを `directory` か
+  `--config` で渡すよう頼みます
+- 要らないときは、Copilot を起動する環境に `CF_PATH_HINT=0` を置きます
 
 ## 許可
 
@@ -983,6 +1096,7 @@ semantic` か keyword だけか)を出します。
 | 同上 | `context-setup.log` | `/context-setup` の出力(setup の出力)。毎回書き直す |
 | 同上 | `models`(約 490 MB) | 埋め込みモデル |
 | 同上 | `state.json` | `.bat` の対話が覚える、作業フォルダと `cases.jsonl` の場所 |
+| 同上 | `path-hint\<セッションのハッシュ>\<索引のハッシュ>` | 道具の後の hook が、どの索引をもう知らせたかの記録(中身の無いファイル。0.6.0 から)。7 日より前のものは、hook が消す。リポジトリを取得して使う人も、ここに置く |
 | Copilot の設定フォルダ(`~/.copilot`。`COPILOT_HOME` で変わる) | `installed-plugins\context-foundation\context-foundation` | GitHub から入れたプラグインの写し |
 | 取得したリポジトリのフォルダ | `.venv`(約 190 MB) | `setup.bat` が作る仮想環境 |
 
@@ -990,10 +1104,10 @@ semantic` か keyword だけか)を出します。
 でも、そのフォルダ 1 つにまとまります(モデルだけは `CF_MODEL_CACHE` で
 別にできます)。
 
-| OS | 仮想環境(`runtime`) | モデル(`models`)と `state.json` |
+| OS | 仮想環境(`runtime`)と `path-hint` | モデル(`models`)と `state.json` |
 | --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\context-foundation\runtime` | `%LOCALAPPDATA%\context-foundation\models`、`...\state.json` |
-| Linux・macOS | `~/.local/share/context-foundation/runtime`(`XDG_DATA_HOME` があればその下) | `~/.cache/context-foundation/models`、`~/.cache/context-foundation/state.json` |
+| Windows | `%LOCALAPPDATA%\context-foundation\runtime`、`...\path-hint` | `%LOCALAPPDATA%\context-foundation\models`、`...\state.json` |
+| Linux・macOS | `~/.local/share/context-foundation/runtime`、`.../path-hint`(`XDG_DATA_HOME` があればその下) | `~/.cache/context-foundation/models`、`~/.cache/context-foundation/state.json` |
 
 Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場を引き継いで
 いるためです。
@@ -1009,9 +1123,46 @@ Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場
 
 リポジトリを取得して入れたときは、1 と 2 の代わりに
 `unregister-copilot.bat` を動かし、取得したフォルダごと消します(`.venv`
-もその中です)。プラグインを外しても、3 と 4 は残ります。
+もその中です)。プラグインを外しても、3 と 4 は残ります。どちらの入れ方でも、
+道具の後の hook の記録(`path-hint`)は利用者ごとの置き場にあるので、3 で
+消えます。
 
 ## 確かめたこと
+
+### 0.6.0(`external` の扱いと MCP の `references` を外し、道具の後の hook を足す)
+
+確かめた日は 2026-12-07 です。Windows 11 の、これまでの Copilot CLI の
+セッションの記録(`~/.copilot/session-state` の下の `events.jsonl`)と、
+入口を手で動かした結果です。新しい hook を入れた Copilot CLI を、実物で
+動かしてはいません(確かめようとした回は、BYOK の API のキーが断られ
+ました)【未確認】。
+
+- postToolUse の hook の入力は、`sessionId`・`timestamp`・`cwd`・
+  `toolName`・`toolArgs`・`toolResult` だった。`toolArgs` は、古い版では
+  JSON の文字列、新しい版ではオブジェクトで届いていた【実測】
+- 道具の名前と引数は、`view {path, view_range}`・`edit {path, old_str,
+  new_str}`・`create {path, file_text}`・`glob {pattern, paths}`・
+  `grep`/`rg {pattern, paths, glob, …}`(`paths` は文字列か配列)・
+  `powershell {command, description}`・`bash {command}` だった。この
+  プラグインの MCP の道具は `context-foundation-search {query, directory |
+  directories}`・`context-foundation-status {directory}` だった【実測】
+- postToolUse の hook が返した `{"additionalContext": "..."}` の文が、
+  直後の道具の結果(モデルに渡る文)に入っていた(Copilot CLI 1.0.115 の
+  記録)【実測】。公式文書にも、postToolUse は `additionalContext` を足せる
+  (合計 10 KB まで)とある【公式】
+- 入口(`python -I ctxf.py`)の起動は、1 回 約 70〜150 ミリ秒だった
+  (`session-hint` で 5 回)【実測】。postToolUse の hook は、道具を呼ぶたびに
+  これだけかかる
+- 手元にソースの無いリポジトリの流れ(書き出す → `index --workspace <dir>
+  --snapshot --revision …` → 消す → `search --config <dir> --format json` →
+  書き出し直して `--replace-snapshot` → `references <親> <質問> --format
+  json`)を、`--no-embed` で手で動かし、本文・行・版・保存用の印が返ること、
+  `--replace-snapshot` が無いと断ることを確かめた【実測】
+- まだ確かめていないこと【未確認】: Copilot CLI の実物で、新しい hook が
+  知らせを出し、モデルが `directory` を渡して検索すること。hook の入力の
+  `cwd` が、いつもセッションの作業フォルダと同じか。hook が `timeoutSec`
+  (5 秒)を超えたときに、Copilot CLI がどうするか。GitHub Copilot app で
+  postToolUse の hook が動くか
 
 ### 0.5.2(自動の更新の始まりと終わりを、Copilot CLI の画面に出す)
 
@@ -1440,6 +1591,9 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
 - 本当のネットワークの共有フォルダ(UNC)の上の作業フォルダ(確かめたのは、
   自分の PC の管理用の共有だけ)
 - タスク スケジューラでの、索引の定期の更新(上の「索引を更新する」)
+- 道具の後の hook(0.6.0)を、Copilot CLI とアプリの実物で動かすこと。
+  hook の入力の `cwd` がいつもセッションの作業フォルダと同じか、
+  `timeoutSec` を超えたときの動き(上の「0.6.0」)
 - Visual Studio Code
 
 ## チームの Marketplace に載せる
@@ -1453,7 +1607,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.5.2"
+  "version": "0.6.0"
 }
 ```
 
@@ -1487,6 +1641,9 @@ Copilot の側に意味検索があるなら、それを使えば済みます。
   <https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference>
 - hook の入出力
   <https://docs.github.com/en/copilot/reference/hooks-reference>
+- hook の設定(postToolUse の `additionalContext`。合計 10 KB まで。
+  2026-12-07 に参照)
+  <https://docs.github.com/en/copilot/reference/hooks-configuration>
 - MCP サーバーの登録
   <https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers>
 - 自分のキーで使うモデルの設定(BYOK)

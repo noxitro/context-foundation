@@ -3,6 +3,7 @@
   python -I ctxf.py setup                初回の用意: 依存の入った仮想環境(埋め込みモデルは入れない。有無だけを出す)
   python -I ctxf.py search "<質問>"      検索(init / index / status などのコマンドも同じ形で渡す)
   python -I ctxf.py session-hint         Copilot の sessionStart の hook 用(標準入力に JSON。索引の差分更新も裏で始める)
+  python -I ctxf.py path-hint            Copilot の postToolUse の hook 用(道具が触れた別のフォルダに索引があれば知らせる)
   python -I ctxf.py auto-index-start <作業フォルダ>  Copilot CLI の拡張用(起動したときに、同じ差分更新を裏で始める)
   python -I ctxf.py where                使う python と置き場、モデル、索引を出す(うまく動かないときの確認)
 
@@ -244,10 +245,15 @@ def session_hint_not_ready(reason, kind=""):
             "new session.")
 
 
-def find_index(cwd):
-    """cwd かその親にある索引(.cf/index.db)のパス。無ければ None。"""
+def find_index(cwd, max_depth=None):
+    """cwd かその親にある索引(.cf/index.db)のパス。無ければ None。リンクは解決せず、字面のまま親へたどる。
+    max_depth を渡すと、cwd を含めてその数のフォルダまでしか見ない。"""
     d = os.path.abspath(cwd) if isinstance(cwd, str) and cwd else None
+    depth = 0
     while d:
+        if max_depth is not None and depth >= max_depth:
+            return None
+        depth += 1
         path = os.path.join(d, ".cf", "index.db")
         if os.path.isfile(path):
             return path
@@ -335,6 +341,409 @@ def auto_index_start(argv):
         sys.stdout.write(json.dumps({"index": index, "started": started}) + "\n")
         sys.stdout.flush()
     except (OSError, ValueError):
+        pass
+    return 0
+
+
+# --- 別のフォルダの索引を知らせる(postToolUse の hook。0.6.0 から) ---
+# エージェントが道具(view・grep・シェルなど)で別のフォルダに触れたら、そこから親へたどって .cf/index.db を探し、
+# 見つかれば「そのフォルダには索引がある。検索にそのフォルダを渡す」と、道具の結果に 1 文を添える。同じ索引は
+# セッションごとに 1 回だけ。道具ごとに動くので、標準ライブラリだけで、ファイルの有無を見るだけにする
+PATH_HINT_ENV = "CF_PATH_HINT"                 # 0 で何もしない(切る手段)
+PATH_HINT_MAX_INPUT = 1 << 20                  # 標準入力を読む上限(これより大きい入力では何もしない)
+# パスを書く項目。ほかの項目(file_text・old_str・new_str・pattern・query・description・glob など)は見ない
+# (本文や検索の語の中の、パスに見える文字列を拾わないため)
+PATH_HINT_KEYS = frozenset(("path", "paths", "file_path", "filePath", "root", "dir", "directory", "directories",
+                            "folder", "cwd", "command"))
+PATH_HINT_OWN_TOOL = "context-foundation-"     # このプラグインの MCP の道具(Copilot CLI では <サーバー>-<道具>)
+PATH_HINT_OWN_KEYS = frozenset(("directory", "directories"))
+PATH_HINT_MAX_STRINGS = 64                     # 集める文字列の数
+PATH_HINT_MAX_CHARS = 4096                     # 1 つの文字列の長さ(超えた分は見ない)
+PATH_HINT_MAX_NESTING = 16                     # 引数の入れ子の深さ
+PATH_HINT_MAX_PATHS = 16                       # 調べるパスの数
+PATH_HINT_MAX_DEPTH = 64                       # 親へたどる段数
+PATH_HINT_MAX_DIR_CHARS = 400                  # これより長いフォルダは知らせない
+PATH_HINT_MAX_INDEXES = 8                      # 1 回に知らせる索引の数
+PATH_HINT_MAX_TEXT = 3000                      # 知らせる文の長さ(postToolUse の additionalContext は合計 10 KB まで)
+PATH_HINT_KEEP_SECONDS = 7 * 86400             # セッションの記録を残す期間(フォルダの更新日時で見る)
+PATH_HINT_NO_SESSION_SECONDS = 2 * 3600        # sessionId の無い入力での、記録の期限(過ぎたら、また知らせる)
+PATH_HINT_CLEAN_SCAN, PATH_HINT_CLEAN_REMOVE = 1000, 32
+_HINT_WORD_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|([^\s"\']+)')
+_HINT_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_HINT_MSYS_RE = re.compile(r"^/([A-Za-z])/")
+# 1 文字の区切りだけが並ぶ語(/s/b・/s/i/n)。cmd のスイッチを詰めて書いたもので、msys のパスとは読まない
+_HINT_SWITCHES_RE = re.compile(r"(?:/[A-Za-z0-9]){2,}/?")
+# 案内するコマンドに入れてよい文字(英数字、空白、\ / : . _ - ( ) + , ~ と非 ASCII)。$ ` " ' ; & | % ! などを含む
+# パスは、シェルが別の意味に読むので、コマンドの形では書かない。非 ASCII のうち、PowerShell が引用符として読む
+# 文字(U+2018〜U+201F。‘ ’ “ ” など)は除く
+_HINT_COMMAND_SAFE_RE = re.compile(r"[A-Za-z0-9 \\/:._\-()+,~\u0080-‗†-\U0010ffff]+")
+
+
+def _hint_unc(path):
+    """UNC・デバイスのパス(\\\\server\\share、\\\\?\\、\\\\.\\、//depot/... など)か。これらは、ファイルに触れずに捨てる
+    (ネットワークへの問い合わせで hook を待たせない。depot のパスもここで落ちる)。"""
+    if path[:2] in ("\\\\", "//", "\\/", "/\\"):
+        return True
+    if os.name == "nt":
+        drive = os.path.splitdrive(path)[0]
+        return drive[:2] in ("\\\\", "//", "\\/", "/\\")
+    return False
+
+
+def _hint_strings(args, keys):
+    """toolArgs から、keys の項目の文字列を (項目名, 文字列) で集める(入れ子もたどる。数と長さに上限)。"""
+    out = []
+
+    def take(key, value, depth):
+        if len(out) >= PATH_HINT_MAX_STRINGS or depth > PATH_HINT_MAX_NESTING:
+            return
+        if isinstance(value, str):
+            out.append((key, value[:PATH_HINT_MAX_CHARS]))
+        elif isinstance(value, list):
+            for item in value:
+                take(key, item, depth + 1)
+
+    def walk(value, depth):
+        if len(out) >= PATH_HINT_MAX_STRINGS or depth > PATH_HINT_MAX_NESTING:
+            return
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in keys:
+                    take(key, item, depth + 1)
+                else:
+                    walk(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, depth + 1)
+
+    walk(args, 0)
+    return out
+
+
+def _hint_inner_command(quoted):
+    """引用符の中身が、それ自体コマンドの列か(bash -c "cd X && ls"・cmd /c "type X" など)。空白を含み、最初の語が
+    パスの形(\\ か / を含む、ドライブ文字・~・. で始まる)でないとき。空白を含むパスそのものは、切り直さない。"""
+    parts = quoted.split()
+    if len(parts) < 2:
+        return False
+    first = parts[0]
+    return not ("\\" in first or "/" in first or first[:1] in ("~", ".") or _HINT_DRIVE_RE.match(first))
+
+
+def _hint_command_words(command, nested=False):
+    """シェルのコマンドから、パスらしい語を取り出す。引用符(" と ')の中を先に 1 語として切り出し、残りを空白で切る
+    (shlex の posix の形は \\ を消すので使わない)。\\ か / を含むか、ドライブ文字で始まる語だけ。ただし
+    --config の値は、区切りが無くても取る(skill の検索の `--config sub`)。--name=<パス> と -Name:<パス>
+    (PowerShell)は値を取る。引用符の中身がコマンドの列なら、1 語のまま残したうえで、中身からも同じ決まりで
+    取る(1 段まで)。"""
+    words = []
+    take_next = False
+    for m in _HINT_WORD_RE.finditer(command):
+        quoted = m.group(1) if m.group(1) is not None else m.group(2)
+        word = quoted
+        forced, take_next = take_next, False
+        if word is None:
+            word = m.group(3).strip(";,|&<>()")
+            if word == "--config":
+                take_next = True
+                continue
+            if word.startswith("-"):
+                name, sep, value = word.partition("=")          # --name=<パス>
+                if not sep and word.find(":") > 2:              # -Name:<パス>(-C:\x のような 1 文字は割らない)
+                    name, sep, value = word.partition(":")
+                if sep:
+                    word, forced = value, name == "--config"
+                elif forced:                                    # --config の後がオプションなら、値ではない
+                    forced = False
+        if word and (forced or "\\" in word or "/" in word or _HINT_DRIVE_RE.match(word)):
+            words.append(word)
+        if quoted is not None and not nested and _hint_inner_command(quoted):
+            words.extend(_hint_command_words(quoted, nested=True))
+    return words
+
+
+def _hint_path(word, cwd):
+    """1 つの語を、調べる絶対パスにする。調べないもの(URL・UNC・デバイス・Windows のドライブの無い根付きの語)は
+    None。ファイルには触れない。"""
+    if not word or "://" in word or "\x00" in word or _hint_unc(word):
+        return None
+    for mark in ("*", "?"):
+        if mark in word:
+            word = word[:word.index(mark)]
+    if not word.strip():
+        return None
+    if word.startswith("~"):
+        word = os.path.expanduser(word)
+        if word.startswith("~") or _hint_unc(word):
+            return None
+    if os.name == "nt":
+        if _HINT_SWITCHES_RE.fullmatch(word):   # dir /s/b・findstr /s/i: cmd のスイッチ
+            return None
+        m = _HINT_MSYS_RE.match(word)
+        if m:                                   # /c/dev/... (Git Bash の形) は C:\dev\...
+            word = m.group(1).upper() + ":\\" + word[3:]
+        drive, rest = os.path.splitdrive(word)
+        if not drive and rest[:1] in ("\\", "/"):          # /s・\foo: コマンドの指定か、どのドライブか分からない
+            return None
+        if drive and rest[:1] not in ("\\", "/"):          # C:foo: そのドライブの作業フォルダからの相対
+            return None
+    if not os.path.isabs(word):
+        word = os.path.join(cwd, word)
+    path = os.path.abspath(word)
+    return None if _hint_unc(path) else path
+
+
+def _hint_under(path, folder):
+    a, b = os.path.normcase(path), os.path.normcase(folder)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def _hint_paths(strings, cwd):
+    """集めた文字列から、調べるパス(重ならない絶対パス。数に上限)。入口のフォルダ(HERE)の下は調べない。"""
+    out, seen = [], set()
+    for key, text in strings:
+        for word in (_hint_command_words(text) if key == "command" else [text]):
+            path = _hint_path(word.strip(), cwd)
+            if path is None or _hint_under(path, HERE) or os.path.normcase(path) in seen:
+                continue
+            seen.add(os.path.normcase(path))
+            out.append(path)
+            if len(out) >= PATH_HINT_MAX_PATHS:
+                return out
+    return out
+
+
+def _hint_key(index):
+    """索引を比べる・記録する鍵(リンク・ジャンクションを解決し、Windows では大文字小文字をそろえる)。"""
+    return os.path.normcase(os.path.realpath(index))
+
+
+def _hint_digest(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def _tools_shown(cwd):
+    """MCP サーバーが検索の道具を出しているか(サーバーと同じ決め方: cwd から親へたどって最初の .cf(config.toml か
+    index.db を持つもの)に、index.db がある)。"""
+    d = cwd
+    for _ in range(PATH_HINT_MAX_DEPTH):
+        cf = os.path.join(d, ".cf")
+        has_index = os.path.isfile(os.path.join(cf, "index.db"))
+        if has_index or os.path.isfile(os.path.join(cf, "config.toml")):
+            return has_index
+        parent = os.path.dirname(d)
+        if parent == d:
+            return False
+        d = parent
+    return False
+
+
+def _hint_record(data, cwd):
+    """(このセッションの記録のフォルダ, 記録の期限の秒数か None)。sessionId が無ければ、作業フォルダで分け、
+    期限を短くする(同じ作業フォルダの別のセッションにも、しばらくすると知らせる)。"""
+    base = os.path.join(data_home(), "path-hint")
+    session = data.get("sessionId")
+    if isinstance(session, str) and session:
+        return os.path.join(base, _hint_digest(session)), None
+    return os.path.join(base, _hint_digest("cwd:" + os.path.normcase(cwd))), PATH_HINT_NO_SESSION_SECONDS
+
+
+def _hint_marked(record, key, ttl):
+    try:
+        age = time.time() - os.stat(os.path.join(record, _hint_digest(key))).st_mtime
+    except OSError:
+        return False
+    return ttl is None or age <= ttl
+
+
+def _hint_clean(base, keep):
+    """古いセッションの記録(フォルダの更新日時が PATH_HINT_KEEP_SECONDS より前)を消す。数に上限。失敗は無視する。"""
+    removed = 0
+    try:
+        names = os.listdir(base)[:PATH_HINT_CLEAN_SCAN]
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        folder = os.path.join(base, name)
+        if folder == keep or removed >= PATH_HINT_CLEAN_REMOVE:
+            continue
+        try:
+            if now - os.stat(folder).st_mtime <= PATH_HINT_KEEP_SECONDS:
+                continue
+            for item in os.listdir(folder)[:256]:
+                os.remove(os.path.join(folder, item))
+            os.rmdir(folder)
+            removed += 1
+        except OSError:
+            pass
+
+
+def _hint_mark(record, key, ttl):
+    """この索引を「知らせた」と記録する。記録を新しく作れたときだけ真(並列に動いた hook のうち、1 つだけが知らせる)。
+    記録の置き場に書けないときは偽(知らせない。知らせたことを覚えられないと、道具のたびに繰り返すため)。"""
+    try:
+        base = os.path.dirname(record)
+        os.makedirs(base, exist_ok=True)
+        try:
+            os.mkdir(record)
+            _hint_clean(base, record)            # 新しいセッションの始めにだけ、古い記録を片づける
+        except FileExistsError:
+            pass
+        path = os.path.join(record, _hint_digest(key))
+        for _ in range(2):
+            try:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                return True
+            except FileExistsError:
+                if ttl is None:
+                    return False
+                try:
+                    if time.time() - os.stat(path).st_mtime <= ttl:
+                        return False
+                    os.remove(path)              # 期限の過ぎた印は作り直す
+                except FileNotFoundError:
+                    pass
+        return False
+    except OSError:
+        return False
+
+
+def _hint_display(folder, cwd):
+    """知らせる文に書くフォルダ: 作業フォルダの下なら、そこからの相対パス。"""
+    try:
+        rel = os.path.relpath(folder, cwd)
+    except ValueError:                           # ドライブが違う
+        return folder
+    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return folder
+    return rel
+
+
+def _hint_folder_ok(folder):
+    """文に書けるフォルダか: 400 文字まで、制御文字・書式文字・行区切りを含まない。空白(全角スペース・NBSP
+    など。isprintable は偽にする)は通す。"""
+    if len(folder) > PATH_HINT_MAX_DIR_CHARS:
+        return False
+    for c in folder:
+        if not c.isprintable():
+            import unicodedata                   # 印字できない文字があるときだけ読む
+            if unicodedata.category(c) != "Zs":
+                return False
+    return True
+
+
+def path_hint_text(items, tools):
+    """知らせる文(英語)。items は (文に書くフォルダ, 絶対パス) の並び。tools は、検索の道具が出ているか。"""
+    names = [json.dumps(shown, ensure_ascii=False) for shown, _ in items]
+    if len(names) == 1:
+        name = names[0]
+        text = name + " has its own context-foundation index. To find where something is implemented or documented "
+        if tools:
+            return (text + "there, call the context-foundation-search tool with directory " + name + " before grepping "
+                    "it. If that tool is not available, load the context-search skill and search with --config "
+                    + name + ".")
+        text += "there, load the context-search skill and run its search with --config " + name + "."
+        folder = items[0][1]
+    else:
+        text = (", ".join(names[:-1]) + " and " + names[-1] + " each have their own context-foundation index. To find "
+                "where something is implemented or documented in one of them, ")
+        if tools:
+            return (text + "call the context-foundation-search tool with that folder as directory (several as "
+                    "directories) before grepping it. If that tool is not available, load the context-search skill "
+                    "and search with --config and that folder.")
+        text += "load the context-search skill and run its search with --config and that folder."
+        folder = "<folder>"
+    entry = os.path.join(HERE, "ctxf.py")
+    # \ で終わるフォルダ(ドライブの根 P:\)は、"P:\" の \" が閉じ引用符を打ち消すので、コマンドの形では書かない
+    if (all(_HINT_COMMAND_SAFE_RE.fullmatch(p) for p in [entry] + [full for _, full in items])
+            and not any(full.endswith("\\") for _, full in items)):
+        text += (' The command is python -I "' + entry + '" search --config "' + folder + '" "<question>", run as a '
+                 "command of its own.")
+    return text
+
+
+def _path_hint_text(data, mcp):
+    cwd = data.get("cwd")
+    if not isinstance(cwd, str) or not cwd.strip():
+        cwd = os.getcwd()
+    if _hint_unc(cwd):
+        return ""
+    cwd = os.path.abspath(cwd)
+    tool = data.get("toolName") if isinstance(data.get("toolName"), str) else ""
+    args = data.get("toolArgs")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:                       # JSON でない文字列からは、何も拾わない
+            return ""
+    if not isinstance(args, (dict, list)):
+        return ""
+    own = tool.startswith(PATH_HINT_OWN_TOOL)
+    strings = _hint_strings(args, PATH_HINT_OWN_KEYS if own else PATH_HINT_KEYS)
+    # この入口(ctxf.py)をシェルから動かしている(skill の検索)ときも、このプラグインの道具と同じに扱う
+    own = own or any(key == "command" and "ctxf.py" in text for key, text in strings)
+    paths = _hint_paths(strings, cwd)
+    if not paths:
+        return ""
+    workspace = find_index(cwd, PATH_HINT_MAX_DEPTH)
+    skip = {_hint_key(workspace)} if workspace else set()
+    found = []
+    for path in paths:
+        index = find_index(path, PATH_HINT_MAX_DEPTH)
+        if index is None:
+            continue
+        key = _hint_key(index)
+        if key in skip:
+            continue
+        skip.add(key)
+        found.append((key, os.path.dirname(os.path.dirname(index))))
+    if not found:
+        return ""
+    record, ttl = _hint_record(data, cwd)
+    if own:                                       # 知らせ済みにするだけ(もう使っている)
+        for key, _folder in found:
+            _hint_mark(record, key, ttl)
+        return ""
+    found = [(key, folder) for key, folder in found if _hint_folder_ok(folder) and not _hint_marked(record, key, ttl)]
+    if not found:
+        return ""
+    if find_python()[0] is None:                  # 用意ができていなければ、検索を勧めない
+        return ""
+    tools = mcp and _tools_shown(cwd)
+    items = []
+    for key, folder in found[:PATH_HINT_MAX_INDEXES]:
+        item = (_hint_display(folder, cwd), folder)
+        if len(path_hint_text(items + [item], tools)) > PATH_HINT_MAX_TEXT:
+            break
+        if _hint_mark(record, key, ttl):
+            items.append(item)
+    return path_hint_text(items, tools) if items else ""
+
+
+def path_hint(mcp=False, stdin=None):
+    """Copilot の postToolUse の hook から呼ばれる(`path-hint [--mcp]`)。道具の引数のパスから親へたどって、作業
+    フォルダのものではない索引を見つけたら、そのフォルダを検索に渡すように 1 文で知らせる(標準出力に JSON 1 つ)。
+    環境変数 CF_CONFIG があれば(MCP サーバーは常にその索引を使う)、または CF_PATH_HINT が 0 なら、何もしない。
+    何が起きても 0 で終わり、出すのは JSON 1 つか、何も出さないか。"""
+    try:
+        if os.environ.get("CF_CONFIG") or os.environ.get(PATH_HINT_ENV) == "0":
+            return 0
+        if stdin is None:
+            stdin = sys.stdin.buffer if sys.stdin is not None else None
+        if stdin is None:
+            return 0
+        raw = stdin.read(PATH_HINT_MAX_INPUT + 1)
+        if len(raw) > PATH_HINT_MAX_INPUT:
+            return 0
+        data = json.loads(raw.decode("utf-8", "replace") or "null")
+        if not isinstance(data, dict):
+            return 0
+        text = _path_hint_text(data, mcp)
+        if text:
+            sys.stdout.write(json.dumps({"additionalContext": text}))
+            sys.stdout.flush()
+    except BaseException:        # hook は道具の結果を止めない
         pass
     return 0
 
@@ -1298,6 +1707,7 @@ LAUNCHER_HELP = """context-foundation launcher. Its own commands:
   setup [--no-model] [--gpu | --cpu]   install the Python packages; reports the model (setup --help says more)
   where                                show the Python, runtime folder, model and index in use (troubleshooting)
   session-hint [--mcp]                 used by the Copilot sessionStart hook (also starts a background index update)
+  path-hint [--mcp]                    used by the Copilot postToolUse hook: notes another folder's own index
   auto-index-start [<folder>]          used by the Copilot CLI extension: starts the same background index update
 Every other command goes to the tool:"""
 # Windows の仮想環境の python.exe が、仮想環境を作った python を見つけられないときの終了コード
@@ -1377,6 +1787,8 @@ def main():
     os.environ["CF_ENTRY"] = entry_command()     # 子が出す文面は、この入口の呼び方でコマンドを案内する
     if argv[:1] == ["session-hint"]:
         return session_hint(mcp="--mcp" in argv[1:])
+    if argv[:1] == ["path-hint"]:
+        return path_hint(mcp="--mcp" in argv[1:])
     if argv[:1] == ["auto-index-start"]:
         return auto_index_start(argv[1:])
     if argv[:1] == ["setup"]:

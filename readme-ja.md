@@ -343,13 +343,15 @@ PC・PyPI のミラー」)。
 1 つ目の形の入口は、使える python を探して、同じコマンドを動かします
 (環境変数 `CF_PYTHON`、隣の `.venv`、利用者ごとの置き場の順)。2 つ目の
 `--run` は、探さずに、その python で道具を動かします。入口だけのコマンドは
-次の 3 つで、`python -I "<…>\ctxf.py" --help` で一覧が出ます。
+次のとおりで、`python -I "<…>\ctxf.py" --help` で一覧が出ます。
 
 | 入口のコマンド | すること |
 | --- | --- |
 | `setup` | 依存を、利用者ごとの置き場に用意する。埋め込みモデルは入れず、有無と入手先を出す(`--no-model` で、それも出さない)。`--gpu`・`--cpu`・`--help` |
 | `where` | 使う python・PATH の `python`・置き場・モデル・索引を出す(うまく動かないときに最初に見る) |
 | `session-hint` | Copilot のセッションの始めの hook が使う |
+| `path-hint` | Copilot の道具の後の hook(postToolUse)が使う。道具が触れた別のフォルダに索引があれば知らせる(0.6.0 から) |
+| `auto-index-start` | Copilot CLI の拡張が、起動したときに索引の差分更新を始めるのに使う |
 
 | コマンド | すること |
 | --- | --- |
@@ -358,6 +360,7 @@ PC・PyPI のミラー」)。
 | `init <フォルダ>...` | 以前の手順との互換用に `.cf\config.toml` を作る。新規作成には `index` を使う |
 | `search "<質問>"` | 検索する。`--mode`、`--top-k`、`--source <id>`、`--format agent\|human\|json`、`--max-bytes`、`--line-numbers` |
 | `status` | 索引の版・件数・作成日時・作成にかかった時間、source ごとのフォルダ、除いたファイルの数(理由ごと)、構文で分けられなかった割合と、その多いファイル。`--check` で、索引の後に変わった・増えた・消えたファイルを数える(フォルダを歩くので時間がかかる) |
+| `references <親フォルダ> [質問...]` | 親フォルダの直下のフォルダの索引を並べ、質問があれば keyword のヒントを出す(ベクトルは読まない)。`--offset`、`--limit`、`--format agent\|json`。0.6.0 から CLI だけ(下の「手元にソースの無いリポジトリ(Perforce など)から使う」) |
 | `eval --cases <cases.jsonl> --out <フォルダ>` | 評価を回して、要約を書く |
 | `validate --cases <cases.jsonl>` | 評価データの形式を検査する |
 | `serve` | 読み取り専用の MCP サーバー(stdio) |
@@ -524,7 +527,8 @@ top_k = 8
 並べます。
 
 作業フォルダの下にジャンクションを置いて、ほかのリポジトリを参照している
-とき(`external\Engine` など)の例です。
+とき(`deps\Engine` など)の例です。`deps` という名前に意味はありません。
+どんな名前のフォルダでも同じです。
 
 ```toml
 [[source]]
@@ -533,21 +537,21 @@ root = '.'
 
 [[source]]
 id = 'Engine'
-root = 'external\Engine'      # ジャンクションそのものを root にする
+root = 'deps\Engine'          # ジャンクションそのものを root にする
 
 [[source]]
 id = 'Docs'
-root = 'external\Docs'
+root = 'deps\Docs'
 ```
 
 - 索引づくりは、source の中のフォルダのリンクをたどりません。設定に
-  `root = '.'` だけを書くと、`external` の下のジャンクションの中は入りません
+  `root = '.'` だけを書くと、`deps` の下のジャンクションの中は入りません
   (`status` に、たどらなかったリンクとして出ます)。ジャンクションごとに
   `[[source]]` が要ります
 - `init`(`index.bat`・`/context-index` も)は、これを自分で足します。渡した
   フォルダの 2 段下までにあるジャンクション・フォルダのリンクを探し、
   それぞれを root にした source を足します(0.4.15 から)。`ctxf init .` か
-  `ctxf init external` で、上の例と同じ形になります。足さないのは、指す先が
+  `ctxf init deps` で、上の例と同じ形になります。足さないのは、指す先が
   渡したフォルダの中にあるもの(もとの場所で入る)、渡したフォルダを含む
   もの(上のフォルダを指すもの)、ほかと同じ場所を指す 2 本目、足すほかの
   ジャンクションの先の中を指すもの(外側の source で入る)、既定の名前で
@@ -556,21 +560,21 @@ root = 'external\Docs'
   直します
 - 「もとの場所で入る」「外側の source で入る」は、指す先が除くフォルダの中に
   無いときの話です。ジャンクションが、作業フォルダの中やほかのジャンク
-  ションの先の中にある `build` などを指すと(`external\Tool` →
+  ションの先の中にある `build` などを指すと(`deps\Tool` →
   `src\build\tool`)、init は足さず、もとの場所でも除かれるので、どこからも
   入りません。入れるには、そのフォルダ(ジャンク
   ションそのものでも構いません)を root にした `[[source]]` を手で足します
-- 外側の `App` は、`external\Engine` の中を歩きません(ほかの source の
+- 外側の `App` は、`deps\Engine` の中を歩きません(ほかの source の
   ルートなので)。同じファイルは 1 回だけ入ります。ただし、同じ実体を
   2 つの source で指すと(ジャンクション 2 本、ジャンクションと実体の
   絶対パス)、両方に入ります。どちらか 1 つにします
 - `init` は、ジャンクションのパスを、解決せずに書きます。
-  `root = 'external\Engine'` で、呼び名は `Engine` です。指示ファイルに
+  `root = 'deps\Engine'` で、呼び名は `Engine` です。指示ファイルに
   書いたパスと、検索結果の `roots:` の行がそろいます(0.4.13 までは、
   ジャンクションの先の絶対パスと、その名前を書いていました)
-- ジャンクションが作業フォルダの中を指すとき(`external\Self` → `src`)は、
+- ジャンクションが作業フォルダの中を指すとき(`deps\Self` → `src`)は、
   init は source を足さず、`src` はもとの場所で入ります。設定に手で
-  `root = 'external\Self'` を書いたときは、`src` の中は `Self` の側だけで
+  `root = 'deps\Self'` を書いたときは、`src` の中は `Self` の側だけで
   入ります(外側の source は、そこを歩きません)
 - 検索の結果は `Engine:Render/BufferPool.cpp:10-42` の形で、どの source
   から来たかが分かります。MCP の `search` は `source_id` で 1 つに絞れます。
@@ -596,9 +600,11 @@ root = 'external\Docs'
 
 入れた後は、索引のある作業フォルダで Copilot を起動し、ふつうに質問する
 だけです。プラグインには、読み取り専用の MCP サーバー(道具は `search`・
-`status`・`references`)が入っています。セッションの始めの hook が、索引のある作業
+`status`)が入っています。セッションの始めの hook が、索引のある作業
 フォルダでだけ「探すときは、検索を grep より先に」と 1 文で知らせ、モデルが
-検索の道具を呼びます。MCP の道具が使えない場面のために、同じ検索を CLI で
+検索の道具を呼びます。道具の後の hook は、エージェントが別のフォルダに
+触れたとき、そのフォルダに索引があれば知らせます(0.6.0 から。下)。
+MCP の道具が使えない場面のために、同じ検索を CLI で
 呼ぶ skill `context-search` と、用意を対話で進める skill
 `context-search-setup`(手元のモデルのフォルダを尋ねて覚え、索引まで進める)も入って
 います。用意をするには `/context-setup`、
@@ -611,28 +617,38 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
   `search` は `directories` に複数のフォルダを渡して、指定した索引だけを
   一度に検索することもできます。相対パスはセッションの作業フォルダから
   解決します。ジャンクションはリンク先から探します。
-  たとえば `sandbox` から Nox と UE を調べる検索の引数は次のとおりです。
+  たとえば `sandbox` から Nox と UE を調べる検索の引数は次のとおりです
+  (`deps` という名前に意味はありません)。
 
   ```json
-  {"query": "input handling", "directories": ["external\\Nox", "external\\UE"]}
+  {"query": "input handling", "directories": ["deps\\Nox", "deps\\UE"]}
   ```
 
   結果は索引ごとの順位を交互に並べ、出どころの索引とルートを表示します。
   索引が使えないフォルダは理由を表示し、自動作成しません。
   `--config` または `CF_CONFIG` を指定した場合は、そちらが優先です。
-  ほかの道具で開いたフォルダを MCP が自動で検知したり、全フォルダを
-  走査したりはしません。MCP が使えない場合は、CLI の `search --config
+  MCP が使えない場合は、CLI の `search --config
   "<.cf のあるフォルダ>" "<質問>"` で索引を 1 つずつ指定します
-- `references` は、作業フォルダの `external` 直下(ジャンクションを含む)
-  の各フォルダ自身の `.cf` を一覧にし、質問を渡すと keyword のヒントを
-  出します。必要そうな候補をエージェントが選び、`search` に渡せます。
-  語が一致しなくても関連する場合はあるため、ヒントは選択の保証では
-  ありません。`directory` で別の親フォルダも指定できます。既定は 20 件
-  ずつで、続きは同じ質問と `offset` を渡します。ヒントはページ内だけで
-  並べ、全ページを横断した順位ではありません。索引やベクトルを作らず、
-  VCS にも接続しません。`--config` と `CF_CONFIG` は `search` の対象を固定する
-  ため、指定中は `references` を使えません。参照先フォルダのジャンクションは
-  使えますが、`.cf` やその中の設定・索引へのリンクは一覧では自動検査しません
+- MCP の道具を出すかは、作業フォルダ(か、その親)の索引だけで決めます
+  (0.6.0 から)。作業フォルダの下の特定の名前のフォルダ(0.5 までの
+  `external`)を特別に扱うことはしません。作業フォルダに索引が無いと、道具は
+  出ません。そこから別のフォルダの索引を使うには、skill `context-search` か
+  CLI の `--config` で渡します
+- 道具の後の hook(postToolUse。0.6.0 から): エージェントが道具(ファイルを
+  開く、grep、シェルなど)で別のフォルダに触れると、hook がそのパスから
+  親へたどって `.cf\index.db` を探します。作業フォルダ自身のものではない
+  索引が見つかれば、「そのフォルダには索引がある。検索にそのフォルダを
+  渡す」と、道具の結果に 1 文を添えます。同じ索引は、セッションごとに
+  1 回だけです。知らせは、そのフォルダに最初に触れた後に出ます(触れる前
+  には出ません)。シェルのコマンドの中のパスは、取りこぼすことがあります。
+  道具を呼ぶたびに入口を起動するので、1 回あたり約 70〜150 ミリ秒が挟まり
+  ます【実測】。環境変数 `CF_PATH_HINT=0` で切れます。詳しいことと注意は
+  [docs/copilot.md](docs/copilot.md) の「道具の後の hook(別のフォルダの
+  索引を知らせる)」にあります
+- 親フォルダの直下に並んだ索引から、質問に合いそうなものを keyword だけで
+  絞るには、CLI の `ctxf references <親フォルダ> [質問...]` を使います
+  (0.5 までは MCP の道具でした。下の「手元にソースの無いリポジトリ
+  (Perforce など)から使う」)
 - ソースを後で外す参考アプリは、取得した状態で
   `ctxf index --snapshot --revision <版>` を実行し、`.cf` を残します。保存用索引は自動更新せず、
   ソースが無くても索引作成時の本文を返します。結果には現在のソースを確認
@@ -646,12 +662,14 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
   できます(`ctxf` の呼び方は上の「コマンド」):
 
   ```powershell
-  ctxf index --workspace .\external\ref-app1 E:\checkout\ref-app1 `
+  ctxf index --workspace .\refs\ref-app1 E:\checkout\ref-app1 `
     --snapshot --revision "branch-A@12345"
   ```
 
-  この例では `.cf` は `sandbox\external\ref-app1` に残り、ソース側を
-  外しても `references` と `search` から使えます。異なる版を残す場合は
+  この例では `.cf` は `sandbox\refs\ref-app1` に残り、ソース側を外しても
+  検索できます(MCP の `search` の `directory` に `refs\ref-app1` を渡すか、
+  CLI の `--config refs\ref-app1`。`sandbox` 自身に索引が無いときは、MCP の
+  道具が出ないので CLI です)。異なる版を残す場合は
   版ごとに別の保存先を用意します。既存の索引を保存用にするときも、
   ソースがあるうちに `--snapshot` 付きで索引を作り直します。
   保存用索引を置き換えるには `--replace-snapshot` の明示が必要です。
@@ -675,6 +693,124 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
 - 検索は、上位の passage だけを返し、ほかにも当たる場所があるかは知らせ
   ません。識別子が分かっていて、使われている場所をすべて挙げたいときは、
   grep を使います([docs/copilot.md](docs/copilot.md) の「検索の限界」)
+
+## 手元にソースの無いリポジトリ(Perforce など)から使う
+
+Perforce のサーバーからファイルを直接読むリモートアクセスツールのように、
+手元に同期したソースを置かない道具から、この検索を使う形です。検索を
+取り次ぐツール(このリポジトリの外のもの。以下、取り次ぐツール)が、
+索引だけのフォルダを持ち、この道具を CLI で呼びます。context-foundation
+は VCS を操作しません。depot から読む・一時的に書き出す・消すのは、
+取り次ぐツールの仕事です。
+
+置き場の例です(アプリごとに 1 つのフォルダ。中に残るのは `.cf` だけ)。
+
+```text
+dev\cf\AppA\.cf\index.db
+dev\cf\AppB\.cf\index.db
+```
+
+### 索引を作る・更新する
+
+初回は、次の順です(`ctxf` の呼び方は上の「コマンド」)。
+
+1. AppA のコードと文書を、`dev\cf\AppA\` に一時的に書き出します
+2. 保存用の索引を作ります。フォルダを渡さないので、`dev\cf\AppA` 全体が
+   対象です(`.cf` は入りません)
+
+   ```powershell
+   ctxf index --workspace dev\cf\AppA --snapshot --revision "//depot/AppA/...@123"
+   ```
+
+3. 書き出したファイルを消します(`.cf` だけを残します)
+
+更新は、すべてのファイルを書き出し直してから、`--replace-snapshot` を
+付けて作り直し、また消します。
+
+```powershell
+ctxf index --workspace dev\cf\AppA --snapshot --replace-snapshot --revision "//depot/AppA/...@456"
+```
+
+- 一部のファイルだけを書き出して作り直すと、索引もその一部だけになります
+  (書き出さなかったファイルは、索引から消えます)
+- `--replace-snapshot` を付けないと、保存用の索引は上書きせずに断ります
+- `--revision` には、チェンジリストの番号を入れます(動くラベルやブランチの
+  名前だけにしない)。道具は版を確かめず、渡した文字列をそのまま記録します
+- 既定で除くフォルダの名前(`build`・`bin` など)とファイルは、ここでも
+  除きます(上の「設定」)。keyword だけでよければ `--no-embed` を足します
+- 保存用の索引は、自動の更新の対象になりません
+- `.cf` ごと別の場所へ写しても、そのまま引けます
+
+この流れ(初回 → 消す → 検索 → 書き出し直して更新 → 検索)は、テスト
+(`tests/test_remote_vcs.py`)と、手元での `--no-embed` の実行で確かめて
+います【実測】。
+
+### 検索する
+
+```powershell
+ctxf search --config dev\cf\AppA --format json "<質問>"
+```
+
+`--config` には、`.cf` のあるフォルダ(`dev\cf\AppA`)か、`.cf` そのもの
+(`dev\cf\AppA\.cf`)を渡します。ソースが無くても、索引を作ったときの
+本文を返します。取り次ぐツールが使う JSON の項目です。
+
+| 項目 | 中身 |
+| --- | --- |
+| `passages[].source_id` | source の名前(この形では、索引のフォルダの名前。例 `AppA`) |
+| `passages[].path` | アプリのルート(書き出したフォルダ)からの相対パス。`/` 区切り(例 `Source/Net/PacketQueue.cpp`) |
+| `passages[].start_line`・`end_line` | 索引を作ったときのファイルの行の範囲(1 から数える) |
+| `passages[].text` | 索引を作ったときの本文 |
+| `passages[].signature`・`scope`・`rank` | 宣言か見出し・外側のスコープ・順位 |
+| `index.revision` | 索引を作ったときに `--revision` で渡した文字列 |
+| `index.snapshot` | 保存用の索引なら `true` |
+| `notes` | 保存用の索引であること(いまのソースを確かめていないこと)などの注意 |
+
+JSON には `roots:` の行の中身(source のルートの絶対パス)は出ません。
+
+depot のパスへの直し方の例です。`index.revision` が
+`//depot/AppA/...@456` なら、`...` の前(`//depot/AppA/`)に `path` を
+つなぎ、`@` の後ろ(456)をチェンジリストにします。`path` が
+`Source/Net/PacketQueue.cpp` なら `//depot/AppA/Source/Net/PacketQueue.cpp@456`
+の `start_line`〜`end_line` 行です。この直し方は、取り次ぐツールが決める
+ものです(道具は版の形を知りません)。
+
+### 候補の索引を絞る
+
+数十のアプリの索引から、質問に合いそうなものを選ぶときは、親フォルダを
+渡して `references` を呼びます。各索引の keyword だけで、上位 2 件の場所を
+ヒントに出します(ベクトルは読みません。速い代わりに、語が一致しない
+関連の索引は落ちます)。
+
+```powershell
+ctxf references dev\cf "<質問>" --format json
+```
+
+| 項目 | 中身 |
+| --- | --- |
+| `parent`・`offset`・`limit` | 渡した親フォルダ(絶対パス)と、ページの位置と大きさ(既定 20 件) |
+| `total` | 親フォルダの直下のフォルダの数(名前が `.` で始まるものは数えない) |
+| `next_offset` | 続きを取るときの `--offset`。続きが無ければ `null` |
+| `entries[].directory` | フォルダの絶対パス。名前の順に並ぶ(ヒントの有無で並べ替えない) |
+| `entries[].state` | `indexed`(索引がある)・`not_indexed`(`.cf` が無い)・`not_built`(設定だけで索引が無い)・`error`(読めない) |
+| `entries[].snapshot`・`revision`・`created_at` | `indexed` のときだけ。保存用の索引か、渡した版(空のこともある)、作った日時 |
+| `entries[].matched` | 質問を渡したときだけ。ヒントが 1 つでもあれば `true` |
+| `entries[].hints[]` | `source_id`・`path`・`detail`(宣言か見出し、無ければ外側のスコープ。160 文字まで) |
+| `entries[].error` | `error` のときの理由(`.cf` の外を指す索引も、読まずにここに書く) |
+
+- 見るのは、親フォルダの直下のフォルダだけです。親フォルダは必ず渡します
+- `--format` を省くと、エージェント向けの英語の文で出します(ヒントのある
+  フォルダが前。1 ページは 30 件まで)
+- `.cf` や、その中の設定・索引へのリンクは読みません
+
+### 守ること
+
+- 索引には、ソースの本文が入ります。索引だけのフォルダを配らない、
+  クラウドの同期フォルダに置かない、`.cf` を VCS に入れない、を守ります
+- 書き出した一時ファイルは、索引を作ったら消します
+- `--revision` には、チェンジリストを入れます
+- 返る本文は、索引を作ったときのものです。いまの内容に頼る前に、depot の
+  その版を確かめます
 
 ## 評価する
 
@@ -718,6 +854,10 @@ Copilot CLI の実験的機能で、`/settings experimental on` で読み込ま�
   source のルートが作業フォルダの外にあると、その絶対パス(利用者の名前を
   含むこともあります)も、検索の結果の `roots:` の行と `status` に出て、
   モデルに送られます。避けるには、ルートを作業フォルダの中に置きます。
+  道具の後の hook の知らせにも、索引のあるフォルダのパス(作業フォルダの
+  外なら絶対パス)が入り、モデルに送られます。索引の無い作業フォルダで
+  案内するコマンドの形には、索引のフォルダの絶対パス(作業フォルダの下の
+  索引でも)と、プラグインの入口 `ctxf.py` の絶対パスも入ります。
   非公開のコーパスでエージェントを動かす前に、どの提供元になら送ってよいか
   を決めてください
 
@@ -769,7 +909,7 @@ GitHub Actions では、次の 4 つを回します(`.github/workflows`)。
 | 場所 | 中身 |
 | --- | --- |
 | `src/context_foundation` | 道具の本体(取り込み・分割・索引・検索・評価・MCP サーバー) |
-| `mcp.json`、`com.github.copilot` | プラグインの MCP サーバーの定義、セッションの始めの hook、索引を作る拡張(`/context-index`) |
+| `mcp.json`、`com.github.copilot` | プラグインの MCP サーバーの定義、hook(セッションの始めと、道具の後)、索引を作る拡張(`/context-index`) |
 | `skills/context-search` | MCP の道具が使えないときに、検索の CLI の呼び方を伝える skill |
 | `skills/context-search-setup` | 用意を、利用者に尋ねながら通しで進める skill(パッケージ、手元に置いたモデルのフォルダ、索引) |
 | `ctxf.py` | MCP サーバー・hook・skill が呼ぶ入口 |

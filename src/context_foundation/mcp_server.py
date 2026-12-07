@@ -3,7 +3,6 @@
 ツール:
   search(query, top_k, mode, source_id, directory, directories)  順位つきの passage を返す
   status(directory)                                             索引の版・件数・作成日時
-  references(query, directory, offset, limit)                   参照索引の候補を示す
 
 しないこと: 書き込み、索引に無いファイルの読み出し、回答の生成。読むのは索引のファイルだけ
 (索引の後に変わったかの印を付けるために、結果に出たファイルの大きさと更新日時だけは見る)。
@@ -15,9 +14,11 @@
 ホストが環境変数で知らせていればその場所(session_dir)、無ければサーバーの作業フォルダ。
 
 プラグインは利用者ごとに入るので、索引の無い作業フォルダでもサーバーは起動する。そこでは道具を出さない
-(道具の定義は、使わない回でも毎回モデルに送られるため)。ただし、作業フォルダの external の下に参照用の索引が
-あるときは、その索引を探せるように出す。代わりに数秒おきに索引の有無を見て、変わったら
-notifications/tools/list_changed で知らせる(/context-index で索引を作ると、同じセッションのうちに道具が出る)。
+(道具の定義は、使わない回でも毎回モデルに送られるため)。道具を出すかは、作業フォルダ(か、その親)の索引だけで
+決める(0.6.0 から。作業フォルダの下の特定の名前のフォルダは特別に扱わない)。代わりに数秒おきに索引の有無を見て、
+変わったら notifications/tools/list_changed で知らせる(/context-index で索引を作ると、同じセッションのうちに道具が出る)。
+別のフォルダの索引は、search・status の directory(directories)で渡す。エージェントが道具でそのフォルダに触れると、
+postToolUse の hook(ctxf.py path-hint)が「そのフォルダに索引がある」と道具の結果に添える。
 """
 from __future__ import annotations
 
@@ -43,24 +44,17 @@ INSTRUCTIONS = (
     "`search` first, before grepping, to find where something is implemented or documented: describe what the "
     "code does in English, add identifiers you expect, and keep the user's own terms when they are not English. "
     "Pass a referenced directory as `directory`, or several as `directories`, to search their nearest .cf indexes. "
-    "Omit both for the session workspace index. To find reference projects, call `references` with the query and "
-    "follow pagination, then search only relevant directories; keyword hints can miss relevant indexes. Search "
-    "returns ranked passages with source:path:start-end and their text: use them to find the right place, not as "
-    "the whole answer. Before answering, cover related code (the other variant, the caller, the next step): each "
-    "top passage lists the other names in its file ('same file also has'); open the relevant ones, and grep only "
-    "for what they do not cover.")
+    "Omit both for the session workspace index. When a tool result notes that another folder has its own index, "
+    "pass that folder as `directory`. Search returns ranked passages with source:path:start-end and their text: "
+    "use them to find the right place, not as the whole answer. Before answering, cover related code (the other "
+    "variant, the caller, the next step): each top passage lists the other names in its file ('same file also "
+    "has'); open the relevant ones, and grep only for what they do not cover.")
 # 索引の無い作業フォルダ(プラグインは利用者ごとに入るので、どの作業フォルダでもサーバーが起動する)での挨拶。
 # 検索を grep より先に呼ぶようには促さない(呼んでも、索引が無いという誤りが返るだけ)
 INSTRUCTIONS_NO_INDEX = "No context-foundation index in this workspace; search with grep."
-# 作業フォルダに索引は無いが、external の下に参照用の索引がある作業フォルダでの挨拶
-INSTRUCTIONS_REFERENCES = (
-    "No context-foundation index in this workspace. For referenced directories, pass `directory` or `directories` "
-    "to `search` to use their nearest .cf indexes. Call `references` to find candidates; otherwise search with grep.")
 # 質問の長さの上限(UTF-8 のバイト数)。自然文の質問は数百バイト。長いコードを貼られても、keyword の側は
 # 先頭の 256 語しか使わず、意味検索の側も 512 トークンで切れる
 MAX_QUERY_BYTES = 8_192
-# 参照用の索引を探す、作業フォルダの下のフォルダ(references の既定)
-REFERENCES_DIR = "external"
 
 TOOLS = [
     {
@@ -101,21 +95,6 @@ TOOLS = [
             "properties": {
                 "directory": {"type": "string",
                               "description": "Relative to the workspace, or absolute."},
-            },
-            "additionalProperties": False,
-        },
-        "annotations": {"readOnlyHint": True, "openWorldHint": False},
-    },
-    {
-        "name": "references",
-        "description": "List indexes under external, with keyword hints for choosing which to search.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Optional English terms or identifiers for keyword hints."},
-                "directory": {"type": "string", "description": "Parent directory; default is workspace/external."},
-                "offset": {"type": "integer", "minimum": 0, "description": "Page offset, default 0."},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 30, "description": "Page size, default 20."},
             },
             "additionalProperties": False,
         },
@@ -198,31 +177,13 @@ def has_workspace_index(state: _State) -> bool:
         return True
 
 
-def has_reference_indexes(state: _State) -> bool:
-    """作業フォルダの external の直下に、自分の .cf を持つフォルダ(参照用の索引)が 1 つでもあるか。
-    索引の中身は読まない(3 秒おきに呼ばれるので、ファイルの有無だけを見る)。"""
-    if state.config:
-        return False
-    try:
-        with os.scandir(Path(session_dir()) / REFERENCES_DIR) as entries:
-            for entry in entries:
-                cf = Path(entry.path) / ".cf"
-                if not entry.name.startswith(".") and any((cf / n).is_file() for n in ("index.db", "config.toml")):
-                    return True
-    except OSError:
-        pass
-    return False
-
-
 def has_index(state: _State) -> bool:
-    """道具を出すか。作業フォルダに索引があるか、external の下に参照用の索引がある。"""
-    return has_workspace_index(state) or has_reference_indexes(state)
+    """道具を出すか。作業フォルダ(か、その親)に索引があるときだけ(0.6.0 から)。"""
+    return has_workspace_index(state)
 
 
 def instructions_for(state: _State) -> str:
-    if has_workspace_index(state):
-        return INSTRUCTIONS
-    return INSTRUCTIONS_REFERENCES if has_reference_indexes(state) else INSTRUCTIONS_NO_INDEX
+    return INSTRUCTIONS if has_workspace_index(state) else INSTRUCTIONS_NO_INDEX
 
 
 def _glossary_mtime(cf_dir: Path, cfg) -> int | None:
@@ -370,26 +331,6 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
     from .search import UnknownSourceError, short_repr
     from .store import IndexError_
     try:
-        if name == "references":
-            from .references import MAX_PAGE_SIZE, PAGE_SIZE, list_references
-
-            if state.config or os.environ.get("CF_CONFIG"):
-                return True, "Explicit --config or CF_CONFIG overrides directory selection; remove it to use references."
-            query = args.get("query")
-            if query is not None and (not isinstance(query, str) or not query.strip()):
-                return True, "`query` must be a non-empty string when provided."
-            if query is not None and len(query.encode("utf-8", "surrogatepass")) > MAX_QUERY_BYTES:
-                return True, "query too long; describe what you are looking for in a sentence or two."
-            offset, limit = args.get("offset", 0), args.get("limit", PAGE_SIZE)
-            if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
-                return True, "`offset` must be a non-negative integer."
-            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_PAGE_SIZE:
-                return True, f"`limit` must be an integer from 1 to {MAX_PAGE_SIZE}."
-            directory = args.get("directory", REFERENCES_DIR)
-            if not isinstance(directory, str) or not directory.strip():
-                return True, "`directory` must be a non-empty directory path."
-            container = Path(_directory_start(directory))
-            return False, list_references(container, Path(session_dir()).resolve(), query, offset, limit)
         if name == "status":
             from .autoindex import read_state
 
@@ -480,7 +421,7 @@ def handle(state: _State, msg: dict) -> dict | None:
         name, args = params.get("name"), params.get("arguments") or {}
         if not isinstance(name, str) or not isinstance(args, dict):
             return err(-32602, "tools/call needs `name` (string) and `arguments` (object)")
-        if name not in ("search", "status", "references"):
+        if name not in ("search", "status"):
             return err(-32602, f"Unknown tool: {name}")
         is_error, text = call_tool(state, name, args)
         return ok({"content": [{"type": "text", "text": text}], "isError": is_error})

@@ -130,9 +130,9 @@ def test_build_index_creates_missing_cf_directory(tmp_path):
     assert cfg.index_path.is_file()
 
 
-def test_snapshot_reference_keeps_external_source_after_removal(tmp_path):
+def test_snapshot_of_another_folder_is_listed_and_searched_after_source_removal(tmp_path):
     ws = tmp_path / "workspace"
-    ref = ws / "external" / "ref-app"
+    ref = ws / "refs" / "ref-app"
     ref.mkdir(parents=True)
     source = tmp_path / "checkout"
     source.mkdir()
@@ -142,16 +142,37 @@ def test_snapshot_reference_keeps_external_source_after_removal(tmp_path):
     assert result.returncode == 0, result.stderr
     assert not (ref / ".cf" / "config.toml").exists()
     shutil.rmtree(source)
+    result = run_cli("references", str(ws / "refs"), "SnapshotNeedle", cwd=ws)
+    assert result.returncode == 0 and "ref-app" in result.stdout and "change-123" in result.stdout, result.stderr
     server = Mcp(ws)
     try:
         server.call("initialize", {"protocolVersion": "2025-06-18"})
-        error, text = server.tool("references", {"query": "SnapshotNeedle"})
-        assert not error and "ref-app" in text and "change-123" in text
         error, text = server.tool("search", {
-            "query": "SnapshotNeedle", "directory": "external/ref-app", "mode": "keyword"})
+            "query": "SnapshotNeedle", "directory": "refs/ref-app", "mode": "keyword"})
         assert not error and "design.md" in text and "change-123" in text
     finally:
         server.close()
+
+
+def test_config_option_prefers_the_cf_folder_of_a_workspace(tmp_path):
+    """--config に作業フォルダを渡したら、その .cf を先に見る(0.6.0 から)。直下に索引と関係の無い config.toml が
+    あっても取り違えない。.cf フォルダそのものを渡しても読める。"""
+    from context_foundation.config import ConfigError, find_config
+
+    ws = tmp_path / "workspace"
+    (ws / "docs").mkdir(parents=True)
+    (ws / "docs" / "guide.md").write_text("# CfFolderNeedle\n", encoding="utf-8")
+    assert run_cli("index", "--workspace", str(ws), "--no-embed", cwd=tmp_path).returncode == 0
+    (ws / "config.toml").write_text("[tool]\nname = 'unrelated'\n", encoding="utf-8")   # 別の道具の設定
+    assert find_config(str(ws)) == (ws / ".cf" / "index.db").resolve()
+    assert find_config(str(ws / ".cf")) == (ws / ".cf" / "index.db").resolve()
+    result = run_cli("search", "CfFolderNeedle", "--config", str(ws), "--mode", "keyword", cwd=tmp_path)
+    assert result.returncode == 0 and "guide.md" in result.stdout, result.stderr
+    (ws / ".cf" / "config.toml").write_text("[[source]]\nid = 'ws'\nroot = '.'\n", encoding="utf-8")
+    assert find_config(str(ws)) == (ws / ".cf" / "config.toml").resolve()      # 同じ .cf では config.toml が先
+    import pytest
+    with pytest.raises(ConfigError):
+        find_config(str(tmp_path / "empty-folder-that-does-not-exist"))
 
 
 def test_migrate_existing_snapshot_with_custom_index_path(tmp_path, corpus_copy):
