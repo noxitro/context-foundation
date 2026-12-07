@@ -942,13 +942,15 @@ skill の形(控え)の弱み【実測】:
 - 見ないもの: URL(`://` を含む)、UNC とデバイスのパス(`\\server\share`・
   `\\?\`・`//depot/...` など。ファイルに一切触れずに捨てます)、Windows で
   ドライブの無い `/s`・`\foo` の形、プラグインのフォルダの中。調べるパスは
-  1 回に 16 個までです。割り当てたネットワークドライブ(`Z:\...`)は、
-  ほかのドライブと区別できないので、そのまま調べます
+  1 回に 16 個までです。作業フォルダと別の、割り当てたネットワーク
+  ドライブ(`Z:\...`)も調べません(0.6.1 から。切れたドライブで、hook が
+  待たされないため)。作業フォルダと同じドライブは調べます
 - 各パスから親へ(64 段まで)たどり、最初の `.cf\index.db` を探します。
   リンクは解決せずに字面のままたどり、見つかった索引は、リンクを解決した
-  場所で比べます。作業フォルダ(`cwd`)から親へたどって見つかる索引と同じ
-  ものは、知らせません。作業フォルダの中の別の索引(`sub\.cf` など)は
-  知らせます
+  場所で比べます。作業フォルダの索引(MCP サーバーと同じく、`cwd` から親へ
+  たどって最初の `.cf` のもの)と同じものは、知らせません。その `.cf` に
+  `config.toml` だけがあり、索引がまだ無いときは、親の索引も知らせます
+  (0.6.1 から)。作業フォルダの中の別の索引(`sub\.cf` など)は知らせます
 
 知らせ方:
 
@@ -956,9 +958,12 @@ skill の形(控え)の弱み【実測】:
   1 回です
 - このプラグインの道具(`context-foundation-search`・
   `context-foundation-status`)で渡したフォルダの索引と、シェルで `ctxf.py`
-  を動かしたときに渡したフォルダ(`--config` の値と、コマンドの中から拾えた
-  パス)の索引は、知らせ済みにするだけで、文は出しません。拾えなかった
-  フォルダ(変数で渡したものなど)は、後で触れたときに知らせます
+  を動かしたときの `--config` の値(`--config "<フォルダ>"`・
+  `--config="<フォルダ>"`)の索引は、知らせ済みにするだけで、文は出しません。
+  同じコマンドのほかのパスは、ふつうに知らせます(0.6.1 から。0.6.0 では、
+  コマンドに `ctxf.py` の文字があるだけで、どのフォルダも知らせ済みにして
+  いました)。拾えなかったフォルダ(変数で渡したものなど)は、後で触れた
+  ときに知らせます
 - 用意(setup)が済んでいないときは、何も出しません
 - 作業フォルダに索引があって、検索の道具が出ているときは、
   「`<フォルダ>` has its own context-foundation index. … call the
@@ -979,7 +984,9 @@ skill の形(控え)の弱み【実測】:
 - 環境変数 `CF_CONFIG` があるとき(MCP サーバーは、いつもその索引を使う)と、
   `CF_PATH_HINT=0` のときは、何もしません。入力が 1 MiB を超えるとき
   (入力には道具の結果 `toolResult` も入るので、大きなファイルを読んだ回や
-  長い出力の回は、パスが短くても知らせません。次に触れた回に知らせます)、
+  長い出力の回は、パスが短くても知らせません。次に触れた回に知らせます。
+  入力は最後まで読み捨ててから終わります。Copilot CLI 1.0.122 は、長い
+  シェルの出力を、hook に渡す前に約 1 KB に縮めていました【実測】)、
   入力の JSON が壊れているときも、何もしません。何が起きても終了コード 0 で
   終わり、出すのは JSON 1 つか、何も出さないかです
 
@@ -1129,6 +1136,39 @@ Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場
 
 ## 確かめたこと
 
+### 0.6.1(道具の後の hook を、Copilot CLI の実物で動かす)
+
+確かめた日は 2026-12-08 です。Windows 11、Copilot CLI 1.0.122-1 の
+`copilot -p`(Copilot の契約のモデル `gpt-5.6-luna`)で 3 回動かしました。
+プラグインは `--plugin-dir` でリポジトリから読み込み、hook の入力を書き
+出すだけの調べ用のプラグインも一緒に読み込みました。作業フォルダと、
+その下の別の索引(`libs\Vendor\.cf`)と、作業フォルダの外の索引を用意
+しました(索引は `--no-embed`)。
+
+- hook の入力の `cwd` は、どの道具の回も、セッションの作業フォルダ
+  (`-C` で渡したフォルダ)だった。hook のプロセス自身の作業フォルダは、
+  プラグインのフォルダだった。hook の環境変数に `COPILOT_SESSION_CWD` は
+  無かった【実測】。知らせの相対パスの基準(入力の `cwd`)と、MCP
+  サーバーが `directory` を解決する基準(`COPILOT_SESSION_CWD`)は同じ
+  フォルダだった
+- `view` で `libs\Vendor` の下のファイルを読んだ回、道具の結果の後ろに
+  「Tool "view" succeeded. Additional guidance from postToolUse hooks:」
+  と、hook の知らせ(`"libs\\Vendor" has its own context-foundation
+  index. …`)が付いた。モデルは次に `context-foundation-search` を
+  `directory: "libs\\Vendor"` で呼び、サーバーはその索引から答えた【実測】
+- モデルが、知らせより先に `directory: "..\\other"` で検索した回は、hook は
+  知らせ済みにするだけで、その後にそのフォルダのファイルを `view`・`rg`
+  で読んでも、知らせは出なかった【実測】
+- 道具が失敗した回(無いファイルの `view`)には、postToolUse の hook は
+  動かなかった【実測】
+- 約 150 万文字を出すシェルのコマンドの回、hook に渡った `toolResult` は
+  約 1 KB に縮められていた(入力の全体で約 1.4 KB)【実測】
+- 費用は 3 回で、premium request が各 1、AI credits が合わせて約 1.3 だった
+- まだ確かめていないこと【未確認】: hook が `timeoutSec`(5 秒)を超えた
+  ときに、Copilot CLI がどうするか。GitHub Copilot app で postToolUse の
+  hook が動くか。切れたネットワークドライブで、`GetDriveTypeW` が待たずに
+  `DRIVE_REMOTE` を返すか(返すと見込んで作った)
+
 ### 0.6.0(`external` の扱いと MCP の `references` を外し、道具の後の hook を足す)
 
 確かめた日は 2026-12-07 です。Windows 11 の、これまでの Copilot CLI の
@@ -1160,9 +1200,10 @@ Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場
   `--replace-snapshot` が無いと断ることを確かめた【実測】
 - まだ確かめていないこと【未確認】: Copilot CLI の実物で、新しい hook が
   知らせを出し、モデルが `directory` を渡して検索すること。hook の入力の
-  `cwd` が、いつもセッションの作業フォルダと同じか。hook が `timeoutSec`
-  (5 秒)を超えたときに、Copilot CLI がどうするか。GitHub Copilot app で
-  postToolUse の hook が動くか
+  `cwd` が、いつもセッションの作業フォルダと同じか(どちらも 0.6.1 で
+  確かめた。上の「0.6.1」)。hook が `timeoutSec`(5 秒)を超えたときに、
+  Copilot CLI がどうするか。GitHub Copilot app で postToolUse の hook が
+  動くか
 
 ### 0.5.2(自動の更新の始まりと終わりを、Copilot CLI の画面に出す)
 
@@ -1591,9 +1632,9 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
 - 本当のネットワークの共有フォルダ(UNC)の上の作業フォルダ(確かめたのは、
   自分の PC の管理用の共有だけ)
 - タスク スケジューラでの、索引の定期の更新(上の「索引を更新する」)
-- 道具の後の hook(0.6.0)を、Copilot CLI とアプリの実物で動かすこと。
-  hook の入力の `cwd` がいつもセッションの作業フォルダと同じか、
-  `timeoutSec` を超えたときの動き(上の「0.6.0」)
+- 道具の後の hook を、GitHub Copilot app の実物で動かすこと。Copilot
+  CLI で `timeoutSec` を超えたときの動き(Copilot CLI で知らせが届き、
+  モデルが従うことは確かめた。上の「0.6.1」)
 - Visual Studio Code
 
 ## チームの Marketplace に載せる
@@ -1607,7 +1648,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.6.0"
+  "version": "0.6.1"
 }
 ```
 

@@ -430,12 +430,13 @@ def _hint_inner_command(quoted):
     return not ("\\" in first or "/" in first or first[:1] in ("~", ".") or _HINT_DRIVE_RE.match(first))
 
 
-def _hint_command_words(command, nested=False):
+def _hint_command_words(command, nested=False, configs=None):
     """シェルのコマンドから、パスらしい語を取り出す。引用符(" と ')の中を先に 1 語として切り出し、残りを空白で切る
     (shlex の posix の形は \\ を消すので使わない)。\\ か / を含むか、ドライブ文字で始まる語だけ。ただし
     --config の値は、区切りが無くても取る(skill の検索の `--config sub`)。--name=<パス> と -Name:<パス>
-    (PowerShell)は値を取る。引用符の中身がコマンドの列なら、1 語のまま残したうえで、中身からも同じ決まりで
-    取る(1 段まで)。"""
+    (PowerShell)は値を取る(--config="a b" のように、値が次の引用符の語のときも)。引用符の中身がコマンドの列
+    なら、1 語のまま残したうえで、中身からも同じ決まりで取る(1 段まで)。configs にリストを渡すと、--config の
+    値だった語をそこにも足す。"""
     words = []
     take_next = False
     for m in _HINT_WORD_RE.finditer(command):
@@ -451,14 +452,19 @@ def _hint_command_words(command, nested=False):
                 name, sep, value = word.partition("=")          # --name=<パス>
                 if not sep and word.find(":") > 2:              # -Name:<パス>(-C:\x のような 1 文字は割らない)
                     name, sep, value = word.partition(":")
+                if sep and not value:                           # --config="a b": 値は、続く引用符の語
+                    take_next = name == "--config" and m.end() < len(command) and command[m.end()] in "\"'"
+                    continue
                 if sep:
                     word, forced = value, name == "--config"
                 elif forced:                                    # --config の後がオプションなら、値ではない
                     forced = False
         if word and (forced or "\\" in word or "/" in word or _HINT_DRIVE_RE.match(word)):
             words.append(word)
+            if forced and configs is not None:
+                configs.append(word)
         if quoted is not None and not nested and _hint_inner_command(quoted):
-            words.extend(_hint_command_words(quoted, nested=True))
+            words.extend(_hint_command_words(quoted, nested=True, configs=configs))
     return words
 
 
@@ -498,16 +504,49 @@ def _hint_under(path, folder):
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
 
 
-def _hint_paths(strings, cwd):
-    """集めた文字列から、調べるパス(重ならない絶対パス。数に上限)。入口のフォルダ(HERE)の下は調べない。"""
-    out, seen = [], set()
+def _hint_drive_type(root):
+    """Windows のドライブの種類(GetDriveTypeW。4 がネットワークドライブ)。調べられなければ 0。"""
+    try:
+        import ctypes                            # ドライブ文字が作業フォルダと違うときだけ読む
+        return int(ctypes.windll.kernel32.GetDriveTypeW(root))
+    except Exception:
+        return 0
+
+
+def _hint_remote(path, cwd, cache):
+    """Windows: path が、作業フォルダとは別の、割り当てたネットワークドライブ(Z:\\ など)にあるか。そこは調べない
+    (切れたドライブでは、ファイルの有無を見るたびに待たされるため)。作業フォルダと同じドライブは調べる。"""
+    if os.name != "nt":
+        return False
+    drive = os.path.splitdrive(path)[0].upper()
+    if not drive or drive == os.path.splitdrive(cwd)[0].upper():
+        return False
+    if drive not in cache:
+        cache[drive] = _hint_drive_type(drive + "\\") == 4           # DRIVE_REMOTE
+    return cache[drive]
+
+
+def _hint_paths(strings, cwd, own_tool=False):
+    """集めた文字列から、調べるパス(重ならない絶対パス。数に上限)を、(パス, このプラグインの検索に渡したものか)
+    で返す。このプラグインの道具の引数と、シェルで ctxf.py を動かしたときの --config の値は、検索に渡したもの。
+    入口のフォルダ(HERE)の下と、作業フォルダとは別のネットワークドライブは調べない。"""
+    out, seen, remote = [], {}, {}
     for key, text in strings:
-        for word in (_hint_command_words(text) if key == "command" else [text]):
+        configs = []
+        words = _hint_command_words(text, configs=configs) if key == "command" else [text]
+        runs_entry = key == "command" and "ctxf.py" in text
+        for word in words:
             path = _hint_path(word.strip(), cwd)
-            if path is None or _hint_under(path, HERE) or os.path.normcase(path) in seen:
+            if path is None or _hint_under(path, HERE) or _hint_remote(path, cwd, remote):
                 continue
-            seen.add(os.path.normcase(path))
-            out.append(path)
+            own = own_tool or (runs_entry and word in configs)
+            norm = os.path.normcase(path)
+            if norm in seen:
+                if own:                          # 同じパスが、検索に渡したものとしても出てきた
+                    out[seen[norm]] = (path, True)
+                continue
+            seen[norm] = len(out)
+            out.append((path, own))
             if len(out) >= PATH_HINT_MAX_PATHS:
                 return out
     return out
@@ -522,20 +561,23 @@ def _hint_digest(text):
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def _tools_shown(cwd):
-    """MCP サーバーが検索の道具を出しているか(サーバーと同じ決め方: cwd から親へたどって最初の .cf(config.toml か
-    index.db を持つもの)に、index.db がある)。"""
+def _workspace_index(cwd):
+    """作業フォルダの索引(.cf/index.db)のパスか None。MCP サーバーと同じ決め方: cwd から親へたどって最初の .cf
+    (config.toml か index.db を持つもの)で止まり、そこに index.db があればそれ。config.toml だけの .cf で
+    止まったときは、その親の索引を作業フォルダのものとはみなさない(サーバーも使わないため)。"""
     d = cwd
     for _ in range(PATH_HINT_MAX_DEPTH):
         cf = os.path.join(d, ".cf")
-        has_index = os.path.isfile(os.path.join(cf, "index.db"))
-        if has_index or os.path.isfile(os.path.join(cf, "config.toml")):
-            return has_index
+        index = os.path.join(cf, "index.db")
+        if os.path.isfile(index):
+            return index
+        if os.path.isfile(os.path.join(cf, "config.toml")):
+            return None
         parent = os.path.dirname(d)
         if parent == d:
-            return False
+            return None
         d = parent
-    return False
+    return None
 
 
 def _hint_record(data, cwd):
@@ -679,38 +721,36 @@ def _path_hint_text(data, mcp):
             return ""
     if not isinstance(args, (dict, list)):
         return ""
-    own = tool.startswith(PATH_HINT_OWN_TOOL)
-    strings = _hint_strings(args, PATH_HINT_OWN_KEYS if own else PATH_HINT_KEYS)
-    # この入口(ctxf.py)をシェルから動かしている(skill の検索)ときも、このプラグインの道具と同じに扱う
-    own = own or any(key == "command" and "ctxf.py" in text for key, text in strings)
-    paths = _hint_paths(strings, cwd)
+    own_tool = tool.startswith(PATH_HINT_OWN_TOOL)
+    strings = _hint_strings(args, PATH_HINT_OWN_KEYS if own_tool else PATH_HINT_KEYS)
+    paths = _hint_paths(strings, cwd, own_tool)
     if not paths:
         return ""
-    workspace = find_index(cwd, PATH_HINT_MAX_DEPTH)
+    workspace = _workspace_index(cwd)
     skip = {_hint_key(workspace)} if workspace else set()
-    found = []
-    for path in paths:
+    found, owns = {}, set()
+    for path, own in paths:
         index = find_index(path, PATH_HINT_MAX_DEPTH)
         if index is None:
             continue
         key = _hint_key(index)
         if key in skip:
             continue
-        skip.add(key)
-        found.append((key, os.path.dirname(os.path.dirname(index))))
+        found.setdefault(key, os.path.dirname(os.path.dirname(index)))
+        if own:
+            owns.add(key)
     if not found:
         return ""
     record, ttl = _hint_record(data, cwd)
-    if own:                                       # 知らせ済みにするだけ(もう使っている)
-        for key, _folder in found:
-            _hint_mark(record, key, ttl)
-        return ""
-    found = [(key, folder) for key, folder in found if _hint_folder_ok(folder) and not _hint_marked(record, key, ttl)]
+    for key in owns:                              # 検索に渡した索引は、知らせ済みにするだけ(もう使っている)
+        _hint_mark(record, key, ttl)
+    found = [(key, folder) for key, folder in found.items()
+             if key not in owns and _hint_folder_ok(folder) and not _hint_marked(record, key, ttl)]
     if not found:
         return ""
     if find_python()[0] is None:                  # 用意ができていなければ、検索を勧めない
         return ""
-    tools = mcp and _tools_shown(cwd)
+    tools = mcp and workspace is not None
     items = []
     for key, folder in found[:PATH_HINT_MAX_INDEXES]:
         item = (_hint_display(folder, cwd), folder)
@@ -735,6 +775,9 @@ def path_hint(mcp=False, stdin=None):
             return 0
         raw = stdin.read(PATH_HINT_MAX_INPUT + 1)
         if len(raw) > PATH_HINT_MAX_INPUT:
+            # 残りは読み捨てる(読まずに終わると、書き込んでいるホストの側でパイプが切れる)
+            while stdin.read(PATH_HINT_MAX_INPUT):
+                pass
             return 0
         data = json.loads(raw.decode("utf-8", "replace") or "null")
         if not isinstance(data, dict):
