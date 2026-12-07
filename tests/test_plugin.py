@@ -100,6 +100,11 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     assert plugin["version"] == entry["version"] == project["version"] == __version__   # 版をそろえる
     (hook,) = hooks["hooks"]["sessionStart"]
     assert hook["command"] == 'python -I "${PLUGIN_ROOT}/ctxf.py" session-hint --mcp' and hook["timeoutSec"] <= 10
+    # 道具の後(0.6.0 から): 道具が触れた別のフォルダに索引があれば知らせる。道具ごとに動くので、待つ上限は短く
+    (post,) = hooks["hooks"]["postToolUse"]
+    assert post == {"type": "command", "command": 'python -I "${PLUGIN_ROOT}/ctxf.py" path-hint --mcp',
+                    "timeoutSec": 5}
+    assert set(hooks["hooks"]) == {"sessionStart", "postToolUse"}
     # Agent Plugins 1.0: MCP サーバーの定義は、ルートの mcp.json(場所は固定)。入口 ctxf.py を通して起動する
     mcp = json.loads((REPO / "mcp.json").read_text(encoding="utf-8"))
     assert mcp["$schema"] == "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"

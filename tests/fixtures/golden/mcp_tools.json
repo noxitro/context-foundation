@@ -68,38 +68,5 @@
    "readOnlyHint": true,
    "openWorldHint": false
   }
- },
- {
-  "name": "references",
-  "description": "List indexes under external, with keyword hints for choosing which to search.",
-  "inputSchema": {
-   "type": "object",
-   "properties": {
-    "query": {
-     "type": "string",
-     "description": "Optional English terms or identifiers for keyword hints."
-    },
-    "directory": {
-     "type": "string",
-     "description": "Parent directory; default is workspace/external."
-    },
-    "offset": {
-     "type": "integer",
-     "minimum": 0,
-     "description": "Page offset, default 0."
-    },
-    "limit": {
-     "type": "integer",
-     "minimum": 1,
-     "maximum": 30,
-     "description": "Page size, default 20."
-    }
-   },
-   "additionalProperties": false
-  },
-  "annotations": {
-   "readOnlyHint": true,
-   "openWorldHint": false
-  }
  }
 ]

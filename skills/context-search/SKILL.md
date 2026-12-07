@@ -8,10 +8,13 @@ description: Use first when you must find WHERE something is implemented or docu
 When the context-foundation MCP tools are available, use `search`. For a
 specific referenced directory, pass it as `directory`; for multiple directories,
 pass `directories`. Each uses the nearest `.cf` from that directory upward.
-To choose among reference projects, call `references` with the question,
-follow its pagination, and search only the relevant directories. Keyword hints
-can miss relevant indexes; they are not a relevance guarantee. If the selected
-index is missing, do not silently substitute the workspace index.
+If the selected index is missing, do not silently substitute the workspace
+index.
+
+A tool result may end with a note that another folder "has its own
+context-foundation index". Follow it: to find where something is implemented
+or documented in that folder, search that folder's index (MCP `directory`, or
+`--config` with the CLI below) before grepping there.
 
 When MCP is unavailable, run the CLI in PowerShell from the workspace, as a
 command of its own (nothing chained with `;`, `|` or `&&`):

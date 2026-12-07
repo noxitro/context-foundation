@@ -7,6 +7,13 @@
         "command": "python -I \"${PLUGIN_ROOT}/ctxf.py\" session-hint --mcp",
         "timeoutSec": 10
       }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "command": "python -I \"${PLUGIN_ROOT}/ctxf.py\" path-hint --mcp",
+        "timeoutSec": 5
+      }
     ]
   }
 }

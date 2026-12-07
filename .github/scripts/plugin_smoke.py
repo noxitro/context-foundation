@@ -1,6 +1,7 @@
 """プラグインとして入れた人の道筋を、まっさらな環境で通しで確かめる(CI から呼ぶ。手元でも動く)。
 
   setup(利用者ごとの置き場に仮想環境。モデルは取得しない)→ model download → init → index → search → eval → MCP サーバー → 始めの 1 文
+  → 道具の後の hook(postToolUse。別のフォルダの索引を知らせる)
   → /context-index・/context-setup(Copilot CLI の拡張。node があるときだけ。SDK は偽物に差し替える)
 
 テスト(pytest)は、埋め込みモデルの実物を使わない。ここでは、実物のモデルを取得して、テスト用の小さな
@@ -165,8 +166,8 @@ def main() -> int:
         reply = mcp_call(proc, 3, "tools/call", {"name": "search", "arguments": {"query": QUESTION}})
         text = reply["result"]["content"][0]["text"]
         check(hello["result"]["serverInfo"]["name"] == "context-foundation"
-              and names == ["search", "status", "references"],
-              "MCP サーバーが挨拶に答え、道具を 3 つ出す", json.dumps(names))
+              and names == ["search", "status"],
+              "MCP サーバーが挨拶に答え、道具を 2 つ出す", json.dumps(names))
         check(reply["result"]["isError"] is False and EXPECTED_PATH in text,
               "MCP の search が、環境変数の作業フォルダの索引から答える", text)
     finally:
@@ -179,6 +180,20 @@ def main() -> int:
                        capture_output=True, text=True, encoding="utf-8", env=env)
     hint = json.loads(p.stdout or "{}").get("additionalContext", "")
     check("context-foundation-search tool first" in hint, "始めの 1 文が、検索の道具を先に使うように促す", p.stdout)
+
+    # 道具の後の hook(postToolUse): hooks.json のコマンドを、空の入力と、別のフォルダの索引に触れた入力で流す
+    hooks = json.loads((plugin / "com.github.copilot" / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    (post,) = hooks["hooks"]["postToolUse"]
+    post_cmd = [str(c) for c in (*ctxf, *post["command"].split('ctxf.py" ', 1)[1].split())]
+    p = subprocess.run(post_cmd, input="", capture_output=True, text=True, encoding="utf-8", env=env)
+    check(p.returncode == 0 and (not p.stdout or isinstance(json.loads(p.stdout), dict)),
+          "postToolUse の hook が、空の入力で 0 で終わり、何も出さないか JSON を 1 つ出す", p.stdout + p.stderr)
+    view = {"sessionId": "smoke", "cwd": str(work), "toolName": "view",
+            "toolArgs": {"path": str(ws / EXPECTED_PATH.split("/")[0])}}
+    p = subprocess.run(post_cmd, input=json.dumps(view), capture_output=True, text=True, encoding="utf-8", env=env)
+    note = json.loads(p.stdout or "{}").get("additionalContext", "")
+    check(p.returncode == 0 and "has its own context-foundation index" in note and "--config" in note,
+          "postToolUse の hook が、作業フォルダの外の索引を知らせる", p.stdout + p.stderr)
 
     node = shutil.which("node")
     if node and shutil.which("python"):          # 拡張は、MCP サーバーと同じく PATH の python で入口を動かす

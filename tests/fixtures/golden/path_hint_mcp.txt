@@ -1,0 +1,1 @@
+"Engine" has its own context-foundation index. To find where something is implemented or documented there, call the context-foundation-search tool with directory "Engine" before grepping it. If that tool is not available, load the context-search skill and search with --config "Engine".

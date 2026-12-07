@@ -17,6 +17,87 @@
   固定します([docs/copilot.md](docs/copilot.md) の「チームの Marketplace
   に載せる」)
 
+## 0.6.0(2026-12-08)
+
+索引は「`.cf` のあるフォルダのもの」だけになりました。作業フォルダの
+`external` を特別に扱うことをやめ、MCP の道具 `references` を外しました
+(互換は残していません)。代わりに、エージェントが道具で別のフォルダに
+触れたとき、そのフォルダに索引があれば知らせる hook を足しました。
+
+- **`external` を特別に扱わない**。0.5 までは、作業フォルダに索引が無くても、
+  `external` の直下に自分の `.cf` を持つフォルダがあれば、MCP の道具を出し、
+  挨拶に使い方を書いていました。0.6.0 からは、道具を出すかを、作業フォルダ
+  (か、その親)の索引だけで決めます。`external` は、ほかのフォルダと同じ
+  ただのフォルダです
+- **MCP の道具 `references` を外した**。呼ぶと `Unknown tool` の誤りになり
+  ます。道具は `search` と `status` の 2 つです。道具の定義は、毎回モデルに
+  送る大きさが 2,398 バイトから 1,742 バイトになりました
+- **`ctxf references <親フォルダ> [質問...]`(CLI)** として残しました。
+  検索を取り次ぐ側のツールが、数十の索引から候補を keyword だけで安く
+  絞るためのものです(ベクトルは読みません)。親フォルダは必ず渡します
+  (既定のフォルダはありません)。見るのは直下のフォルダだけです。
+  `--offset N`・`--limit N`(既定 20。agent の形では 30 まで)・
+  `--format agent|json`。JSON の形は [readme-ja.md](readme-ja.md) の
+  「手元にソースの無いリポジトリ(Perforce など)から使う」にあります。
+  `.cf` や設定・索引のリンクを読まないこと、`.cf` の外を指す索引を読まない
+  ことは、これまでと同じです
+- **別のフォルダの索引を知らせる hook(postToolUse)**。道具(`view`・
+  `grep`・シェルなど)の引数のパスから親へたどって `.cf\index.db` を探し、
+  作業フォルダ自身のものではない索引が見つかれば、「そのフォルダには索引が
+  ある。検索にそのフォルダを渡す」と、道具の結果に 1 文を添えます。同じ
+  索引は、セッションごとに 1 回だけです。入口の新しいコマンド
+  `ctxf.py path-hint [--mcp]` で、`hooks.json` の `timeoutSec` は 5 秒です。
+  環境変数 `CF_PATH_HINT=0` で切れます。動きの詳しいことは
+  [docs/copilot.md](docs/copilot.md) の「道具の後の hook(別のフォルダの
+  索引を知らせる)」にあります
+- MCP サーバーの挨拶から `references` の文を外し、「道具の結果に、別の
+  フォルダに索引があるという知らせが付いたら、そのフォルダを `directory` に
+  渡す」という 1 文を足しました(990 バイトから 923 バイト)。索引の無い
+  作業フォルダの挨拶(「No context-foundation index in this workspace;
+  search with grep.」)は変えていません
+- 索引の無い作業フォルダでは、MCP の道具が出ません。そこから別のフォルダの
+  索引を使う道は、skill(`context-search`)か CLI の `--config <フォルダ>`
+  だけです。hook が知らせるときも、この場合は skill と `--config` を案内
+  します。hook の無いホストでは、知らせも出ません
+- **`--config <フォルダ>` の探し方の順を変えた**。フォルダを渡すと、
+  `<フォルダ>\.cf\config.toml`・`<フォルダ>\.cf\index.db` を先に見て、無ければ
+  `<フォルダ>\config.toml`・`<フォルダ>\index.db`(`.cf` フォルダそのものを
+  渡したとき)を見ます。0.5 までは逆の順で、作業フォルダの直下に索引と
+  関係の無い `config.toml` があると、それを設定として読んでいました。
+  環境変数 `CF_CONFIG` にフォルダを渡したときも同じ順で、拡張の
+  `/context-index`・`/context-setup` も同じものを選びます
+- skill `context-search` から `references` の段落を外し、道具の結果の
+  知らせに従うこと(MCP なら `directory`、CLI なら `--config`)を書きました
+- 手元にソースを置かない VCS(Perforce をサーバーから直接読むリモート
+  アクセスツールなど)から使う手順を、[readme-ja.md](readme-ja.md) に書き
+  ました。コードの変更は無く、手順の流れをテスト(`tests/test_remote_vcs.py`)
+  で確かめています
+- 文書の、ジャンクションの例の名前を `external\Engine` から `deps\Engine` に
+  替えました。名前に意味はありません
+
+新しい hook は、Copilot CLI の実物では、まだ動かしていません【未確認】
+(確かめようとした回は、API のキーが断られました)。hook の入力の形と、
+`additionalContext` がモデルに届くことは、これまでの Copilot CLI の
+セッションの記録で確かめています【実測】([docs/copilot.md](docs/copilot.md)
+の「確かめたこと」の 0.6.0)。
+
+### 更新のあとにすること
+
+1. `copilot plugin update context-foundation` で更新し、新しいセッションを
+   始めます。setup のやり直しと、索引の作り直しは要りません
+2. `external` の下(作業フォルダの下の、特定の名前のフォルダ)にだけ索引を
+   置き、作業フォルダには索引を置いていなかった人へ。そのセッションでは、
+   検索の道具が出なくなります。次のどれかにします
+   - 作業フォルダに索引を作る(`/context-index`)。別のフォルダの索引は、
+     MCP の `search` の `directory`(複数は `directories`)で渡します
+   - CLI で、`search --config "<.cf のあるフォルダ>" "<質問>"` と渡します
+     (skill `context-search` もこの形です)
+3. MCP の道具 `references` を呼んでいた仕組みがあれば、CLI の
+   `ctxf references <親フォルダ> [質問...]` に替えます。親フォルダは必ず
+   渡します(0.5 の既定の `external` はありません)
+4. 道具の後の知らせが要らなければ、Copilot を起動する環境に
+   `CF_PATH_HINT=0` を置きます
+
 ## 0.5.2(2026-12-07)
 
 セッションの始めの自動の更新が、いつ終わったかを、Copilot CLI の画面で
