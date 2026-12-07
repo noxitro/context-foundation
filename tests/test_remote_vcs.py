@@ -54,7 +54,7 @@ def test_snapshot_index_of_exported_files_answers_after_they_are_removed(tmp_pat
     # 初回: フォルダを渡さない(作業フォルダ全体が対象。.cf は既定で入らない)
     export(app, "123")
     r = run_cli("index", "--workspace", str(app), "--snapshot", "--revision", f"{DEPOT}@123", "--quiet",
-                cwd=tmp_path)
+                "--no-embed", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     remove_export(app)
     assert sorted(p.name for p in app.iterdir()) == [".cf"]
@@ -73,7 +73,7 @@ def test_snapshot_index_of_exported_files_answers_after_they_are_removed(tmp_pat
     # 更新: すべてを書き出し直し、CL を上げて作り直す
     export(app, "456")
     r = run_cli("index", "--workspace", str(app), "--snapshot", "--replace-snapshot", "--revision", f"{DEPOT}@456",
-                "--quiet", cwd=tmp_path)
+                "--quiet", "--no-embed", cwd=tmp_path)
     assert r.returncode == 0, r.stderr
     remove_export(app)
     found = search_json(app, "RetryOnDisconnect RemoteNeedle456", tmp_path)

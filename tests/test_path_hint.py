@@ -487,7 +487,66 @@ def test_paths_under_the_plugin_are_not_examined(tmp_path, monkeypatch):
     ctxf = load_launcher(monkeypatch, tmp_path)
     paths = ctxf._hint_paths([("path", str(REPO / "skills" / "context-search" / "SKILL.md")),
                               ("path", str(tmp_path / "x"))], str(tmp_path))
-    assert paths == [str(tmp_path / "x")]
+    assert paths == [(str(tmp_path / "x"), False)]
+
+
+def test_other_folders_in_a_command_that_runs_ctxf_are_announced(tmp_path, layout):
+    """ctxf.py を動かすコマンドでも、知らせ済みにするのは --config の値だけ。同じコマンドのほかのパスは知らせる
+    (0.6.1 から。それまでは "ctxf.py" の文字があるだけで、どのフォルダも黙って知らせ済みにしていた)。"""
+    ws, app = layout
+    text = run_hint(tmp_path, shell(ws, f"git diff -- ctxf.py; Get-ChildItem {app / 'src'}"))
+    assert json.dumps(str(app)) in text
+    other = make_index(tmp_path / "other" / "AppB")
+    command = f'python -I x{os.sep}ctxf.py search --config "{app}" "q"; Get-ChildItem {other / "src"}'
+    text = run_hint(tmp_path, shell(ws, command, session="s2"))
+    assert json.dumps(str(other)) in text and json.dumps(str(app)) not in text
+    assert run_hint(tmp_path, view(ws, app, session="s2")) == ""                # --config の値は知らせ済み
+
+
+def test_config_equals_a_quoted_folder(tmp_path, layout, monkeypatch):
+    """--config="空白のあるフォルダ" も、検索に渡したフォルダとして拾う。"""
+    ws, _app = layout
+    spaced = make_index(ws / "sub dir")
+    command = 'python -I x/ctxf.py search --config="sub dir" "q"'
+    assert run_hint(tmp_path, shell(ws, command)) == ""
+    assert run_hint(tmp_path, view(ws, spaced)) == ""
+    ctxf = load_launcher(monkeypatch, tmp_path)
+    configs = []
+    assert ctxf._hint_command_words(command, configs=configs) == ["x/ctxf.py", "sub dir"]
+    assert configs == ["sub dir"]
+    assert ctxf._hint_command_words("x --other= 'a b'") == []                   # --config 以外は、値を取りに行かない
+
+
+def test_a_config_only_cf_in_the_workspace_is_where_the_workspace_stops(tmp_path, outside_any_workspace):
+    """作業フォルダの .cf に config.toml だけ(索引はまだ無い)のときは、MCP サーバーと同じく、そこで止まる。
+    親の索引は作業フォルダのものではないので、知らせる。道具は出ていないので CLI を案内する。"""
+    root = make_index(tmp_path / "root")
+    app = root / "app"
+    (app / ".cf").mkdir(parents=True)
+    (app / ".cf" / "config.toml").write_text("[[source]]\nid = 'a'\nroot = '.'\n", encoding="utf-8")
+    (root / "lib").mkdir()
+    text = run_hint(tmp_path, view(app, root / "lib" / "x.cpp"))
+    assert json.dumps(str(root)) in text and CLI_NOTE in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="ドライブ文字は Windows だけ")
+def test_other_network_drives_are_not_examined(tmp_path, monkeypatch):
+    """Windows: 作業フォルダと別の、割り当てたネットワークドライブは、ファイルに触れずに捨てる。"""
+    ctxf = load_launcher(monkeypatch, tmp_path)
+    types = {"Z:\\": 4, "Y:\\": 3}
+    monkeypatch.setattr(ctxf, "_hint_drive_type", lambda root: types.get(root, 0))
+    cache = {}
+    assert ctxf._hint_remote("Z:\\proj\\a.cpp", "C:\\ws", cache) is True
+    assert ctxf._hint_remote("Y:\\proj\\a.cpp", "C:\\ws", cache) is False
+    assert ctxf._hint_remote("z:\\proj\\a.cpp", "Z:\\ws", cache) is False        # 作業フォルダと同じドライブは調べる
+
+
+def test_huge_input_is_read_to_the_end(tmp_path, monkeypatch):
+    """上限を超える入力も最後まで読み捨ててから終わる(書き込むホストの側でパイプを切らない)。"""
+    ctxf = load_launcher(monkeypatch, tmp_path)
+    stdin = io.BytesIO(b"x" * (3 * (1 << 20) + 5))
+    assert ctxf.path_hint(mcp=True, stdin=stdin) == 0
+    assert stdin.read() == b""
 
 
 def test_path_hint_does_not_import_heavy_modules(tmp_path, layout):
