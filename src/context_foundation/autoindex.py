@@ -8,7 +8,9 @@ Copilot のセッションが始まると、hook(入口 ctxf.py の session-hint
      索引を書き直さずに終わる
   2. 変わっていれば、`ctxf index` と同じ差分更新(中身の同じファイルの passage と埋め込みを、前の索引から写す)。
      途中のファイルに書いて最後に置き換えるので、検索中に流しても安全。止まったときは、前の索引をそのまま残す
-  3. 結果を .cf/auto-index.json に残す(status に出す)。経過は .cf/auto-index.log(hook が毎回書き直す)
+  3. 結果を .cf/auto-index.json に残す(status に出す)。経過は .cf/auto-index.log(hook が毎回書き直す)。
+     書き直すと決まったら、終わる前に phase = "updating" と理由も書く。Copilot CLI の拡張は、この 2 つの
+     ファイルを見て、更新の始まり・進み具合・終わりを画面に出す(0.5.2 から)
 
 同時に 1 つだけ: .cf/auto-index.lock(O_EXCL で作り、中に pid と取得できる場合はプロセス開始識別子を書く。
 hook が作って、このプロセスに渡す)。
@@ -373,6 +375,9 @@ def run(cfg: Config) -> str:
                 message = f"変わったファイルはありません({checked:,} ファイルを確かめました)"
             else:
                 _say(f"更新します: {reason}")
+                # 確かめで済まず、索引を書き直すことの印(Copilot CLI の拡張が、これを見て「更新中」と出す)
+                state.update({"phase": "updating", "reason": reason})
+                _write_state(cfg, state)
                 message = _update(cfg, reason)
                 result = "updated"
     except BaseException as e:           # 何が起きても止めない(前の索引はそのまま残る)
@@ -411,7 +416,8 @@ def _update(cfg: Config, reason: str) -> str:
     from .indexer import build_index, previous_had_embeddings
 
     use_embedding = None if previous_had_embeddings(cfg.index_path) else False
-    res = build_index(cfg, use_embedding=use_embedding, require_embedding=False, progress=False, log=_say,
+    # 進み具合(取り込み中・埋め込み中。2 秒に 1 行まで)もログに書く。拡張がそれを読んで、画面に出す
+    res = build_index(cfg, use_embedding=use_embedding, require_embedding=False, progress=True, log=_say,
                       reuse=True, _lock_held=True, _fail_on_unreadable=True)
     st, tm = res["stats"], res["timings"]
     return (f"{reason}。{st['files']:,} ファイル(分け直し {tm.get('chunked_files', 0):,}・"
