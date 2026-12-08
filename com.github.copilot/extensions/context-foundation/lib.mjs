@@ -335,7 +335,8 @@ export function modelUseResult(code, out) {
 export const keywordOnly = (out) => /keyword\(BM25\)だけの索引を作ります|今回は keyword だけの索引になります/.test(out ?? "");
 
 // ctxf.py index の進み具合(標準エラーに出す行)から、今の段階を返す。読めなければ { phase: "start" }
-//   "ingest"   ファイルを取り込んでいる({ files } 付き)
+//   "ingest"   ファイルを取り込んでいる({ files } 付き。分母が分かる行(0.6.2 から)なら { pct, eta } も付く。
+//              pct は何 % か、eta は残りの秒数で、分からなければ null)
 //   "ingested" 取り込みと分割が終わった({ files, passages } 付き)
 //   "embed"    埋め込みを計算している({ done, total, eta } 付き。eta は残りの秒数、分からなければ null)
 //   "embedded" 埋め込みが終わり、索引を書いている
@@ -345,8 +346,10 @@ export function parseProgress(text) {
   let snap = { phase: "start" };
   for (const line of (text ?? "").split(/\r?\n/)) {
     let m;
-    if ((m = line.match(/取り込み中: ([\d,]+) ファイル/))) snap = { phase: "ingest", files: num(m[1]) };
-    else if ((m = line.match(/^取り込みと分割: ([\d,]+) ファイル \/ [\d,]+ 行 \/ ([\d,]+) passage/))) {
+    if ((m = line.match(/取り込み中: ([\d,]+) ファイル(?:.*?(\d+)%)?(?:.*残り 約 (\d+) 秒)?/))) {
+      snap = { phase: "ingest", files: num(m[1]) };
+      if (m[2] !== undefined) Object.assign(snap, { pct: Number(m[2]), eta: m[3] === undefined ? null : Number(m[3]) });
+    } else if ((m = line.match(/^取り込みと分割: ([\d,]+) ファイル \/ [\d,]+ 行 \/ ([\d,]+) passage/))) {
       snap = { phase: "ingested", files: num(m[1]), passages: num(m[2]) };
     } else if ((m = line.match(/埋め込み中: ([\d,]+) \/ ([\d,]+) passage(?:.*残り 約 (\d+) 秒)?/))) {
       snap = { phase: "embed", done: num(m[1]), total: num(m[2]), eta: m[3] === undefined ? null : Number(m[3]) };
@@ -359,25 +362,36 @@ export function parseProgress(text) {
 const minutes = (sec) => (sec < 60 ? `${sec} 秒` : `${Math.round(sec / 60)} 分`);
 
 // 進み具合を画面に出すか決める。prev は前に出したときの { phase, tenth, at }(初めは {})。
-// 出すのは、段階が変わったとき・埋め込みが 1 割進んだとき(前に出してから minGap ms 以上あける)・
-// ほかの段階が 1 分以上続いているとき(1 分ごと)。{ note(出さなければ ""), state(次の prev) }
+// 出すのは、段階が変わったとき・何 % かが分かる段階(埋め込みと、分母の分かる取り込み)が 1 割進んだとき
+// (前に出してから minGap ms 以上あける)・同じ段階が 1 分以上続いているとき(1 分ごと)。
+// 残りの時間と並ぶ文では、かかった時間に「経過」と付ける(「残り 約 2 分、12 秒」と読めないように)。
+// { note(出さなければ ""), state(次の prev) }
 export function progressNote(prev, snap, now, elapsedSec, minGap = 10000) {
   const quiet = { note: "", state: prev };
   const changed = prev.phase !== snap.phase;
   if (snap.phase === "done") return quiet;  // できたことは、終わりの知らせで出す
+  const n = (v) => (v ?? 0).toLocaleString("en-US");
+  const left = (eta) => (eta === null || eta === undefined ? "" : `、残り 約 ${minutes(eta)}`);
+  let pct = null;
+  let note = "";
   if (snap.phase === "embed" && snap.total > 0) {
-    const tenth = Math.floor((snap.done * 10) / snap.total);
-    if (!changed && (tenth <= prev.tenth || now - prev.at < minGap)) return quiet;
     if (snap.done >= snap.total) return quiet;  // 終わったことは "embedded" で出す
-    const pct = Math.floor((snap.done * 100) / snap.total);
-    const eta = snap.eta === null ? "" : `、残り 約 ${minutes(snap.eta)}`;
-    const note = `埋め込みを計算しています ${snap.done.toLocaleString("en-US")}/${snap.total.toLocaleString("en-US")} passage(${pct}%${eta}、${elapsedSec} 秒)`;
+    pct = Math.floor((snap.done * 100) / snap.total);
+    note = `埋め込みを計算しています ${n(snap.done)}/${n(snap.total)} passage(${pct}%${left(snap.eta)}、経過 ${elapsedSec} 秒)`;
+  } else if (snap.phase === "ingest" && typeof snap.pct === "number") {
+    if (snap.pct >= 100) return quiet;          // 終わったことは "ingested" で出す
+    pct = snap.pct;
+    note = `ファイルを取り込んでいます(${pct}%、${n(snap.files)} ファイル${left(snap.eta)}、経過 ${elapsedSec} 秒)`;
+  }
+  if (pct !== null) {
+    const tenth = Math.floor(pct / 10);
+    const stepped = tenth > (prev.tenth ?? -1) && now - prev.at >= minGap;
+    if (!changed && !stepped && now - prev.at < 60000) return quiet;
     return { note: `context-foundation: ${note}`, state: { phase: snap.phase, tenth, at: now } };
   }
   if (!changed && now - prev.at < 60000) return quiet;
   const sec = `(${elapsedSec} 秒)`;
-  const n = (v) => (v ?? 0).toLocaleString("en-US");
-  const note = {
+  note = {
     start: "準備しています(埋め込みモデルの読み込みなど)" + sec,
     ingest: `ファイルを取り込んでいます(${n(snap.files)} ファイル、${elapsedSec} 秒)`,
     ingested: `取り込みと分割が終わりました(${n(snap.files)} ファイル、${n(snap.passages)} passage、${elapsedSec} 秒)`,

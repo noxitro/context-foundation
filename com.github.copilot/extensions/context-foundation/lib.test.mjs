@@ -208,6 +208,11 @@ test("parseProgress は最後の段階を返す", () => {
   assert.deepEqual(parseProgress(upTo(4)), { phase: "embed", done: 6100, total: 61000, eta: 1500 });
   assert.deepEqual(parseProgress(upTo(5)), { phase: "embedded" });
   assert.deepEqual(parseProgress(upTo(6)), { phase: "done" });
+  // 分母の分かる取り込みの行(0.6.2 から)は、何 % かと残りの秒数も返す
+  assert.deepEqual(parseProgress("  取り込み中: 1,200 ファイル / 9,000 passage(15%、残り 約 40 秒)"),
+    { phase: "ingest", files: 1200, pct: 15, eta: 40 });
+  assert.deepEqual(parseAutoProgress("[12:34:56]   取り込み中: 20 ファイル / 300 passage(100%、残り 約 0 秒)"),
+    { phase: "ingest", files: 20, pct: 100, eta: 0 });
 });
 
 test("progressNote: 段階が変わったとき・1 割ごと・1 分ごとに出す", () => {
@@ -218,13 +223,34 @@ test("progressNote: 段階が変わったとき・1 割ごと・1 分ごとに�
   r = progressNote(r.state, { phase: "ingest", files: 100 }, 62000, 62);
   assert.match(r.note, /^context-foundation: ファイルを取り込んでいます\(100 ファイル/);
   r = progressNote(r.state, { phase: "embed", done: 6100, total: 61000, eta: 1500 }, 70000, 70);
-  assert.match(r.note, /6,100\/61,000 passage\(10%、残り 約 25 分、70 秒\)/);
+  assert.match(r.note, /6,100\/61,000 passage\(10%、残り 約 25 分、経過 70 秒\)/);
   // 同じ 1 割の中では出さない。次の 1 割でも、前から 10 秒たっていなければ出さない
   assert.equal(progressNote(r.state, { phase: "embed", done: 6200, total: 61000, eta: 1400 }, 90000, 90).note, "");
   assert.equal(progressNote(r.state, { phase: "embed", done: 12200, total: 61000, eta: 30 }, 75000, 75).note, "");
   assert.match(progressNote(r.state, { phase: "embed", done: 12200, total: 61000, eta: 30 }, 81000, 81).note, /20%、残り 約 30 秒/);
   assert.match(progressNote(r.state, { phase: "embedded" }, 82000, 82).note, /索引を書いています/);
   assert.equal(progressNote(r.state, { phase: "done" }, 83000, 83).note, "");
+  // 同じ 1 割の中でも、1 分たてば出す(長い埋め込みで、何分も黙らない)
+  r = progressNote({}, { phase: "embed", done: 6100, total: 61000, eta: 1500 }, 0, 0);
+  assert.equal(progressNote(r.state, { phase: "embed", done: 6200, total: 61000, eta: 1400 }, 59000, 59).note, "");
+  assert.match(progressNote(r.state, { phase: "embed", done: 6200, total: 61000, eta: 1400 }, 60000, 60).note, /6,200\/61,000 passage\(10%/);
+});
+
+test("progressNote: 分母の分かる取り込みは、何 % かと残りの時間を 1 割ごとに出す", () => {
+  const at = (pct, files, eta) => ({ phase: "ingest", files, pct, eta });
+  let r = progressNote({ phase: "start", at: 0 }, at(3, 300, 95), 5000, 5);
+  assert.equal(r.note, "context-foundation: ファイルを取り込んでいます(3%、300 ファイル、残り 約 2 分、経過 5 秒)");
+  // 同じ 1 割の中では出さない。次の 1 割でも、前から 10 秒たっていなければ出さない
+  assert.equal(progressNote(r.state, at(9, 900, 90), 30000, 30).note, "");
+  assert.equal(progressNote(r.state, at(12, 1200, 80), 9000, 9).note, "");
+  r = progressNote(r.state, at(12, 1200, 80), 16000, 16);
+  assert.match(r.note, /\(12%、1,200 ファイル、残り 約 1 分、経過 16 秒\)/);
+  // 1 割進まなくても、1 分たてば出す(大きなコードで、1 割に何分もかかるとき)
+  assert.equal(progressNote(r.state, at(14, 1400, 70), 75000, 75).note, "");
+  assert.match(progressNote(r.state, at(14, 1400, 70), 76000, 76).note, /\(14%、1,400 ファイル/);
+  // 100% は出さない(終わりは「取り込みと分割が終わりました」で出す)。残りの時間が無ければ、% だけ
+  assert.equal(progressNote(r.state, at(100, 8000, 0), 90000, 90).note, "");
+  assert.match(progressNote(r.state, at(50, 4000, null), 90000, 90).note, /\(50%、4,000 ファイル、経過 90 秒\)/);
 });
 
 test("repairCommand は入口の英語の知らせから直すコマンドを取り出す", () => {
@@ -898,7 +924,7 @@ test("autoIndexStep: 書き直しの始まり・進み具合・終わりを出�
     "終わるまでは、前の索引で検索します。終わったら知らせます。ログ: L", ""]]);
   // 同じ様子なら繰り返さない。埋め込みが進めば、/context-index と同じ形で出す
   const b = step(a.state, { st, now: T + 2000, log: "  埋め込み中: 100 / 1,000 passage" });
-  assert.deepEqual(texts(b), [["context-foundation: 埋め込みを計算しています 100/1,000 passage(10%、22 秒)", ""]]);
+  assert.deepEqual(texts(b), [["context-foundation: 埋め込みを計算しています 100/1,000 passage(10%、経過 22 秒)", ""]]);
   const c = step(b.state, { st, now: T + 4000, log: "  埋め込み中: 150 / 1,000 passage" });
   assert.deepEqual(c.notes, []);
   const d = step(c.state, {

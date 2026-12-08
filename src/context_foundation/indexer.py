@@ -36,7 +36,7 @@ from .chunking.base import Chunk, ChunkStats, chunk_lines
 from .config import CONFIG_DIR_NAME, Config, ConfigError
 from .embed import (CPU_PROVIDER, EmbedPool, Embedder, EmbedRunError, HashEmbedder, ModelUnavailable,
                     make_embedder)
-from .ingest import IngestStats, SourceFile, iter_source_files, shown_path
+from .ingest import IngestStats, SourceFile, iter_candidates, iter_source_files, shown_path
 from .store import IndexError_, IndexWriter, load_vectors, open_readonly, read_meta, unpack_text
 from .sysinfo import peak_memory_bytes, pid_alive
 from .textproc import fts_text
@@ -400,6 +400,31 @@ class _Progress:
             print(text, file=self.stream, flush=True)
 
 
+def _count_candidates(cfg: Config) -> int:
+    """取り込みの進み具合の分母: 名前の決まり(include・exclude)を通ったファイルの数。大きさと更新日時だけで
+    歩く(中身は読まない。自動の更新の安い確かめと同じ歩き方)。数えられなければ 0(何 % かを出さないだけ)。"""
+    n = 0
+    try:
+        for src in cfg.sources:
+            for _ in iter_candidates(src, IngestStats(), cfg.sources, count_excluded=False):
+                n += 1
+    except OSError:
+        return 0
+    return n
+
+
+def _ingest_progress(files: int, chunks: int, seen: int, candidates: int, elapsed: float) -> str:
+    """取り込みの進み具合の 1 行。分母(candidates)が分かれば、何 % かと残りの時間を足す(0.6.2 から)。
+    seen は、見終えたファイルの数(索引に入れたものと、大きさや中身で除いたもの)。行の頭(「取り込み中:
+    N ファイル / M passage」)は前と同じ。拡張(lib.mjs の parseProgress)が読むので、変えるときは一緒に変える。"""
+    line = f"  取り込み中: {files:,} ファイル / {chunks:,} passage"
+    if candidates <= 0 or seen <= 0:
+        return line
+    seen = min(seen, candidates)         # 数えた後に増えたファイルの分は、100% で止める
+    eta = elapsed * (candidates - seen) / seen
+    return line + f"({seen * 100 // candidates}%、残り 約 {eta:.0f} 秒)"
+
+
 def _replace(tmp: Path, dest: Path) -> None:
     """できあがった索引に置き換える。Windows では、検索が開いている間は置き換えられないので、少し待って繰り返す。"""
     for attempt in range(40):
@@ -630,6 +655,9 @@ def _build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Em
         sizes: list[int] = []
         methods: dict[str, int] = defaultdict(int)
         total_bytes = total_lines = total_chunks = total_files = inner_error_units = 0
+        # 進み具合に何 % かを出すための分母(出さないとき(--quiet)は数えない)
+        candidates = _count_candidates(cfg) if progress else 0
+        t_ingest0 = time.time()
 
         for src in cfg.sources:
             s_files = s_lines = s_chunks = 0
@@ -675,7 +703,8 @@ def _build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Em
                 total_chunks += len(chunks)
                 if total_files % 500 == 0:
                     writer.commit()
-                say(f"  取り込み中: {total_files:,} ファイル / {total_chunks:,} passage")
+                say(_ingest_progress(total_files, total_chunks, ingest_stats.included + len(ingest_stats.unindexed),
+                                     candidates, time.time() - t_ingest0))
             if _fail_on_unreadable and ingest_stats.skipped_dirs.get("unreadable_dir"):
                 example = ingest_stats.dir_examples["unreadable_dir"][0]
                 raise BuildError(f"一覧できないフォルダがあります: {src.id}:{example}。索引は置き換えていません")

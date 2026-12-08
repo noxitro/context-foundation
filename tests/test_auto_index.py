@@ -14,6 +14,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -148,12 +149,48 @@ def test_updating_phase_is_written_before_the_rebuild(built, auto_on, monkeypatc
     assert autoindex.run(cfg) == "updated"
     assert seen["state"] == "running" and seen["phase"] == "updating" and seen["reason"].startswith(
         ("変わったファイル", "増えたファイル", "消えたファイル"))
-    assert "取り込み中:" in capsys.readouterr().err
+    # 取り込みの行には、何 % かと残りの時間も出る(0.6.2 から。拡張の parseProgress が読む形)
+    assert re.search(r"取り込み中: [\d,]+ ファイル / [\d,]+ passage\(\d+%、残り 約 \d+ 秒\)", capsys.readouterr().err)
     done = json.loads(autoindex.state_path(cfg).read_text(encoding="utf-8"))
     assert done["state"] == "done" and done["result"] == "updated" and done["phase"] == "updating"
 
     assert autoindex.run(cfg) == "skipped"
     assert "phase" not in json.loads(autoindex.state_path(cfg).read_text(encoding="utf-8"))
+
+
+def test_ingest_progress_line_carries_percent_only_with_a_denominator():
+    """取り込みの進み具合の行。分母が分かるときだけ、何 % かと残りの時間を足す。行の頭は前と同じ。"""
+    from context_foundation.indexer import _ingest_progress
+
+    assert _ingest_progress(1200, 9000, 0, 0, 3.0) == "  取り込み中: 1,200 ファイル / 9,000 passage"
+    assert _ingest_progress(0, 0, 0, 8000, 0.0) == "  取り込み中: 0 ファイル / 0 passage"
+    assert _ingest_progress(1200, 9000, 2000, 8000, 10.0) == (
+        "  取り込み中: 1,200 ファイル / 9,000 passage(25%、残り 約 30 秒)")
+    # 数えた後に増えたファイルがあっても、100% を超えない
+    assert _ingest_progress(8100, 60000, 8100, 8000, 50.0).endswith("(100%、残り 約 0 秒)")
+
+
+def test_progress_denominator_counts_what_the_ingest_sees(built, monkeypatch, capsys):
+    """分母は、取り込みが見るファイル(索引に入れたものと、大きさや中身で除いたもの)の数と同じ。
+    進み具合を出さないとき(--quiet)は、数えない(余分に歩かない)。"""
+    from context_foundation import indexer
+
+    ws, cfg, corpus = built
+    with closing(sqlite3.connect(str(ws / ".cf" / "index.db"))) as db:
+        known = sum(db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("files", "skipped_files"))
+    assert indexer._count_candidates(cfg) == known > 0
+
+    def boom(c):
+        raise AssertionError("進み具合を出さないのに、分母を数えた")
+
+    monkeypatch.setattr(indexer, "_count_candidates", boom)
+    build_index(cfg, progress=False, log=lambda s: None)
+    # 数えられないときは、何 % かを出さないだけで、索引は作る
+    monkeypatch.setattr(indexer, "_count_candidates", lambda c: 0)
+    capsys.readouterr()
+    build_index(cfg, progress=True, log=lambda s: None)
+    err = capsys.readouterr().err
+    assert "取り込み中:" in err and "%" not in err
 
 
 def test_snapshot_is_not_rebuilt_when_a_source_is_removed(tmp_path, corpus_copy, auto_on):
