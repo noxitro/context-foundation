@@ -730,7 +730,10 @@ hook は、始めたらすぐ返り、更新の終わりを待ちません。用
   残ります。keyword だけの索引は、keyword だけのまま更新します
 - 経過は `.cf/auto-index.log`(毎回書き直します)、結果は
   `.cf/auto-index.json` です。`status`(MCP の `status` も)に、自動の更新が
-  走っているか、最後の結果を 1 行で出します
+  走っているか、最後の結果を 1 行で出します。走っている間は、どこまで
+  進んだか(取り込みと埋め込みの、何 % と残りの時間)も出します(0.6.3
+  から。`.cf/auto-index.log` の終わりから、いちばん新しい進み具合の行を
+  読みます)
 - Copilot CLI では、拡張(実験的機能)がこの 2 つのファイルを数秒おきに見て、
   タイムラインに知らせます(0.5.2 から)。索引を書き直すときは、始まり
   (「索引を自動で更新しています」と理由)・進み具合(`/context-index` と
@@ -751,7 +754,11 @@ hook は、始めたらすぐ返り、更新の終わりを待ちません。用
   動いています」で止まります。知らせの「終わりました」を見てから打ちます
 - GitHub Copilot app では、この知らせは出ません。アプリは info と warning の
   知らせを表示せず、コマンドの外でダイアログを開くと、スラッシュコマンドが
-  使えなくなるためです。アプリでは、エージェントに `status` を頼むと分かります
+  使えなくなるためです。アプリでは、エージェントに「索引の更新はどこまで
+  進んだか」と尋ねる(`status` を頼む)と分かります。返事には「reading
+  files 53% (5,104 files indexed so far), about 9 s left」の形で、何 % と
+  残りの時間が入ります(0.6.3 から)。尋ねたときにだけ分かり、画面に
+  出続けるものではありません
 - 切るには、`ctxf index --reconfigure --no-auto-update` を実行します。
   環境変数 `CF_AUTO_INDEX=0` でも切れます(セッションを始める環境に置きます)。
 
@@ -1137,6 +1144,32 @@ Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場
 消えます。
 
 ## 確かめたこと
+
+### 0.6.3(status に、自動の更新の進み具合を出す)
+
+確かめた日は 2026-12-09 です。Windows 11、Python 3.13。題材は Godot の
+複製(索引に入ったのは 9,589 ファイル。keyword だけの索引)で、索引は別の
+作業フォルダに作りました。Copilot は動かしていません(モデルの呼び出しは
+0)。
+
+- 設定を変えてから `ctxf auto-index` を流し(差分更新。24.2 秒)、走って
+  いる間に 5 秒おきに `status` を引くと、4 回とも進み具合が出た(21%・
+  53%・67%・91%)。`--format agent` は「auto update at session start:
+  running since …; progress: reading files 53% (5,104 files indexed so
+  far), about 9 s left; search uses the previous index until it
+  finishes」、`--format human` は「進み具合: ファイルを取り込んでいます
+  (53%、5,104 ファイル、残り 約 9 秒)」の形だった【実測】
+- `status` 2 回(agent と human)で 0.4〜0.5 秒。終わった後の `status` は、
+  前と同じ「last auto update (…): index updated」だった【実測】
+- 索引がまだ無い作業フォルダでは、初めての索引づくりの間、`status` は
+  「索引がありません」で終わる(進み具合は出ない)。前と同じ【実測】
+- GitHub Copilot app で、エージェントが MCP の `status` を呼んで、この行を
+  返事に入れるところは、確かめていない(MCP の `status` の返事の文字列
+  までを、テストで確かめた)【未確認】
+- アプリに同梱の SDK(`copilot-sdk`)には、拡張がパネルを開く canvas の
+  API(`createCanvas`、`session.rpc.canvas.open`。experimental)がある
+  ことを、型定義で見た【実測】。これで進み具合を画面に出し続けられるかは、
+  試していない【未確認】
 
 ### 0.6.2(取り込みの進み具合に、何 % と残りの時間を出す)
 
@@ -1672,7 +1705,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.6.2"
+  "version": "0.6.3"
 }
 ```
 

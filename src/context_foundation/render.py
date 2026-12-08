@@ -307,6 +307,37 @@ _AUTO_RESULTS_JA = {"skipped": "変わったファイルが無いので、書き
                     "busy": "手動の索引づくりが動いていたので、しなかった"}
 
 
+def _progress_agent(p: dict | None) -> str:
+    """走っている自動の更新の進み具合(autoindex.read_progress)。分からなければ空。"""
+    if not p:
+        return ""
+    eta = p.get("eta_seconds")
+    left = "" if eta is None else f", about {eta} s left" if eta < 60 else f", about {round(eta / 60)} min left"
+    pct = "" if p.get("percent") is None else f" {p['percent']}%"
+    if p.get("phase") == "ingest":
+        return f"reading files{pct} ({p.get('files', 0):,} files indexed so far){left}"
+    if p.get("phase") == "embed":
+        return f"computing embeddings{pct} ({p.get('done', 0):,}/{p.get('total', 0):,} passages){left}"
+    return {"ingested": "files read, embeddings or writing next",
+            "embedded": "embeddings done, writing the index"}.get(p.get("phase"), "")
+
+
+def _progress_human(p: dict | None) -> str:
+    if not p:
+        return ""
+    eta = p.get("eta_seconds")
+    left = "" if eta is None else f"、残り 約 {eta} 秒" if eta < 60 else f"、残り 約 {round(eta / 60)} 分"
+    pct = "" if p.get("percent") is None else f"{p['percent']}%、"
+    if p.get("phase") == "ingest":
+        return f"ファイルを取り込んでいます({pct}{p.get('files', 0):,} ファイル{left})"
+    if p.get("phase") == "embed":
+        detail = "、".join(x for x in (pct.rstrip("、"), left.lstrip("、")) if x)
+        return (f"埋め込みを計算しています {p.get('done', 0):,}/{p.get('total', 0):,} passage"
+                + (f"({detail})" if detail else ""))
+    return {"ingested": "取り込みと分割が終わりました",
+            "embedded": "埋め込みが終わりました。索引を書いています"}.get(p.get("phase"), "")
+
+
 def _auto_update_agent(au: dict | None) -> str:
     """セッションの始まりの差分更新の様子(1 行)。一度も走っていなければ出さない。"""
     if not au:
@@ -314,8 +345,10 @@ def _auto_update_agent(au: dict | None) -> str:
     if not au.get("enabled", True):
         return "auto update at session start: off ([index] auto_update = false)"
     if au.get("state") == "running":
+        progress = _progress_agent(au.get("progress"))
         return (f"auto update at session start: running since {au.get('started')}; "
-                "search uses the previous index until it finishes")
+                + (f"progress: {progress}; " if progress else "")
+                + "search uses the previous index until it finishes")
     if au.get("state") == "stopped":
         return f"last auto update ({au.get('started')}): stopped before finishing, previous index kept"
     result = au.get("result")
@@ -328,8 +361,10 @@ def _auto_update_human(au: dict | None) -> list[str]:
     if not au.get("enabled", True):
         return ["  自動の更新: 切ってあります([index] auto_update = false)"]
     if au.get("state") == "running":
-        return [f"  自動の更新: 走っています({au.get('started')} から、pid {au.get('pid')})。"
-                "終わるまで、検索は前の索引を使います"]
+        out = [f"  自動の更新: 走っています({au.get('started')} から、pid {au.get('pid')})。"
+               "終わるまで、検索は前の索引を使います"]
+        progress = _progress_human(au.get("progress"))
+        return out + [f"    進み具合: {progress}"] if progress else out
     if au.get("state") == "stopped":
         return [f"  最後の自動の更新: {au.get('started')} に始めて、途中で止められた(前の索引のまま)"]
     result = au.get("result")
