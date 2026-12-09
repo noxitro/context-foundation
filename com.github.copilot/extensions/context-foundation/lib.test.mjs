@@ -195,7 +195,8 @@ test("userPath: 利用者が入れた相対パスは、子の今のフォルダ�
   const ws = join(tmpdir(), "cf-ws");
   const home = join(tmpdir(), "cf-home-dir");
   assert.equal(userPath(ws, "Engine"), join(ws, "Engine"));
-  assert.equal(userPath(ws, " ..\\ref "), join(ws, "..", "ref"));
+  // 区切りは、その OS のもので書く(POSIX では \ は区切りではなく、名前の 1 文字)
+  assert.equal(userPath(ws, ` ${join("..", "ref")} `), join(ws, "..", "ref"));
   assert.equal(userPath(ws, "."), ws);
   assert.equal(userPath(ws, "-old"), join(ws, "-old"));
   assert.equal(userPath(ws, "~", home), home);

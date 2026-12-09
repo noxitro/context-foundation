@@ -742,8 +742,9 @@ def test_open_refuses_dotdot_and_absolute_rows_put_into_the_index(tmp_path, corp
     build_index(cfg, progress=False, log=lambda s: None)
     outside = tmp_path / "outside.cpp"
     outside.write_text("int secret;", encoding="utf-8")
-    bad_paths = ["../app/Program.cs", "Core/../../app/Program.cs", str(outside), outside.as_posix(),
-                 "/etc/passwd", "\\\\server\\share\\x.cpp"]
+    # POSIX では str(outside) と as_posix() が同じ文字列になる(索引は、同じパスを 2 行持てない)
+    bad_paths = list(dict.fromkeys(["../app/Program.cs", "Core/../../app/Program.cs", str(outside), outside.as_posix(),
+                                    "/etc/passwd", "\\\\server\\share\\x.cpp"]))
     with closing(sqlite3.connect(cfg.index_path)) as db:
         for i, path in enumerate(bad_paths):
             db.execute("INSERT INTO files(source_id, path, size, mtime_ns, lines, language, encoding, chunks, "
