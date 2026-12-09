@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -329,7 +330,73 @@ def _read_state(cfg: Config) -> dict | None:
         pid = out.get("pid")
         if not isinstance(pid, int) or pid_alive(pid) is False:
             out["state"] = "stopped"
+        else:
+            progress = read_progress(cfg.cf_dir / LOG_NAME, _epoch(out.get("started")))
+            if progress:
+                out["progress"] = progress
     return out
+
+
+# ---- 進み具合(status に出す。0.6.3 から) ----
+
+# ログの終わりのこの大きさだけ読む(進み具合は 2 秒に 1 行なので、長い更新ではログが大きくなる)
+PROGRESS_TAIL_BYTES = 8192
+# indexer の進み具合の行(_ingest_progress と、埋め込みの行)。拡張(lib.mjs の parseProgress)も同じ行を読む
+_INGEST_LINE = re.compile(r"取り込み中: ([\d,]+) ファイル / [\d,]+ passage(?:\((\d+)%、残り 約 (\d+) 秒\))?")
+_EMBED_LINE = re.compile(r"埋め込み中: ([\d,]+) / ([\d,]+) passage(?:.*残り 約 (\d+) 秒)?")
+_STAMP = re.compile(r"^\[\d\d:\d\d:\d\d\] ")
+
+
+def _epoch(started) -> float | None:
+    """状態の started(_now の形)を、秒に直す。読めなければ None。"""
+    try:
+        return time.mktime(time.strptime(str(started)[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def read_progress(log: Path, since: float | None) -> dict | None:
+    """走っている自動の更新が、どこまで進んだか。ログ(.cf/auto-index.log)の終わりから、いちばん新しい進み具合の
+    行を読む。{phase: ingest・ingested・embed・embedded, ...}。まだ進み具合が出ていない(確かめの途中など)・
+    ログが今回のものでない(since より前に書かれたまま。手で `ctxf auto-index` を流すと、ログには書かない)・
+    読めないときは None。例外は出さない。"""
+    if since is None:
+        return None
+    try:
+        if log.stat().st_mtime < since - 1:
+            return None
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - PROGRESS_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+    def num(text: str) -> int:
+        return int(text.replace(",", ""))
+
+    found = None
+    for raw in tail.splitlines():
+        line = _STAMP.sub("", raw.strip())
+        m = _INGEST_LINE.search(line)
+        if m:
+            found = {"phase": "ingest", "files": num(m.group(1))}
+            if m.group(2) is not None:
+                found.update(percent=min(int(m.group(2)), 100), eta_seconds=int(m.group(3)))
+            continue
+        m = _EMBED_LINE.search(line)
+        if m:
+            done, total = num(m.group(1)), num(m.group(2))
+            found = {"phase": "embed", "done": done, "total": total}
+            if total > 0:
+                found["percent"] = min(done * 100 // total, 100)
+            if m.group(3) is not None:
+                found["eta_seconds"] = int(m.group(3))
+        elif line.startswith("取り込みと分割: "):
+            found = {"phase": "ingested"}
+        elif line.startswith("埋め込み: "):
+            found = {"phase": "embedded"}
+    return found
 
 
 # ---- 走らせる ----

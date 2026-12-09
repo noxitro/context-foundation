@@ -17,6 +17,38 @@
   固定します([docs/copilot.md](docs/copilot.md) の「チームの Marketplace
   に載せる」)
 
+## 0.6.3(2026-12-09)
+
+`status` に、走っている自動の更新の進み具合(何 % と残りの時間)を出す
+ようにしました。GitHub Copilot app のように、進み具合の知らせが画面に
+出ないホストでも、エージェントに尋ねれば分かります。
+
+- **`status`(MCP の `status` も)に、自動の更新の進み具合が出ます**。
+  0.6.2 までは、走っている間は「running since …」(いつ始めたか)だけ
+  でした
+  - エージェント向け(MCP と `--format agent`)は「auto update at session
+    start: running since …; progress: reading files 53% (5,104 files
+    indexed so far), about 9 s left; search uses the previous index until
+    it finishes」の形です。埋め込みの間は「computing embeddings 30%
+    (12,000/40,000 passages), about 5 min left」です
+  - 人が読む形(`--format human`)は、「自動の更新: 走っています…」の下に
+    「進み具合: ファイルを取り込んでいます(53%、5,104 ファイル、残り 約
+    9 秒)」の行が付きます
+  - `--format json` は、`auto_update.progress` に `phase`(`ingest`・
+    `ingested`・`embed`・`embedded`)と、分かるときは `percent`・
+    `eta_seconds` などを入れます
+- 進み具合は、`.cf/auto-index.log` の終わり(8 KB)から、いちばん新しい
+  進み具合の行を読んで決めます。確かめの途中(まだ進み具合の行が無い)・
+  ログが今回の更新のものでない・読めないときは、前と同じ文です
+- GitHub Copilot app では、エージェントに「索引の更新はどこまで進んだか」と
+  尋ねると、この行をもとに答えます。画面に出続ける表示ではありません
+  (アプリは、拡張の info の知らせを表示しないため)
+
+### 更新のあとにすること
+
+1. `copilot plugin update context-foundation` で更新し、新しいセッションを
+   始めます。setup のやり直しと、索引の作り直しは要りません
+
 ## 0.6.2(2026-12-08)
 
 索引づくりと自動の更新の進み具合に、ファイルの取り込みの「何 %」と残りの

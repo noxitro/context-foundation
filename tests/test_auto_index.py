@@ -506,6 +506,90 @@ def test_a_running_state_of_a_dead_process_reads_as_stopped(built):
     assert autoindex.read_state(cfg) is None                     # 壊れていても、例外にしない
 
 
+def _running_state(ws, started=None):
+    """このプロセスが走らせていることにした、自動の更新の状態を書く。"""
+    (ws / ".cf" / autoindex.STATE_NAME).write_text(
+        json.dumps({"state": "running", "pid": os.getpid(), "started": started or autoindex._now()}), encoding="utf-8")
+
+
+def _log_more(log, text):
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(text)
+
+
+def test_a_running_state_carries_the_progress_from_the_log(built):
+    """status に出す進み具合(0.6.3 から): 走っている間、ログのいちばん新しい進み具合の行を読む。"""
+    ws, cfg, corpus = built
+    log = ws / ".cf" / autoindex.LOG_NAME
+    _running_state(ws)
+    assert "progress" not in autoindex.read_state(cfg)                # ログが無い
+    log.write_text("[12:00:00] 自動の差分更新を始めます: x\n", encoding="utf-8")
+    assert "progress" not in autoindex.read_state(cfg)                # 確かめの途中(進み具合の行がまだ無い)
+    _log_more(log, "[12:00:01] 更新します: 変わったファイルがあります\n  取り込み中: 120 ファイル / 900 passage\n")
+    assert autoindex.read_state(cfg)["progress"] == {"phase": "ingest", "files": 120}     # 分母が分からない行
+    _log_more(log, "  取り込み中: 1,087 ファイル / 15,369 passage(11%、残り 約 95 秒)\n")
+    assert autoindex.read_state(cfg)["progress"] == {"phase": "ingest", "files": 1087, "percent": 11,
+                                                     "eta_seconds": 95}
+    _log_more(log, "[12:01:40] 取り込みと分割: 9,589 ファイル / 3,000,000 行 / 120,000 passage(82.3 秒)\n")
+    assert autoindex.read_state(cfg)["progress"] == {"phase": "ingested"}
+    _log_more(log, "  埋め込み中: 12,000 / 40,000 passage(100 件/秒、残り 約 280 秒)\n")
+    assert autoindex.read_state(cfg)["progress"] == {"phase": "embed", "done": 12000, "total": 40000,
+                                                     "percent": 30, "eta_seconds": 280}
+    _log_more(log, "[12:08:00] 埋め込み: 40,000 passage を計算、80,000 passage を使い回し\n")
+    assert autoindex.read_state(cfg)["progress"] == {"phase": "embedded"}
+    # 長いログは、終わりだけ読む
+    _log_more(log, "  埋め込み中: 1 / 40,000 passage(1 件/秒、残り 約 9 秒)\n" * 2000
+              + "  埋め込み中: 39,999 / 40,000 passage(100 件/秒、残り 約 0 秒)\n")
+    assert log.stat().st_size > autoindex.PROGRESS_TAIL_BYTES * 4
+    assert autoindex.read_state(cfg)["progress"]["done"] == 39999
+
+
+def test_progress_is_not_read_from_an_older_log_or_a_finished_run(built, auto_on):
+    ws, cfg, corpus = built
+    log = ws / ".cf" / autoindex.LOG_NAME
+    log.write_text("  取り込み中: 1,087 ファイル / 15,369 passage(11%、残り 約 95 秒)\n", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(log, (old, old))
+    _running_state(ws)                                                # ログは、今回の更新より前に書かれたまま
+    assert "progress" not in autoindex.read_state(cfg)
+    os.utime(log, None)
+    assert "progress" in autoindex.read_state(cfg)
+    _running_state(ws, started="いつか")                               # 始めた時刻を読めなければ、出さない
+    assert "progress" not in autoindex.read_state(cfg)
+    assert autoindex.run(cfg) == "skipped"                            # 終わった後は、進み具合を出さない
+    assert "progress" not in autoindex.read_state(cfg)
+
+
+def test_status_shows_the_progress_of_a_running_auto_update(built):
+    from context_foundation import mcp_server
+    from context_foundation.render import _auto_update_agent, _auto_update_human
+
+    ws, cfg, corpus = built
+    _running_state(ws)
+    (ws / ".cf" / autoindex.LOG_NAME).write_text(
+        "  取り込み中: 1,087 ファイル / 15,369 passage(11%、残り 約 95 秒)\n", encoding="utf-8")
+    _, text = mcp_server.call_tool(mcp_server._State(str(ws / ".cf" / "config.toml")), "status", {})
+    assert ("progress: reading files 11% (1,087 files indexed so far), about 2 min left; "
+            "search uses the previous index until it finishes") in text
+    human = _auto_update_human(autoindex.read_state(cfg))
+    assert human[1] == "    進み具合: ファイルを取り込んでいます(11%、1,087 ファイル、残り 約 2 分)"
+
+    def both(progress):
+        au = {"enabled": True, "state": "running", "started": "t", "pid": 1, "progress": progress}
+        return _auto_update_agent(au), _auto_update_human(au)
+
+    agent, human = both({"phase": "embed", "done": 12000, "total": 40000, "percent": 30, "eta_seconds": 45})
+    assert "progress: computing embeddings 30% (12,000/40,000 passages), about 45 s left; " in agent
+    assert human[1] == "    進み具合: 埋め込みを計算しています 12,000/40,000 passage(30%、残り 約 45 秒)"
+    agent, human = both({"phase": "ingest", "files": 120})                       # 分母が分からないとき
+    assert "progress: reading files (120 files indexed so far); " in agent
+    assert human[1] == "    進み具合: ファイルを取り込んでいます(120 ファイル)"
+    agent, human = both({"phase": "embedded"})
+    assert "progress: embeddings done, writing the index; " in agent and "索引を書いています" in human[1]
+    agent, human = both(None)                                                    # 分からなければ、前と同じ文
+    assert "progress" not in agent and len(human) == 1
+
+
 def test_the_hook_lock_is_given_back_even_when_off(built, auto_on, monkeypatch):
     ws, cfg, corpus = built
     off = load_config(write_config(ws, corpus, "[index]\nauto_update = false\n"))
