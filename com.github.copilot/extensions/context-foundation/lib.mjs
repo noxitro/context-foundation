@@ -2,7 +2,7 @@
 // tests/test_plugin.py が node --test で流す)。出し方(makeNotifier など)は cxxref の拡張と同じ作り。
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve, win32 } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 // ダイアログを出せないホストでだけ使う、引数の形(ダイアログを出せるホストでは、引数は取らずに尋ねる)
 export const USAGE = "使い方: /context-index [full] [<フォルダ> ...]";
@@ -230,6 +230,21 @@ export function pickedFolders(content, names) {
 // ctxf.py index・sources --set に渡すフォルダの並び。- で始まる名前は、オプションと読まれないように ./ を付ける
 // (相対パスは作業フォルダから数えるので、同じフォルダを指す)
 export const folderArgs = (folders) => folders.map((f) => (f.startsWith("-") ? `./${f}` : f));
+
+// 利用者がダイアログで入れたモデルのフォルダを、子に渡す前に絶対パスにする。拡張の子は家のフォルダで
+// 動く(cwd。neutralCwd)ので、相対パスのまま渡すと、家のフォルダから数えられてしまう。base は、そのパスを数える起点
+// (セッションの作業フォルダ)。~ で始まるものは家のフォルダから数える(ctxf.py の expanduser と同じ)。空はそのまま。
+// 索引に入れるフォルダ(folderArgs)は、相対のまま渡す。ctxf.py は、それを --workspace・--config の作業フォルダ
+// から数える(今のフォルダは見ない)。ここで絶対にすると、作業フォルダがジャンクションのとき、ctxf.py が解決した
+// 作業フォルダの外のパスに見えて、設定に相対で書かれなくなる
+export function userPath(base, p, home = homedir()) {
+  const s = (p ?? "").trim();
+  if (!s) return s;
+  if (s === "~") return resolve(home);
+  if (/^~[\\/]/.test(s)) return resolve(home, s.slice(2));
+  return resolve(base, s);
+}
+
 
 // ダイアログを出せないときの文(並べて打つ例に、候補のフォルダを使う)
 export function chooseFallback(ws, names) {
@@ -1056,6 +1071,332 @@ export async function loadSdk(load, names = SDK_NAMES) {
 // joinSession に渡す設定。スラッシュコマンドの置き場も SDK の版で違う: @microsoft/copilot-sdk は interaction.commands、
 // @github/copilot-sdk は commands。どちらの SDK も、知らない方の置き場は読まないので、両方に同じものを置く
 export const joinOptions = (commands) => ({ commands, interaction: { commands } });
+
+// ---- /context-find(人が使う検索の画面。ctxf.py ui を動かし、canvas かブラウザーで開く)
+// コマンドの名前は context-find。GitHub Copilot app は、skill の context-search を名前空間なしの /context-search で
+// 候補に出し、同じ名前の拡張のコマンドを候補に出さない(1.6.2 で確かめた)ので、skill と違う名前にする。
+// canvas の id は context-search のまま(コマンドの名前とは別のもの)
+
+// 拡張のコマンドの名前(/ を付けずに)
+export const FIND_COMMAND = "context-find";
+// 拡張が宣言する canvas の id。GitHub Copilot app は、これを canvas のパネルに出す
+export const SEARCH_CANVAS_ID = "context-search";
+// 用意ができた 1 行を待つ時間(仮想環境の python の起動と、索引の読み込み)
+export const SEARCH_READY_MS = 60000;
+// サーバーの寿命の説明(webui.py の IDLE_MINUTES と --parent-pid に合わせる)
+export const SEARCH_LIFETIME_TEXT = "この URL は、Copilot を終えるか、30 分使わないと使えなくなります";
+
+// canvas の宣言(open の関数は拡張が足す)。description はエージェントにも見えるので、短く、開くように促さない
+export const searchCanvasDeclaration = () => ({
+  id: SEARCH_CANVAS_ID,
+  displayName: "コード検索",
+  description: `Code search panel that the user opens with /${FIND_COMMAND}.`,
+  inputSchema: { type: "object", properties: { q: { type: "string", description: "Initial search text" } } },
+});
+
+// joinSession の canvases に渡す形。SDK の版で形が違う: 型の定義は { definitions: [...] }(SessionCanvasOptions)、
+// canvas.d.ts の説明は配列。両方の読み方で同じものになるよう、definitions を持たせた配列にする
+// (配列として JSON にすると definitions は落ちる。オブジェクトとして読めば definitions を読む)
+export function canvasOptions(canvas) {
+  return Object.assign([canvas], { definitions: [canvas] });
+}
+
+// canvases を付けて joinSession し、断られたら(知らない設定を受けないホストなど)付けずにやり直す。
+// { session, canvases: 宣言できたか, error: 付けたときの誤り(拡張は、これを知らせに出す) }。
+// つなぎ直しも断られたら、その誤りを投げる(cause に、付けたときの誤りを持たせる)
+export async function joinWithCanvas(join, options, canvases) {
+  if (!canvases) return { session: await join(options), canvases: false, error: null };
+  let first;
+  try {
+    return { session: await join({ ...options, canvases }), canvases: true, error: null };
+  } catch (err) {
+    first = err;
+  }
+  try {
+    return { session: await join(options), canvases: false, error: first };
+  } catch (err) {
+    if (err && typeof err === "object" && err.cause === undefined) {
+      try { err.cause = first; } catch { /* 書けない誤り。そのまま投げる */ }
+    }
+    throw err;
+  }
+}
+
+// canvas を宣言できなかったときの知らせ(コマンドは使える。/context-find はブラウザーで開く)
+export const canvasDeclineText = (err) =>
+  `context-foundation: 検索の画面のパネル(canvas)を用意できませんでした(${String(err?.message ?? err).split("\n")[0]})。` +
+  `/${FIND_COMMAND} はブラウザーで開きます`;
+
+// canvas のパネルに開けるか: canvas を宣言でき、ホストが canvas を描けると言い、開く RPC があるとき
+// (Copilot CLI も canvas を開ける(端末とは別の窓に出す。実測)。どれかが欠けるホストでは、ブラウザーで開く)
+export const canOpenCanvas = (session, declared) => Boolean(declared && session?.capabilities?.ui?.canvases === true &&
+  typeof session?.rpc?.canvas?.open === "function");
+
+// canvas のインスタンスの id。質問が無ければ同じ id(開いているパネルを前に出す)。質問があれば新しい id
+// (同じ id で開き直すと、ホストは前のパネルを前に出すだけで、新しい質問を渡さないことがある)
+export const searchInstanceId = (query, now = Date.now()) => (query ? `${SEARCH_CANVAS_ID}-${now}` : SEARCH_CANVAS_ID);
+
+// /context-find の引数を読む。先頭の --browser で、canvas を使わずブラウザーで開く。残りが最初の質問
+export function findArgs(args) {
+  const text = (args ?? "").trim();
+  const m = /^--browser(?:\s+|$)/.exec(text);
+  return m ? { browser: true, query: text.slice(m[0].length).trim() } : { browser: false, query: text };
+}
+
+// ctxf.py ui の引数
+export const uiArgs = (ctxf, config, parentPid) =>
+  [ctxf, "ui", "--json", "--no-open", "--config", config, "--parent-pid", String(parentPid)];
+
+// ctxf.py ui --json の用意ができた 1 行を読む。形が違えば null(この形の URL だけを開く)
+const UI_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/\?t=[A-Za-z0-9_-]{16,}$/;
+export function parseReady(line) {
+  let v;
+  try {
+    v = JSON.parse(line ?? "");
+  } catch {
+    return null;
+  }
+  const m = typeof v?.url === "string" ? UI_URL.exec(v.url) : null;
+  if (!m || !Number.isInteger(v.port) || Number(m[1]) !== v.port || !Number.isInteger(v.pid) || v.pid <= 0) return null;
+  return { url: v.url, port: v.port, pid: v.pid };
+}
+
+// 画面の URL に、最初の質問を fragment で付ける(fragment はサーバーに送られない。URL の query には入れない)。
+// 形の違う URL の誤りの文には、URL を入れない(合言葉を知らせに出さない)
+export function searchUrl(url, query = "") {
+  if (!UI_URL.test(url ?? "")) throw new Error("検索の画面の URL の形が違います");
+  const q = (query ?? "").trim();
+  return q ? `${url}#q=${encodeURIComponent(q)}` : url;
+}
+
+// Windows の System32 にある道具の絶対パス(作業フォルダや PATH の同じ名前のものを拾わない)
+export function system32(name, env = process.env) {
+  const root = env.SystemRoot || env.SYSTEMROOT || env.windir || "C:\\Windows";
+  return `${root.replace(/[\\/]+$/, "")}\\System32\\${name}`;
+}
+
+// 子を起こすときの、消されないフォルダ(cwd)。家のフォルダ。無ければ Windows は System32、ほかは /。
+// プラグインのルートやセッションの作業フォルダにはしない(長く生きる子がつかむと、Windows ではその間、
+// フォルダの改名・移動・削除(プラグインの更新やアンインストール)が失敗する)
+export function neutralCwd(platform = process.platform, env = process.env, home = homedir, exists = isDir) {
+  let h = "";
+  try {
+    h = home() || "";
+  } catch {
+    h = "";
+  }
+  if (h && exists(h)) return h;
+  return platform === "win32" ? `${(env.SystemRoot || env.SYSTEMROOT || env.windir || "C:\\Windows").replace(/[\\/]+$/, "")}\\System32` : "/";
+}
+
+// 子に渡す環境。Windows では NoDefaultCurrentDirectoryInExePath=1(子が名前だけのコマンドを起こすときに、
+// 今のフォルダを探さない)。CF_CONFIG が相対なら、拡張が設定を探したときと同じ起点(base)から数えた絶対パスに
+// する(子は別のフォルダで動くので、相対のままだと別の所を指す)
+export function childEnv(env = process.env, platform = process.platform, base = process.cwd(), home = homedir) {
+  const out = { ...env };
+  if (platform === "win32") out.NoDefaultCurrentDirectoryInExePath = "1";
+  const c = out.CF_CONFIG;
+  if (c) {
+    const expanded = c.replace(/^~(?=$|[\\/])/, () => home());
+    out.CF_CONFIG = (platform === "win32" ? win32 : posix).resolve(base, expanded);
+  }
+  return out;
+}
+
+// PATH の項目を順に見て、実行ファイル name の絶対パスを返す(ctxf.py の which_on_path と同じ考え)。無ければ null。
+// 次の項目は使わない: 空・相対の項目、\\ で始まる項目(共有のフォルダや \\?\ のような別名になりうる形)、
+// banned(セッションの作業フォルダなど)の下にあるもの(実体のパスでも比べる)。Windows では PATHEXT の拡張子を
+// 順に付けて探す(name に拡張子があれば、そのまま)。spawn に名前だけを渡すと、Windows は今のフォルダを先に探す
+// ので、名前のままは渡さない
+export function findOnPath(name, { env = process.env, platform = process.platform, banned = [], isExe = isFile,
+  real = realOrSame, home = homedir } = {}) {
+  const p = platform === "win32" ? win32 : posix;
+  const pathVar = env.PATH ?? env.Path ?? env.path ?? "";
+  const exts = [""];
+  if (platform === "win32") {
+    // PATHEXT の順に探す。ただし .bat・.cmd は、シェルを通さないと起こせない(Node は断る)ので、.exe と .com だけ
+    const pathext = (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => /^\.(exe|com)$/i.test(e));
+    const has = /\.(exe|com)$/i.test(name);
+    if (!has) exts.splice(0, 1, ...(pathext.length ? pathext : [".EXE"]).map((e) => e.toLowerCase()));
+  }
+  const fold = (x) => (platform === "win32" ? x.toLowerCase() : x);
+  const norm = (x) => fold(p.resolve(x)).replace(/[\\/]+$/, "");
+  // 家のフォルダとドライブの根は禁じない(その下に、利用者ごとに入れた Python がある)
+  let homeDir = "";
+  try {
+    homeDir = home() ? norm(home()) : "";
+  } catch {
+    homeDir = "";
+  }
+  const neutral = (b) => b === homeDir || p.dirname(b) === b || /^[a-z]:$/i.test(b) || b === "";
+  const bans = banned.filter(Boolean).flatMap((b) => [norm(b), norm(real(b))]).filter((b) => !neutral(b));
+  const under = (x) => {
+    const n = norm(x);
+    return bans.some((b) => n === b || n.startsWith(b + p.sep));
+  };
+  for (let entry of pathVar.split(platform === "win32" ? ";" : ":")) {
+    entry = entry.trim().replace(/^"|"$/g, "");
+    if (!entry || !p.isAbsolute(entry) || /^[\\/]{2}/.test(entry)) continue;
+    if (platform === "win32" && !/^[A-Za-z]:[\\/]/.test(entry)) continue;   // \foo や \bar のようなドライブの無い形も捨てる
+    if (under(entry) || under(real(entry))) continue;
+    for (const ext of exts) {
+      const cand = p.join(entry, name + ext);
+      if (isExe(cand) && !under(real(cand))) return cand;
+    }
+  }
+  return null;
+}
+
+// リンクを解決したパス。解決できなければ、そのまま
+function realOrSame(x) {
+  try {
+    return realpathSync.native(x);
+  } catch {
+    return x;
+  }
+}
+
+// 既定のブラウザーで URL を開くコマンド(シェルを通さない)。開けない OS なら null
+export function browserCommand(url, platform = process.platform, env = process.env) {
+  if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url ?? "")) return null;   // この画面の URL のほかは開かない
+  if (platform === "win32") return { cmd: system32("rundll32.exe", env), args: ["url.dll,FileProtocolHandler", url] };
+  if (platform === "darwin") return { cmd: "/usr/bin/open", args: [url] };
+  if (platform === "linux" || platform.endsWith("bsd")) return { cmd: "xdg-open", args: [url] };
+  return null;
+}
+
+// 子のプロセスを、その子のプロセスごと止めるコマンド。Windows は taskkill /T(python の入口 → 仮想環境の
+// python → 本体の 3 段を止める)。ほかの OS は null(拡張は、detached で起こしたプロセスのグループに送る)
+export function killTreeCommand(pid, platform = process.platform, env = process.env) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (platform === "win32") return { cmd: system32("taskkill.exe", env), args: ["/PID", String(pid), "/T", "/F"] };
+  return null;
+}
+
+// 知らせに出す文から、合言葉(URL の ?t=… / &t=… / #t=…)を伏せる。子の出力やホストの誤りの文をそのまま出す
+// 所は、どれもこれを通す(手で開くための URL を 1 回出す searchOpenedText("manual") だけは通さない)
+export const hideToken = (text) => String(text ?? "").replace(/([?&#]t=)[^\s&#"'<>)]*/g, "$1…");
+
+// 画面を開いた後の知らせ。how は canvas(パネルに開いた)・browser(ブラウザーで開いた)・manual(開けなかった)。
+// 合言葉つきの URL は、セッションの記録に残るので、開けなかったとき(manual)にだけ、1 回だけ入れる
+export function searchOpenedText(how, url) {
+  if (how === "canvas") return "context-foundation: 検索の画面をパネルに開きました";
+  if (how === "browser") return "context-foundation: 検索の画面をブラウザーで開きました";
+  return `context-foundation: 検索の画面を開けませんでした。次の URL をブラウザーで開いてください(${SEARCH_LIFETIME_TEXT}): ${url}`;
+}
+
+// ctxf.py ui が用意の前に終わったときの文。code は終了コード、out は標準出力、log はログのパス、setup は用意のコマンド
+export function searchFailureMessage(code, out, log, setup) {
+  if (code === 4) {
+    const cmd = repairCommand(out) || setup;
+    const how = usesLocalVenv(cmd)
+      ? `ターミナルで次を実行してから、もう一度 /${FIND_COMMAND} を打ってください`
+      : `/context-setup を打つか、ターミナルで次を実行して用意をしてから、もう一度 /${FIND_COMMAND} を打ってください`;
+    return `この PC の用意(setup)が済んでいないか、古くなっているので、検索の画面を開けませんでした。${how}:\n${cmd}`;
+  }
+  if (code === 3) return "この作業フォルダには、まだ索引がありません。/context-index を打つと作れます";
+  const tail = hideToken(logTail(out));
+  return `検索の画面のサーバーを起動できませんでした(終了コード ${code})。ログ: ${log}${tail ? `\n${tail}` : ""}`;
+}
+
+// 検索の画面のサーバー(ctxf.py ui)を、設定(索引)ごとに 1 つだけ動かす。起こし方と止め方は渡す(テストで差し替える)。
+//   start(config) → 子のプロセス(stdout が読める。exitCode・signalCode・pid を持つ)。起こせなければ投げてよい
+//   killTree(child) → 子をそのプロセスごと止める
+//   texts: { timeout(config), exit(code, out, config), error(err) } 利用者に見せる文
+// ensure(config) は、用意ができた { url, port, pid } の Promise。動いていれば同じものを返す(使い回す)。
+// 用意の前に終わった・打ち切った・起こせなかったときは、texts の文の Error で断る(そのときは子を止める)。
+// stopAll() は、動いているものをすべて止める(拡張が終わるとき)
+export function uiServerPool({ start, killTree, texts, readyMs = SEARCH_READY_MS, timers = { setTimeout, clearTimeout } }) {
+  const servers = new Map();
+  const alive = (e) => Boolean(e && !e.closed && e.child.exitCode === null && e.child.signalCode === null);
+  const forget = (config, entry) => {
+    if (servers.get(config) === entry) servers.delete(config);
+  };
+
+  function ensure(config) {
+    const have = servers.get(config);
+    if (alive(have)) return have.ready;
+    let child;
+    try {
+      child = start(config);
+    } catch (err) {
+      return Promise.reject(new Error(texts.error(err)));
+    }
+    const entry = { child, closed: false, info: null, ready: null };
+    entry.ready = new Promise((done, fail) => {
+      let out = "";
+      let settled = false;
+      const finish = (err, info) => {
+        if (settled) return;
+        settled = true;
+        timers.clearTimeout(timer);
+        if (err) {
+          forget(config, entry);
+          // 止められなくても(taskkill が投げても)、断りの決着は必ずつける(本体は --parent-pid で終わる)
+          if (alive(entry)) {
+            try {
+              killTree(child);
+            } catch {
+              // 何もしない
+            }
+          }
+          fail(err);
+        } else {
+          entry.info = info;
+          done(info);
+        }
+      };
+      const timer = timers.setTimeout(() => finish(new Error(texts.timeout(config))), readyMs);
+      child.stdout.setEncoding?.("utf8");
+      child.stdout.on("data", (s) => {
+        if (settled) return;
+        const from = out.lastIndexOf("\n") + 1;     // まだ見ていない行の頭
+        out += s;
+        // 届いた行を 1 行ずつ見る(用意の行の前に、ほかの知らせの行が出ることもある)
+        const lines = out.slice(from).split("\n");
+        lines.pop();                                    // 終わりの改行がまだ来ていない行は、次に見る
+        for (const line of lines) {
+          const info = parseReady(line.trim());
+          if (info) {
+            // 用意ができた後は、サーバーが拡張のプロセスを引き止めない(終わるときは stopAll と --parent-pid で止まる)
+            child.unref?.();
+            child.stdout.unref?.();
+            finish(null, info);
+            return;
+          }
+        }
+        // 用意の行が来ないまま終わったときは、終了コードで文を決める
+      });
+      child.on("error", (err) => finish(new Error(texts.error(err))));
+      // 終わったことは close で見る(exit の後も、標準出力に残りが届くことがある)
+      child.on("close", (code) => {
+        entry.closed = true;
+        forget(config, entry);
+        finish(new Error(texts.exit(code, out, config)));
+      });
+    });
+    entry.ready.catch(() => { });
+    servers.set(config, entry);
+    return entry.ready;
+  }
+
+  function stopAll() {
+    for (const [config, entry] of [...servers]) {
+      forget(config, entry);
+      // 入口のプロセスがもう終わっていれば、何もしない(pid が別のプロセスに使い回されているかもしれない。
+      // 残った本体は --parent-pid で終わる)
+      if (alive(entry)) {
+        try {
+          killTree(entry.child);
+        } catch {
+          // 止められなくても、本体は --parent-pid で、拡張が終わったことに数秒で気づいて終わる
+        }
+      }
+    }
+  }
+
+  return { ensure, stopAll, servers };
+}
 
 // ふつうの(level の無い)session.log は Markdown として表示され、\ の後ろが記号だと \ が消える(ws\.cf が ws.cf と
 // 出る)。ただし Copilot CLI 1.0.115 は、ドライブ名で始まる絶対パスだけは \ をそのまま出す(そこで \ を二重にすると、

@@ -15,6 +15,16 @@
 //     走っている間は進み具合をときどき出し、終わったらそう出す(埋め込みを GPU と CPU のどちらで計算したかも)。
 //     ログは .cf\context-index.log(裏で動かすか、終わるまで待つかは、/context-setup と同じ)。
 //
+// /context-find [--browser] [質問]
+//     人が使う検索の画面を開く。ctxf.py ui(127.0.0.1 だけの HTTP サーバー。モデルは呼ばない)を作業フォルダの索引に
+//     対して起動し(同じ索引には 1 つだけ。動いていれば使い回す)、canvas を描けるホストでは canvas「コード検索」に、
+//     描けないホストと --browser を付けたときは既定のブラウザーで開く。合言葉(token)つきの URL はセッションの記録に
+//     残るので、知らせには書かない(開けなかったときだけ、手で開くために 1 回書く)。
+//     質問を付けると、画面の URL の fragment(#q=)で渡す。サーバーの標準エラーは .cf\context-search.log。
+//     サーバーは、拡張(このプロセス)が終わると一緒に終わる(止めるのは taskkill /T か、プロセスのグループ。
+//     止め損ねても --parent-pid で終わる)。30 分使われなくても終わる。
+//     名前が skill(context-search)と違うのは、GitHub Copilot app が、同じ名前のときに skill だけを候補に出すため。
+//
 // /context-setup(引数は取らない)
 //     この PC の用意(ctxf.py setup。Python のパッケージ約 200 MB を、利用者ごとの置き場に
 //     入れる)をする。利用者が打つコマンドなので、打ったことを同意とみなす(エージェントからは呼べない)。
@@ -33,9 +43,9 @@
 // 拡張は Copilot CLI の実験的機能で、実験的機能を有効にしたとき(--experimental か /settings experimental on。
 // 1.0.114 で確かめた)か、機能フラグ EXTENSIONS を有効にしたとき(1.0.112・1.0.113 で確かめた)だけ読み込まれる。
 // SDK は、ホストの版で名前が違う(lib.mjs の SDK_NAMES)ので、静的な import にせず、名前を順に試して読む。
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   chooseFallback, commandHandler, dataHome, failureMessage, findConfig, folderChoices, folderSchema, hasLocalVenv, indexFile, isStoredConfig, joinOptions,
@@ -45,30 +55,63 @@ import {
   modelNotUsedReason, REINDEX_AFTER_MODEL, setupStartText, setupSteps, splitArgs, workspaceOf,
   AFTER_SETUP_NO, AFTER_SETUP_YES, askOneOf, CHANGE_YES, changeConfirmText, changedText, computeName, embedNote, folderDefaults, folderPrompt,
   INDEX_BUILD, INDEX_CANCEL, INDEX_FULL, INDEX_NO, INDEX_UPDATE, INDEX_YES, indexConfirmText, indexMenuChoices, indexMenuText, indexState,
-  folderArgs, logTail, MENU_RETRY, menuSchema, pickedAction, sourcesPlan,
+  folderArgs, logTail, MENU_RETRY, menuSchema, pickedAction, sourcesPlan, userPath,
   AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
+  browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand,
+  SEARCH_CANVAS_ID, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId, searchOpenedText,
+  searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
 } from "./lib.mjs";
 
-const { joinSession } = await loadSdk((name) => import(name));
+const sdk = await loadSdk((name) => import(name));
+const { joinSession } = sdk;
 
-// MCP サーバーと hook と同じく、PATH の python で入口(ctxf.py)を動かす。-I: 作業フォルダのファイルを読み込まない
-const PYTHON = "python";
+// MCP サーバーと hook と同じく、PATH の python で入口(ctxf.py)を動かす。-I: 作業フォルダのファイルを読み込まない。
+// 名前のまま spawn に渡すと、Windows は PATH より先に今のフォルダを探すので、PATH を自分でたどって絶対パスにして
+// から起こす(lib.mjs の findOnPath。相対の項目・\\ で始まる項目・セッションの作業フォルダの下は使わない)。
+// 子の今のフォルダは、消されないフォルダ(家のフォルダ。lib.mjs の neutralCwd)にする。プラグインのルートにすると、
+// 長く生きる子(検索の画面のサーバー・索引づくり)がつかんで、その間はプラグインの更新・アンインストールが失敗する
+let sessionDir = "";      // 最後に見たセッションの作業フォルダ(python を探すとき、その下のものを使わない)
+
+async function sessionCwd() {
+  const cwd = lastCwd(await session.getEvents()) || process.cwd();
+  sessionDir = cwd;
+  return cwd;
+}
+
+function pythonExe() {
+  const exe = findOnPath("python", { banned: [sessionDir] });
+  if (!exe) throw new Error("PATH に python が見つかりません");
+  return exe;
+}
+
+// 子を起こすときの共通の設定(今のフォルダと環境)。env を渡せば、それをもとにする
+const childOptions = (env, extra = {}) => ({ windowsHide: true, cwd: neutralCwd(), env: childEnv(env ?? process.env), ...extra });
+
+// ログのファイルを開く。開けなければ(.cf に書けないなど)null(ログは捨てて続ける。的外れな文で止めない)
+function openLog(log) {
+  try {
+    return openSync(log, "w");
+  } catch {
+    return null;
+  }
+}
 
 // 出力をログのファイルに書く版。env を渡せば、子の環境変数をそれにする
 function run(args, log, env) {
   return new Promise((done) => {
-    const fd = openSync(log, "w");  // 毎回書き直す(進み具合は、今回の行だけを読む)
+    const fd = openLog(log);  // 毎回書き直す(進み具合は、今回の行だけを読む)
     // error のあとに exit が来ることもある(Node の文書)。ログを閉じて返すのは 1 回だけ
     let finished = false;
     const finish = (r) => {
       if (finished) return;
       finished = true;
-      closeSync(fd);
+      if (fd !== null) closeSync(fd);
       done(r);
     };
     let p;
     try {
-      p = spawn(PYTHON, ["-I", ...args], { stdio: ["ignore", fd, fd], windowsHide: true, ...(env ? { env } : {}) });
+      const out = fd === null ? "ignore" : fd;
+      p = spawn(pythonExe(), ["-I", ...args], childOptions(env, { stdio: ["ignore", out, out] }));
     } catch (err) {
       finish({ code: null, error: err });
       return;
@@ -81,7 +124,13 @@ function run(args, log, env) {
 // 出力を受け取る版(init・model use。ctxf.py はパイプにも UTF-8 で出す)。env を渡せば、子の環境変数をそれにする
 function runText(args, env) {
   return new Promise((done) => {
-    const p = spawn(PYTHON, ["-I", ...args], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, ...(env ? { env } : {}) });
+    let p;
+    try {
+      p = spawn(pythonExe(), ["-I", ...args], childOptions(env, { stdio: ["ignore", "pipe", "pipe"] }));
+    } catch (err) {
+      done({ code: null, error: err, out: "" });
+      return;
+    }
     let out = "";
     p.stdout.setEncoding("utf8");
     p.stderr.setEncoding("utf8");
@@ -92,7 +141,7 @@ function runText(args, env) {
   });
 }
 
-const cannotStart = (r) => `python を起動できません(PATH に Python 3.11 以上が要ります): ${r.error.message}`;
+const cannotStart = (r) => `python を起動できません(PATH に Python 3.11 以上が要ります): ${hideToken(r.error.message)}`;
 
 function readText(path) {
   try {
@@ -120,7 +169,8 @@ const { tell, say, exclusive } = notifier;
 const carryOn = notifier.waits
   ? "終わったら、結果をダイアログに出します(閉じると、このコマンドが終わります)。"
   : "裏で動かすので、作業を続けてかまいません。";
-const handle = (fn) => commandHandler(fn, notifier, (err) => tell(`context-foundation: ${err?.message ?? err}`, "error"));
+// 誤りの文は、合言葉つきの URL が混じりうるので伏せてから出す(lib.mjs の hideToken)
+const handle = (fn) => commandHandler(fn, notifier, (err) => tell(`context-foundation: ${hideToken(err?.message ?? err)}`, "error"));
 
 // 索引づくりか用意の間、ログを数秒おきに見て、進み具合を画面に出す。止める関数を返す
 function watchProgress(log, t0, parse = parseProgress, decide = progressNote) {
@@ -148,7 +198,7 @@ async function askYesNo(message, yes, no) {
 // 使えなければ、わけを添えて尋ね直す。ダイアログは知らせのダイアログと同じ列に並べる。
 // { state: "saved", folder, notes } か { state: "skipped", why }。ダイアログを出せないホストでは null
 const MODEL_TRIES = 3;
-async function askModelFolder(ctxf, env, missing, first = "") {
+async function askModelFolder(ctxf, env, missing, first = "", base = process.cwd()) {
   if (!first && !session.capabilities?.ui?.elicitation) return null;
   let retry = "";
   for (let i = 0; i < MODEL_TRIES; i++) {
@@ -166,6 +216,8 @@ async function askModelFolder(ctxf, env, missing, first = "") {
       }
     }
     if (!folder) return { state: "skipped", why: retry };   // 尋ね直しを取り消したときは、前のだめだったわけを添える
+    // 相対パスは、セッションの作業フォルダから数える(子は家のフォルダで動くので、そのまま渡さない)
+    folder = userPath(base, folder);
     await say(`context-foundation: モデルを読み込んで確かめています(${folder})`);
     let r = await runText([ctxf, "model", "use", folder], env);
     if (r.error) return { state: "skipped", why: cannotStart(r) };
@@ -314,7 +366,7 @@ async function askExistingIndex(ctxf, config, ws, state, lead) {
 async function indexFlow(args) {
   const ctxf = join(plugin(), "ctxf.py");
   const setup = `python -I "${ctxf}" setup`;
-  const cwd = lastCwd(await session.getEvents()) || process.cwd();
+  const cwd = await sessionCwd();
   if (!session.capabilities?.ui?.elicitation) return indexByArgs(args, ctxf, setup, cwd);
   let config;
   try {
@@ -402,7 +454,7 @@ async function indexCommand(ctx) {
 // lead は、始めの質問の前に添える文(引数を使わないことなど)。取り消されたら null。
 // 始めのダイアログを出せなければ、投げる(呼ぶ側が、尋ねずに用意する)。途中の段で出せなくなったときは、
 // 答えの一部だけで用意を始めないよう、取り消しとみなす(null)
-async function askSetupPlan(status, home, lead = "") {
+async function askSetupPlan(status, home, lead = "", base = process.cwd()) {
   const steps = setupSteps(status);
   const plan = { gpu: null, model: null };
   for (const [i, step] of steps.entries()) {
@@ -421,7 +473,7 @@ async function askSetupPlan(status, home, lead = "") {
           message: head + modelStepPrompt(n, steps.length, status), requestedSchema: modelFolderSchema(currentModelFolder(status)),
         }));
         if (r.action !== "accept") return null;
-        plan.model = modelChoice(pickedModelFolder(r.content), status);
+        plan.model = modelChoice(userPath(base, pickedModelFolder(r.content)), status);
       } else if (!(await askYesNo(head + setupConfirmText(n, steps.length, plan, status, home), SETUP_YES, SETUP_NO))) {
         return null;
       }
@@ -447,16 +499,19 @@ async function setupCommand(ctx) {
     mkdirSync(home, { recursive: true });
     const log = join(home, "context-setup.log");
     // setup がモデルの有無を確かめるときに、このセッションの作業フォルダの設定を読むように、設定のファイルを渡す
-    // (Copilot は、拡張をプラグインのフォルダで動かすので、そのままでは子は作業フォルダの設定を見つけない。
+    // (子は家のフォルダで動かすので、そのままでは子は作業フォルダの設定を見つけない。
     // 作業フォルダを今のフォルダとして渡すと、ctxf.py は直下の config.toml を先に探し、ほかの道具の設定を拾いうる)
     let config = "";
-    const cwd = lastCwd(await session.getEvents()) || process.cwd();
+    const cwd = await sessionCwd();
     try {
       config = findConfig(cwd, process.env);
     } catch {
       // CF_CONFIG の指す先が無い(/context-index が、そのわけを出す)
     }
-    const env = config && !process.env.CF_CONFIG ? { ...process.env, CF_CONFIG: config } : undefined;
+    // 見つけた設定は、いつも絶対パスで渡す(利用者の CF_CONFIG が相対でも、子は別のフォルダで動くので数え直さない)。
+    // 設定が見つからないときも、子が今のフォルダ(家のフォルダ)から設定を探さないように、探し始めるフォルダ
+    // (セッションの作業フォルダ)を CF_START_DIR で渡す
+    const env = { ...process.env, CF_START_DIR: resolve(cwd), ...(config ? { CF_CONFIG: resolve(config) } : {}) };
     // 引数は取らない(前の版の gpu・cpu・no-model も、尋ねる形に替えた)。付いていれば、そう断る
     const hasArgs = splitArgs(ctx.args ?? "").length > 0;
     // 今の状態を読んでから尋ねる(前の選び方と今のモデルのフォルダを、初めの値にする)
@@ -476,7 +531,7 @@ async function setupCommand(ctx) {
           "前の選び方を初めの値にできません。\n");
       running = "用意(setup)の質問への答え";
       try {
-        plan = await askSetupPlan(status, home, lead);
+        plan = await askSetupPlan(status, home, lead, cwd);
         asked = true;
         ignored = "";
       } catch (err) {
@@ -525,12 +580,12 @@ async function setupCommand(ctx) {
     }
     if (choice?.kind === "use" && !notUsed) {
       running = "埋め込みモデルのフォルダの確かめ";
-      picked = await askModelFolder(ctxf, env, missing, choice.folder);
+      picked = await askModelFolder(ctxf, env, missing, choice.folder, cwd);
     } else if (choice?.kind === "use") {
       picked = { state: "skipped", why: `入れたフォルダ ${choice.folder} は使いませんでした。${notUsed}` };
     } else if (!asked && missing?.ask) {
       running = "埋め込みモデルのフォルダの指定";
-      picked = await askModelFolder(ctxf, env, missing);
+      picked = await askModelFolder(ctxf, env, missing, "", cwd);
     }
     const hasIndex = Boolean(config && existsSync(indexFile(config)));
     const saved = picked?.state === "saved"
@@ -561,7 +616,129 @@ async function setupCommand(ctx) {
     running = null;
   }
 }
+// ---- /context-find
+
+// ctxf.py ui を起こす。標準エラーは .cf\context-search.log。POSIX では、子をプロセスのグループの頭にする(止めるときに
+// グループごと止める)。Windows はグループにせず、止めるときに taskkill /T で子のプロセスごと止める
+const uiCtxf = () => join(plugin(), "ctxf.py");
+function startUiServer(config) {
+  const fd = openLog(join(dirname(config), "context-search.log"));
+  try {
+    return spawn(pythonExe(), ["-I", ...uiArgs(uiCtxf(), config, process.pid)],
+      childOptions(undefined, { stdio: ["ignore", "pipe", fd === null ? "ignore" : fd], detached: process.platform !== "win32" }));
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+// 子(ctxf.py の入口)を、その子のプロセスごと止める。待つ(拡張が終わるときの exit の中でも動く)
+function killUiTree(child) {
+  if (!child?.pid) return;
+  const k = killTreeCommand(child.pid);
+  if (k) {
+    spawnSync(k.cmd, k.args, childOptions(undefined, { stdio: "ignore", timeout: 10000 }));
+  } else {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      child.kill();
+    }
+  }
+}
+
+const uiPool = uiServerPool({
+  start: startUiServer,
+  killTree: killUiTree,
+  texts: {
+    timeout: (config) => `検索の画面のサーバーが ${SEARCH_READY_MS / 1000} 秒のうちに用意できませんでした。ログ: ${join(dirname(config), "context-search.log")}`,
+    exit: (code, out, config) => searchFailureMessage(code, out, join(dirname(config), "context-search.log"),
+      `python -I "${uiCtxf()}" setup`),
+    error: (err) => cannotStart({ error: err }),
+  },
+});
+const ensureUiServer = (config) => uiPool.ensure(config);
+
+// 拡張が終わるときに、起こしたサーバーを止める(止め損ねても、本体は --parent-pid で、拡張が終わったことに
+// 数秒で気づいて終わる)
+process.on("exit", () => uiPool.stopAll());
+
+// 既定のブラウザーで開く(シェルを通さない)。起動できたら true。CF_NO_BROWSER=1 で開かない(テスト用)
+function openBrowser(url) {
+  const c = browserCommand(url);
+  if (!c || process.env.CF_NO_BROWSER === "1") return Promise.resolve(false);
+  return new Promise((done) => {
+    let p;
+    try {
+      p = spawn(c.cmd, c.args, childOptions(undefined, { stdio: "ignore", detached: true }));
+    } catch {
+      done(false);
+      return;
+    }
+    p.once("spawn", () => {
+      p.unref();
+      done(true);
+    });
+    p.once("error", () => done(false));
+  });
+}
+
+// 作業フォルダの設定を探す。無ければ { message }
+function searchConfig(cwd) {
+  let config;
+  try {
+    config = findConfig(cwd, process.env);
+  } catch (err) {
+    return { message: `${err.message}(CF_CONFIG を外すか、指す先を直してください)` };
+  }
+  if (!config || !existsSync(indexFile(config))) {
+    return { message: `この作業フォルダ(${resolve(cwd)})には、まだ索引がありません。/context-index を打つと作れます` };
+  }
+  return { config };
+}
+
+let canvasDeclared = false;
+
+// canvas が開かれたとき(/context-find から、またはホストの画面から): サーバーを用意して URL を返す。
+// 作業フォルダはホストが知らせるもの(無ければセッションの出来事から)。input の q は最初の質問
+async function openCanvas(ctx) {
+  const cwd = ctx?.session?.workingDirectory || lastCwd(await session.getEvents().catch(() => [])) || process.cwd();
+  sessionDir = cwd;
+  const found = searchConfig(cwd);
+  if (found.message) throw new Error(found.message);
+  const info = await ensureUiServer(found.config);
+  const q = typeof ctx?.input?.q === "string" ? ctx.input.q : "";
+  return { url: searchUrl(info.url, q), title: `コード検索: ${basename(workspaceOf(found.config))}` };
+}
+
+async function searchCommand(ctx) {
+  const { browser, query } = findArgs(ctx.args);
+  const cwd = await sessionCwd();
+  const found = searchConfig(cwd);
+  if (found.message) {
+    await tell(`context-foundation: ${found.message}`, "error");
+    return;
+  }
+  const info = await ensureUiServer(found.config);
+  const url = searchUrl(info.url, query);
+  if (!browser && canOpenCanvas(session, canvasDeclared)) {
+    try {
+      await session.rpc.canvas.open({ canvasId: SEARCH_CANVAS_ID, instanceId: searchInstanceId(query), input: query ? { q: query } : {} });
+      await say(searchOpenedText("canvas"));
+      return;
+    } catch (err) {
+      await say(`context-foundation: パネルに開けませんでした(${hideToken(String(err?.message ?? err).split("\n")[0])})。ブラウザーで開きます`);
+    }
+  }
+  const opened = await openBrowser(url);
+  await tell(searchOpenedText(opened ? "browser" : "manual", url));
+}
+
 const commands = [
+  {
+    name: FIND_COMMAND,
+    description: "コードと設計文書を、検索の画面で探す(context-foundation)。canvas「コード検索」に開く(開けないホストと --browser ではブラウザー)。後ろに書いた語を最初の質問にする(モデルは呼ばない)",
+    handler: handle(searchCommand),
+  },
   {
     name: "context-setup",
     description: "この PC の検索の用意(context-foundation)。GPU か CPU か、手元の埋め込みモデルのフォルダを順に尋ねてから、Python のパッケージ約 200 MB を入れる(埋め込みモデルは取得しない)。初めに 1 回(モデルは呼ばない)",
@@ -573,7 +750,22 @@ const commands = [
     handler: handle(indexCommand),
   },
 ];
-const session = await joinSession(joinOptions(commands));
+// canvas は、SDK が createCanvas を持つときだけ宣言する(実験的な API。持たない SDK・知らないホストでは宣言しない)。
+// 宣言を付けた joinSession が断られたら、付けずにつなぎ直す(ほかのコマンドを使えなくしない)
+const searchCanvas = typeof sdk.createCanvas === "function"
+  ? (() => {
+    try {
+      return sdk.createCanvas({ ...searchCanvasDeclaration(), open: openCanvas });
+    } catch {
+      return null;
+    }
+  })()
+  : null;
+const joined = await joinWithCanvas(joinSession, joinOptions(commands), searchCanvas ? canvasOptions(searchCanvas) : null);
+const session = joined.session;
+canvasDeclared = joined.canvases;
+// canvas を宣言できなかったわけは黙って捨てずに、タイムラインに 1 行出す(コマンドは使える)
+if (joined.error) say(hideToken(canvasDeclineText(joined.error)), "warning").catch(() => { });
 
 // pid のプロセスが生きているか。分からなければ null(Windows でも、kill の 0 は有無を確かめるだけ)
 function pidAlive(pid) {

@@ -605,6 +605,63 @@ GitHub Copilot app は、拡張がセッションに出す知らせのうち、�
 閉じてからコマンドが終わり、次のコマンドを打てることを確かめました【実測】。
 アプリでスピナーが止まることは、まだ確かめていません【未確認】。
 
+### `/context-find`(人が使う検索の画面。0.7.0 から)
+
+人が同じ索引を引いて、当たった passage を読み、VS Code でその行を開く
+画面です。拡張が `ctxf.py ui`(127.0.0.1 だけで待ち受ける HTTP サーバー。
+モデルは呼ばず、索引にも書かない)を作業フォルダの索引に対して起こし、
+canvas「コード検索」(id は `context-search`)に開きます。
+
+- 打ち方: `/context-find [質問]`。質問は、画面の URL の fragment(`#q=`)
+  で渡し、開いたときに検索します。`/context-find --browser [質問]` は、
+  canvas を使わずに既定のブラウザーで開きます。canvas を出せないホストでも
+  ブラウザーで開きます
+- Copilot CLI では、`/context-f` まで打つと、skill の
+  `/context-foundation:context-search` が先に補完されます【実測】。
+  `/context-find` と最後まで打ちます
+- 名前: skill `context-search` とは別の名前にしています。GitHub Copilot app
+  は、skill を名前空間なしの `/context-search` で候補に出し、同じ名前の
+  拡張のコマンドを候補に出さなかったためです【実測。1.6.2】
+- 合言葉(token): サーバーは起動のたびに合言葉を作り、画面と API はそれが
+  無いと 403 を返します。合言葉つきの URL はセッションの記録
+  (`events.jsonl`)に残るので、canvas やブラウザーで開けたときは、メッセージ
+  に書きません。どちらでも開けなかったときだけ、手で開くために 1 回書きます
+- サーバーは、同じ索引には 1 つだけで、動いていれば使い回します。Copilot を
+  終えると止まります(Windows は `taskkill /T` で、入口・仮想環境の python・
+  本体の 3 段をまとめて止める。止め損ねても、本体は親のプロセスが終わった
+  ことに数秒で気づいて終わる)。30 分使わなくても終わります。標準エラーは
+  `.cf\context-search.log` に書きます
+- 調べるとき: 環境変数 `CF_UI_TRACE=1` で、サーバーが要求ごとに 1 行
+  (方法・パス・状態と、`Origin`・`Sec-Fetch-*`・User-Agent の末尾)を
+  標準エラーに書きます。質問と合言葉は書きません
+- 拡張が起こす子(python・ブラウザーを開く道具・止める道具)は、どれも家の
+  フォルダを今のフォルダにして起こします。プラグインのフォルダにすると、
+  長く生きる子(検索の画面のサーバー・索引づくり)がつかんで、その間は
+  プラグインの更新・アンインストールが失敗するためです。python は PATH を
+  拡張が自分でたどり、絶対パスで起こします(相対の項目・`\\` で始まる項目・
+  セッションの作業フォルダの下のものは使わない)
+- `/context-setup` の子には、環境変数 `CF_START_DIR` でセッションの作業
+  フォルダを渡します。ctxf.py は、`--config` も `CF_CONFIG` も無いとき、
+  設定をそこから探します(今のフォルダからは探しません)
+- Copilot を使わないときは、`search-ui.bat`(ダブルクリック)か `ctxf ui`
+  で、ブラウザーに開きます
+
+確かめたこと(これ以外は断定しません):
+
+- Copilot CLI(1.0.118、`--experimental` つき): `/context-find 質問` で、
+  canvas「コード検索」が CLI の別の窓として開き、質問が入った状態で結果が
+  出た。CLI を終えると、サーバーも終わった【実測】
+- GitHub Copilot app(1.6.2): コマンド パレット(Ctrl+Shift+P)→
+  Canvases →「コード検索」で、パネルに開いた。新しいセッションの最初の
+  入力に打ったスラッシュ コマンドは、拡張に届かずにモデルに送られた。
+  アプリでは、パレットから開くか、セッションが始まってから
+  `/context-find` を打つ【実測】
+- アプリは、git リポジトリのフォルダでは、既定で worktree を作ってセッション
+  を始める。`.cf`(索引)は git に入れないので、worktree の側には索引が
+  無い。索引のあるフォルダで直接動かす(「New worktree」を切る)【実測】
+- どちらの canvas も、ページを最上位の遷移として読み込んだ(iframe では
+  ない)【実測】
+
 ## 索引を更新する
 
 索引は、`index` を流したときの内容のままです。ソースを同期したら(Perforce
@@ -1144,6 +1201,19 @@ Linux と macOS で 2 か所に分かれるのは、0.1 のモデルの置き場
 消えます。
 
 ## 確かめたこと
+
+### 0.7.0(人が使う検索の画面と `/context-find`)
+
+Copilot CLI と GitHub Copilot app で確かめたことは、上の「`/context-find`」
+にまとめました。手元(Windows 11、Python 3.13)では、Copilot を動かさずに
+次を確かめました。
+
+- `ctxf ui` で、合言葉の無い要求が 403、`/api/status`・`/api/search` が
+  200、`/favicon.ico` が 204(404 を出さない)だった【実測】
+- `ctxf.py`(入口)から起こしたサーバーを `taskkill /T` で止めると、入口・
+  仮想環境の python・本体のどれも残らなかった【実測】
+- 偽の SDK で拡張を動かすスモークテストで、canvas を出せないホストでは
+  ブラウザーで開こうとし、開けなかったときにだけ URL を 1 回知らせた【実測】
 
 ### 0.6.3(status に、自動の更新の進み具合を出す)
 
@@ -1705,7 +1775,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.6.3"
+  "version": "0.7.0"
 }
 ```
 

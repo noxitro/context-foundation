@@ -251,6 +251,17 @@ def save_user_model_dir(name: str, folder: str | None, onnx_file: str = "") -> P
     return path
 
 
+def _config_path(value: str, base: str) -> str:
+    """設定に書かれたフォルダ(model_dir・cache_dir)。相対なら、設定の作業フォルダ(base)から数えた絶対パスにする
+    (今のフォルダには依らない)。base が無い(設定を読んでいない)ときは、そのまま。"""
+    if not value:
+        return value
+    p = Path(value).expanduser()
+    if p.is_absolute() or p.anchor or value.startswith("~"):   # 絶対パス・根から書いたもの・~ は、書いたまま
+        return value
+    return str(Path(base) / p) if base else value
+
+
 def resolve_model(cfg: EmbeddingConfig, user_settings: bool = True) -> ModelSpec:
     """設定([embedding])と既定値から、使うモデルを決める。
 
@@ -267,7 +278,7 @@ def resolve_model(cfg: EmbeddingConfig, user_settings: bool = True) -> ModelSpec
     chosen = "" if cfg.model_dir or cfg.onnx_file else user_model(st)
     name = cfg.model or chosen or DEFAULT_MODEL
     p = MODEL_PRESETS.get(name)
-    model_dir, source = cfg.model_dir, ("config" if cfg.model_dir else "")
+    model_dir, source = _config_path(cfg.model_dir, cfg.base_dir), ("config" if cfg.model_dir else "")
     user_onnx = ""
     if not model_dir:
         model_dir = dirs.get(name, "")
@@ -286,7 +297,8 @@ def resolve_model(cfg: EmbeddingConfig, user_settings: bool = True) -> ModelSpec
         query_prefix=cfg.query_prefix if cfg.query_prefix is not None else (p.query_prefix if p else ""),
         passage_prefix=cfg.passage_prefix if cfg.passage_prefix is not None else (p.passage_prefix if p else ""),
         max_tokens=cfg.max_tokens, dim=p.dim if p else 0, license=p.license if p else "",
-        files=dict(p.files) if p else {}, model_dir=model_dir, cache_dir=cfg.cache_dir, model_dir_source=source)
+        files=dict(p.files) if p else {}, model_dir=model_dir, cache_dir=_config_path(cfg.cache_dir, cfg.base_dir),
+        model_dir_source=source)
 
 
 def model_folder(spec: ModelSpec) -> Path:

@@ -2,7 +2,7 @@
 
   setup(利用者ごとの置き場に仮想環境。モデルは取得しない)→ model download → init → index → search → eval → MCP サーバー → 始めの 1 文
   → 道具の後の hook(postToolUse。別のフォルダの索引を知らせる)
-  → /context-index・/context-setup(Copilot CLI の拡張。node があるときだけ。SDK は偽物に差し替える)
+  → /context-index・/context-setup・/context-find(Copilot CLI の拡張。node があるときだけ。SDK は偽物に差し替える)
 
 テスト(pytest)は、埋め込みモデルの実物を使わない。ここでは、実物のモデルを取得して、テスト用の小さな
 コーパス(tests/fixtures)で、検索が答えを上位に出すところまでを見る。標準ライブラリだけで動く。
@@ -260,6 +260,15 @@ def main() -> int:
         check(p.returncode == 0 and "用意ができました" in p.stdout and "索引があります" in p.stdout and log.is_file()
               and "Python のパッケージ: 入っています" in log.read_text(encoding="utf-8"),
               "/context-setup が、済んでいる用意を確かめて終わる(@microsoft の SDK)", p.stdout + p.stderr)
+        # /context-find: 偽の SDK は canvas を描けないホストなので、ブラウザーで開こうとする。CF_NO_BROWSER=1 で
+        # ブラウザーを開けないことにして、開けなかったときにだけ、手で開く URL を 1 回だけ知らせることを見る
+        for args in ("buffer pool", "--browser buffer pool"):
+            p = run([node, work / "drive.mjs", ext, "context-find", args],
+                    env=dict(ext_env, CF_NO_BROWSER="1"), timeout=300)
+            check(p.returncode == 0 and p.stdout.count("http://127.0.0.1:") == 1 and "#q=buffer%20pool" in p.stdout
+                  and "--browser" not in p.stdout.split("#q=", 1)[-1],
+                  f"/context-find {args} が、検索の画面のサーバーを起こし、開けなかった URL を 1 回だけ知らせる"
+                  "(@microsoft の SDK)", p.stdout + p.stderr)
     else:
         print("  skipped: /context-index・/context-setup(node か python が PATH に無い)")
 

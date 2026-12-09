@@ -14,7 +14,8 @@ GENERATED = {"PKG-INFO", "setup.cfg"}
 # 追跡しているが、テストにも配布にも要らないもの
 # (.claude は、クラウドのセッションの始めに共通の git フックを入れるものと、共通のフックの無い端末からの
 # push を止めるもの)
-NOT_SHIPPED = {".gitattributes", ".gitignore", ".markdownlint-cli2.yaml",
+# (PRODUCT.md・DESIGN.md は、画面の作り方の覚え書き。使う人には要らない)
+NOT_SHIPPED = {".gitattributes", ".gitignore", ".markdownlint-cli2.yaml", "PRODUCT.md", "DESIGN.md",
                ".claude/settings.json", ".claude/hooks/session-start.sh",
                ".claude/hooks/push-guard.sh", ".claude/hooks/push-guard.py"}
 

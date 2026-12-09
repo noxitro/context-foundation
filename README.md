@@ -160,6 +160,43 @@ no VCS commands are run by the tool.
 How to install either way, the first-time setup, and what was verified are in
 [docs/copilot.md](docs/copilot.md).
 
+### Search page for people (since 0.7.0)
+
+A search page lets a person (not the agent) search the same index, read the
+passages, and open a hit in VS Code at its line. It is a small HTTP server
+(`ctxf ui`) that listens on 127.0.0.1 only, needs a token that is new every
+time it starts, never calls the model, and never writes to the index.
+
+| Where | How to open it |
+| --- | --- |
+| Copilot CLI | `/context-find <question>` opens the canvas "コード検索" (Code search) with the question already searched. `/context-find --browser <question>` opens it in the default browser instead |
+| GitHub Copilot app | Command palette (Ctrl+Shift+P) → Canvases → "コード検索", or `/context-find` once the session has started |
+| Without Copilot | Double-click `search-ui.bat` (asks for the workspace), or run `ctxf ui` |
+
+What was checked by hand (other behaviour is not claimed):
+
+- Copilot CLI 1.0.118 with `--experimental`: `/context-find <question>` opened
+  the canvas as a separate CLI window with the question filled in and its
+  results shown. Quitting the CLI also stopped the server.
+- GitHub Copilot app 1.6.2: the palette entry opened the page in a panel. A
+  slash command typed as the first input of a new session did not reach the
+  extension and went to the model, so open it from the palette, or type
+  `/context-find` after the session has started.
+- The app starts a session in a new git worktree by default when the folder
+  is a git repository. `.cf` (the index) is not committed, so the worktree has
+  no index; start the session directly in the folder that has the index
+  (turn off "New worktree").
+- Both canvases load the page as a top-level navigation (not an iframe).
+
+The command is named `/context-find` because the app lists the skill
+`context-search` as `/context-search` and then does not list an extension
+command with the same name. The server stops when Copilot exits, or after
+30 minutes without use. The token-bearing URL is not written to the session
+messages when the page opens in the canvas or the browser; it is shown once,
+for opening by hand, only when neither works. Setting `CF_UI_TRACE=1` makes
+the server write one line per request to standard error (method, path,
+status and where the request came from; never the question or the token).
+
 ### Repositories with no local source (Perforce and similar)
 
 A tool that reads files straight from a server, such as a remote-access tool
