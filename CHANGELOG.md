@@ -17,6 +17,29 @@
   固定します([docs/copilot.md](docs/copilot.md) の「チームの Marketplace
   に載せる」)
 
+## 0.7.1(2026-12-09)
+
+0.7.0 のレビューで見送った指摘のうち、2 つを直しました。
+
+- **python が見つからないときの知らせ**: 拡張のコマンドは、PATH の python
+  が `python.bat`・`python.cmd` の shim(pyenv-win など)のとき・作業
+  フォルダの下にあるとき(作業フォルダの `.venv` など)・Microsoft Store の
+  別名のとき・`python.exe` が無く py ランチャーだけがあるときを見分けて、
+  何をすればよいかを知らせます。これまでは、どちらも「PATH に python が見つかり
+  ません」だけでした(shim と py ランチャーから起こせるようにはしていま
+  せん。MCP サーバーと hook も、`python` の名前で起動するためです)
+- **検索の画面の 503**: 索引を読めないときの応答の本文で、原因の文の
+  絶対パス(索引の場所)を `<path>` に伏せます。伏せない文は、標準エラー
+  (拡張から起こしたときは `.cf\context-search.log`)にだけ書きます
+- 残りの指摘(ブラウザーの履歴と、Linux・macOS のプロセスの引数に残る
+  合言葉、`frame-ancestors`)は、手を打たない理由を
+  [docs/copilot.md](docs/copilot.md) の検索の画面の節に書きました
+
+### 更新のあとにすること
+
+1. `copilot plugin update context-foundation` で更新し、新しいセッションを
+   始めます。setup のやり直しと、索引の作り直しは要りません
+
 ## 0.7.0(2026-12-09)
 
 人が使う検索の画面を足しました。エージェントを通さずに、同じ索引を引いて、

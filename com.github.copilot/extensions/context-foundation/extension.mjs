@@ -59,7 +59,7 @@ import {
   AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand,
   SEARCH_CANVAS_ID, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId, searchOpenedText,
-  searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
+  searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
 } from "./lib.mjs";
 
 const sdk = await loadSdk((name) => import(name));
@@ -80,7 +80,7 @@ async function sessionCwd() {
 
 function pythonExe() {
   const exe = findOnPath("python", { banned: [sessionDir] });
-  if (!exe) throw new Error("PATH に python が見つかりません");
+  if (!exe) throw new Error(pythonMissingMessage({ banned: [sessionDir] }));
   return exe;
 }
 

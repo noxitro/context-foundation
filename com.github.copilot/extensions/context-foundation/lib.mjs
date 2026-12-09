@@ -1,6 +1,6 @@
 // /context-index と /context-setup の、Copilot の SDK に依らない部分(テストできるように分けた。lib.test.mjs を
 // tests/test_plugin.py が node --test で流す)。出し方(makeNotifier など)は cxxref の拡張と同じ作り。
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
@@ -1245,6 +1245,68 @@ export function findOnPath(name, { env = process.env, platform = process.platfor
     }
   }
   return null;
+}
+
+// findOnPath("python", { banned }) が見つけられなかったときの文。Windows では、PATH の順に見て、拡張が使えない
+// 形のうち最初に当たったものを書く:
+// - セッションの作業フォルダの下の python.exe(作業フォルダの .venv など。検索するリポジトリに置かれたものは起こさない)
+// - .bat・.cmd の shim(pyenv-win など。シェルを通さないと起こせない)
+// - WindowsApps の python.exe(Microsoft Store の別名。Node からは中を確かめられない)
+// どれでもなければ、py ランチャーだけがあるか、何も無いかを書く。exists は「名前がある」だけを見る(Store の別名は
+// statSync が EACCES になるので、lstat で見る)
+export function pythonMissingMessage({ env = process.env, platform = process.platform, banned = [], exists = present,
+  home = homedir } = {}) {
+  const install = "Python 3.11〜3.14 を入れ、python の名前で起動できるようにしてから、Copilot を開き直してください";
+  if (platform !== "win32") return `PATH に python が見つかりません。${install}`;
+  const fold = (x) => win32.resolve(x).toLowerCase().replace(/[\\/]+$/, "");
+  let homeDir = "";
+  try {
+    homeDir = home() ? fold(home()) : "";
+  } catch {
+    homeDir = "";
+  }
+  // findOnPath と同じく、家のフォルダとドライブの根は作業フォルダとして禁じない
+  const bans = banned.filter(Boolean).map(fold).filter((b) => !/^[a-z]:$/.test(b) && b !== homeDir);
+  const under = (x) => bans.some((b) => fold(x) === b || fold(x).startsWith(b + "\\"));
+  const pathVar = env.PATH ?? env.Path ?? env.path ?? "";
+  const restart = "から、Copilot を開き直してください";
+  for (let entry of pathVar.split(";")) {
+    entry = entry.trim().replace(/^"|"$/g, "");
+    if (!/^[A-Za-z]:[\\/]/.test(entry)) continue;
+    const exe = win32.join(entry, "python.exe");
+    if (under(entry) && exists(exe)) {
+      return `PATH の python は作業フォルダの下の ${exe} です。拡張は、検索するリポジトリに置かれた python を起こしません。` +
+        `作業フォルダの外の python.exe のあるフォルダを PATH に足して${restart}`;
+    }
+    for (const name of ["python.bat", "python.cmd"]) {
+      const cand = win32.join(entry, name);
+      if (exists(cand)) {
+        return `PATH の python は ${cand}(バッチの shim)で、拡張からは起こせません(シェルを通さずに起こすため)。` +
+          `python.exe のあるフォルダ(pyenv-win なら、使う版のフォルダ)を PATH の前のほうに足して${restart}`;
+      }
+    }
+    if (/[\\/]WindowsApps$/i.test(entry.replace(/[\\/]+$/, "")) && exists(exe)) {
+      return `PATH の python は ${exe}(Microsoft Store の別名)で、拡張は使いません。python.org の Python を` +
+        `「Add python.exe to PATH」を選んで入れるか、python.exe のあるフォルダを PATH の前のほうに足して${restart}`;
+    }
+  }
+  const py = findOnPath("py", { env, platform, isExe: exists, home: () => "" });
+  if (py) {
+    return `PATH に python.exe が無く、py ランチャー(${py})だけがあります。このプラグインは python の名前で起動します。` +
+      "Python のインストーラーをもう一度動かして「Add python.exe to PATH」を選ぶか、python.exe のあるフォルダを PATH に" +
+      `足して${restart}`;
+  }
+  return `PATH に python(python.exe)が見つかりません。${install}`;
+}
+
+// その名前のものがあるか(中は確かめない。Store の別名のような、statSync が断るものも「ある」とする)
+function present(p) {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // リンクを解決したパス。解決できなければ、そのまま

@@ -112,6 +112,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -268,9 +269,21 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+# 応答の本文から伏せる、絶対パスの形(Windows のドライブ・\\ で始まる共有・POSIX の 2 段以上)
+_ABS_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|]*|(?<![\w.:/\\])/(?:[^\s/\"'<>|]+/)+[^\s\"'<>|]*")
+
+
+def _hide_paths(text: str) -> str:
+    return _ABS_PATH.sub("<path>", text)
+
+
 def _no_index(e: Exception) -> ApiError:
-    return ApiError(503, "no_index", "索引を読めません(消えたか、壊れています。作り直してください): "
-                    + ((str(e).splitlines() or [""])[0] or type(e).__name__))
+    # 応答の本文には、例外の文の絶対パス(索引のファイルの場所)を伏せて入れる(原因の手がかりは残す)。
+    # 伏せない詳しい文は、標準エラー(拡張から起こしたときは .cf/context-search.log)にだけ書く
+    detail = (str(e).splitlines() or [""])[0] or type(e).__name__
+    sys.stderr.write(f"検索の画面のサーバー: 索引を読めません: {type(e).__name__}: {detail[:500]}\n")
+    return ApiError(503, "no_index", f"索引を読めません: {_hide_paths(detail)[:300]}"
+                    "(/context-index か `ctxf index` で作り直すと直ることがあります。詳しい文は標準エラーにあります)")
 
 
 class _index_errors:

@@ -16,7 +16,7 @@ import {
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand, parseReady,
   SEARCH_CANVAS_ID, SEARCH_LIFETIME_TEXT, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId,
-  searchOpenedText, searchUrl, system32, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
+  searchOpenedText, searchUrl, system32, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -1356,6 +1356,38 @@ test("findOnPath: PATH を自分でたどり、絶対パスを返す(相対・\\
   const px = new Set(["/usr/bin/python", "/home/me/ws/bin/python"]);
   assert.equal(findOnPath("python", { env: { PATH: "bin:/home/me/ws/bin:/usr/bin" }, platform: "linux", banned: ["/home/me/ws"],
     isExe: (x) => px.has(x), real: (x) => x, home: () => "/home/me" }), "/usr/bin/python");
+});
+
+test("pythonMissingMessage: 起こせない形(.bat・.cmd の shim、py ランチャーだけ)を見分けて書く", () => {
+  const msg = (path, files, banned = []) => pythonMissingMessage({ env: { PATH: path, PATHEXT: ".COM;.EXE;.BAT;.CMD" },
+    platform: "win32", banned, home: () => "C:\\Home\\me",
+    exists: (x) => files.map((f) => f.toLowerCase()).includes(x.toLowerCase()) });
+  // pyenv-win の shim(.bat)。py ランチャーがあっても、PATH の python が shim であることを先に書く
+  const shim = msg("C:\\pyenv\\shims;C:\\Windows", ["C:\\pyenv\\shims\\python.bat", "C:\\Windows\\py.exe"]);
+  assert.match(shim, /C:\\pyenv\\shims\\python\.bat/);
+  assert.match(shim, /shim/);
+  assert.match(msg("C:\\tools", ["C:\\tools\\python.cmd"]), /python\.cmd\(バッチの shim\)/);
+  // python.exe が無く、py ランチャーだけ
+  const py = msg("C:\\Windows;C:\\Other", ["C:\\Windows\\py.exe"]);
+  assert.match(py, /py ランチャー\(C:\\Windows\\py\.exe\)だけ/);
+  assert.match(py, /Add python\.exe to PATH/);
+  // 作業フォルダの .venv を activate した PATH: 「py だけ」ではなく、作業フォルダの下だから使わないと書く
+  const venv = msg("C:\\Work\\repo\\.venv\\Scripts;C:\\Windows", ["C:\\Work\\repo\\.venv\\Scripts\\python.exe",
+    "C:\\Windows\\py.exe"], ["c:\\work\\REPO"]);
+  assert.match(venv, /作業フォルダの下の C:\\Work\\repo\\\.venv\\Scripts\\python\.exe/);
+  // 作業フォルダが家のフォルダなら、その下は禁じない(findOnPath と同じ)ので、この文にはしない
+  assert.doesNotMatch(msg("C:\\Home\\me\\py;C:\\Windows", ["C:\\Home\\me\\py\\python.exe", "C:\\Windows\\py.exe"],
+    ["C:\\Home\\me"]), /作業フォルダの下/);
+  // Store の別名(WindowsApps)。py ランチャーも別名だけなら、py ランチャーとして数える
+  const store = "C:\\Profiles\\one\\Microsoft\\WindowsApps";
+  assert.match(msg(store, [`${store}\\python.exe`, `${store}\\py.exe`]), /Microsoft Store の別名/);
+  assert.match(msg(store, [`${store}\\py.exe`]), /py ランチャー\(.*WindowsApps\\py\.exe\)だけ/);
+  // どちらも無い・相対の項目の shim は数えない
+  const none = msg("tools;C:\\Other", ["tools\\python.bat"]);
+  assert.match(none, /^PATH に python\(python\.exe\)が見つかりません。Python 3\.11〜3\.14/);
+  // POSIX は入れ方だけ
+  assert.match(pythonMissingMessage({ env: { PATH: "/usr/bin" }, platform: "linux", exists: () => false }),
+    /^PATH に python が見つかりません。/);
 });
 
 test("neutralCwd・childEnv: 子の今のフォルダは家のフォルダ(無ければ System32 か /)。Windows では今のフォルダを探させない", () => {
