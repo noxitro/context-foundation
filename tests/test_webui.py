@@ -639,12 +639,18 @@ def test_trace_is_silent_when_off_and_one_line_without_query_or_token_when_on(ui
     api(ui, "/api/search?q=" + quote("ひみつの質問 buffer") + "&mode=keyword",
         headers={"User-Agent": "test-agent", "Sec-Fetch-Dest": "empty"})
     err = capsys.readouterr().err
-    lines = err.splitlines()
+    # 記録の行は応答を返した後に書くので、TRACE を切り替える前の GET / の行が、遅れてここに入ることがある
+    # (Linux の CI で実測)。数えるのは、いまの要求の行だけ
+    lines = [x for x in err.splitlines() if not x.startswith("trace GET / ")]
     assert len(lines) == 1 and lines[0].startswith("trace GET /api/search 200 ")
     assert "dest=empty" in lines[0] and "test-agent" in lines[0]
     request(ui, "GET", f"/?t={ui.token}#q=x")
     request(ui, "GET", "/?t=wrong")
     err += capsys.readouterr().err
+    deadline = time.monotonic() + 5          # 最後の要求の行は、応答の後に書かれる
+    while "trace GET / 403" not in err and time.monotonic() < deadline:
+        time.sleep(0.05)
+        err += capsys.readouterr().err
     for secret in (ui.token, "ひみつ", quote("ひみつ"), "buffer", "?q=", "?t=", "&q="):
         assert secret not in err, secret
     assert "trace GET / 200" in err and "trace GET / 403" in err
