@@ -775,14 +775,40 @@ def test_a_vanished_index_is_503_with_json(tmp_path, corpus_copy):
         for path in ("/api/status", "/api/search?q=buffer&mode=keyword"):
             status, r = api(ui, path)
             assert status == 503 and r["error"]["code"] == "no_index" and r["error"]["message"], path
+            assert not _mentions_path(r, tmp_path), r       # 本文に、索引の場所(絶対パス)を出さない
         status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
         assert (status, r["error"]["code"]) == (503, "no_index")
+        assert not _mentions_path(r, tmp_path), r
         # 壊れた索引も同じ
         cfg.index_path.write_bytes(b"this is not sqlite" * 100)
         status, r = api(ui, "/api/status")
         assert status == 503 and r["error"]["code"] == "no_index"
+        assert not _mentions_path(r, tmp_path), r
     finally:
         stop(ui)
+
+
+def _mentions_path(body, folder) -> bool:
+    text = json.dumps(body, ensure_ascii=False)
+    names = {str(folder), folder.as_posix(), str(folder).replace("\\", "\\\\"), folder.name}
+    return any(n and n in text for n in names)
+
+
+@pytest.mark.parametrize("secret", [r"C:\somewhere\private\ws\.cf\index.db", "C:/somewhere/private/ws/.cf/index.db",
+                                    r"\\server\private\ws\.cf\index.db", "/home/someone/private/ws/.cf/index.db"])
+def test_no_index_message_hides_the_path_but_keeps_the_cause(capsys, secret):
+    from context_foundation.webui import _no_index
+    err = _no_index(RuntimeError(f"索引がありません: {secret}(作り直してください)"))
+    assert (err.status, err.code) == (503, "no_index")
+    assert "private" not in err.message and "索引がありません: <path>" in err.message, err.message
+    assert secret in capsys.readouterr().err        # 伏せない詳しい文は、標準エラーにだけ書く
+
+
+def test_no_index_message_keeps_a_cause_without_a_path():
+    # パスを含まない原因(索引の形式の版が合わない、など)は、そのまま本文に出す(作り直すほかに手がかりが要る)
+    from context_foundation.webui import _no_index
+    err = _no_index(ValueError("索引の形式の版が合いません(索引 2、この道具 1)。1/2 の割合"))
+    assert "索引の形式の版が合いません(索引 2、この道具 1)。1/2 の割合" in err.message
 
 
 def test_parent_gone_notices_a_reused_pid():

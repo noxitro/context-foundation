@@ -42,6 +42,13 @@ MCP サーバー・hook・skill は、どれも `python` で入口の `ctxf.py` 
   あとから PATH に足します。足さないと、`python` は Microsoft Store へ
   案内する Windows のショートカット(`WindowsApps\python.exe`)になり、
   Python は起動しません。`where`・`setup.bat`・登録は、そうと名指しして知らせます
+- pyenv-win などの、`python.bat`・`python.cmd` の形の shim は、拡張の
+  コマンド(`/context-setup`・`/context-index`・`/context-find` など)から
+  起こせません(拡張は、シェルを通さずに python を起こすため)。`python.exe`
+  のあるフォルダを PATH の前のほうに足します。0.7.1 から、拡張は、PATH の
+  python が shim のとき・作業フォルダの下にあるとき(作業フォルダの `.venv`
+  など。拡張は使わない)・Microsoft Store の別名のとき・py ランチャーだけが
+  あるときを見分けて、そうと知らせます
 - Linux と macOS では、`python3` しか無いことが多いです。プラグインは
   `python` を起動するので、`python` という名前でも起動できるようにして
   ください(Debian・Ubuntu なら python-is-python3 のパッケージ、ほかは
@@ -626,6 +633,19 @@ canvas「コード検索」(id は `context-search`)に開きます。
   無いと 403 を返します。合言葉つきの URL はセッションの記録
   (`events.jsonl`)に残るので、canvas やブラウザーで開けたときは、メッセージ
   に書きません。どちらでも開けなかったときだけ、手で開くために 1 回書きます
+- 合言葉の残る場所で、手を打っていないもの: ブラウザーで開いたときの
+  履歴と、Linux・macOS でブラウザーを起こすときのプロセスの引数(同じ PC の
+  ほかの利用者から見える)。合言葉はサーバーの起動ごとに作り直し、サーバー
+  は Copilot を終えるか 30 分使わないと終わるので、古い履歴の合言葉は使え
+  ません。canvas で開くときは、拡張はブラウザーを起こしません(canvas の
+  ホストが URL をどう扱うかは確かめていません【未確認】)
+- `frame-ancestors` は付けていません。canvas は、Copilot CLI もアプリも、
+  この画面を最上位の遷移として開きます【実測】。ほかのページが iframe に
+  入れようとしても、合言葉を知らなければ 403 です
+- 索引を読めないときの 503 の本文では、原因の文の絶対パス(索引の場所)を
+  `<path>` に伏せます(0.7.1 から)。伏せない文は標準エラーにだけ書きます
+  (拡張から起こしたときは `.cf\context-search.log`、`ctxf ui` と
+  `search-ui.bat` ではコンソール)
 - サーバーは、同じ索引には 1 つだけで、動いていれば使い回します。Copilot を
   終えると止まります(Windows は `taskkill /T` で、入口・仮想環境の python・
   本体の 3 段をまとめて止める。止め損ねても、本体は親のプロセスが終わった
@@ -1775,7 +1795,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.7.0"
+  "version": "0.7.1"
 }
 ```
 
