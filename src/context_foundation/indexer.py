@@ -482,7 +482,7 @@ def chunking_signature(cfg: Config) -> dict:
 
 
 # 埋め込みの設定のうち、索引の中身を変えないもの(計算の速さ・置き場だけに効く)
-_EMBEDDING_RUNTIME_KEYS = ("cache_dir", "batch_size", "threads", "workers", "device")
+_EMBEDDING_RUNTIME_KEYS = ("cache_dir", "batch_size", "threads", "workers", "device", "base_dir")
 
 
 def config_digest(cfg: Config) -> str:

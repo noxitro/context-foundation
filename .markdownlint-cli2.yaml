@@ -8,4 +8,7 @@ config:
 
 ignores:
   - ".claude/**"
+  # DESIGN.md follows the layout a design tool reads (front matter, fixed
+  # headings, one paragraph per line), so the prose rules do not fit it.
+  - "DESIGN.md"
   - "node_modules/**"

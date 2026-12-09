@@ -1,0 +1,1030 @@
+"""人が使う検索の画面(`ctxf ui`、webui.py)。本物のサーバーを 0 番(空いている番号)で起こし、小さな索引に対して
+HTTP で確かめる。エディターは起動しない(起動する関数を差し替え、渡された引数だけを見る)。"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
+
+from context_foundation import __version__
+from context_foundation.config import find_config, load_config
+from context_foundation.webui import CSP, MAX_OPEN_BODY, UiServer, UiState, find_vscode
+
+from conftest import write_config
+from test_mcp_cli import ENV
+
+
+# 開発機には、手元の HTTP の通信に割り込んで応答の CSP を書き換える道具(広告よけ・通信の検査)が入っていることが
+# ある。そういう環境では、通信越しに CSP の一致を見ても、サーバーではなく道具の振る舞いを確かめることになる。
+# そこで、通信越しに受け取った CSP がサーバーの組み立てたものと違うときは、通信越しの一致は見ない(ヘッダーの組み
+# 立ては test_every_response_gets_the_same_safety_headers が、通信を通さずに必ず確かめる)。ただし、CSP が無い・
+# 空の応答は、どの環境でも通さない
+def csp_ok(headers) -> bool:
+    value = headers.get("content-security-policy", "")
+    if not value:
+        return False
+    return value == CSP or not CSP_ON_THE_WIRE
+
+
+def _csp_on_the_wire() -> bool:
+    """通信越しに受け取る CSP が、サーバーの組み立てたものと同じか(割り込む道具が無いか)。1 回だけ見る。"""
+    import socket
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Probe(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Probe)
+    th = threading.Thread(target=srv.handle_request, daemon=True)
+    th.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+        conn.request("GET", "/")
+        got = conn.getresponse().getheader("Content-Security-Policy")
+        conn.close()
+        return got == CSP
+    except (OSError, socket.timeout):
+        return True
+    finally:
+        srv.server_close()
+
+
+CSP_ON_THE_WIRE = _csp_on_the_wire()
+
+
+def start(cfg, *, editor=("fake-code",), ui_dir=None, warm=True):
+    launched: list[list[str]] = []
+    state = UiState(cfg, editor=list(editor) if editor else None, launch=launched.append)
+    server = UiServer(state, **({"ui_dir": ui_dir} if ui_dir else {}))
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    if warm:
+        state.start_warm_up().join(60)
+    return SimpleNamespace(server=server, state=state, launched=launched, token=server.token, port=server.port)
+
+
+def stop(ui):
+    ui.server.shutdown()
+    ui.server.server_close()
+
+
+def request(ui, method, path, *, headers=None, body=None, host=None, token=False):
+    """(状態, ヘッダーの dict(小文字の名前), 本文) を返す。Host は既定で 127.0.0.1:<port>。"""
+    h = {"Host": host or f"127.0.0.1:{ui.port}"}
+    if token:
+        h["X-CF-Token"] = ui.token
+    h.update(headers or {})
+    conn = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=30)
+    try:
+        conn.request(method, path, body=body, headers=h)
+        r = conn.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    finally:
+        conn.close()
+
+
+def api(ui, path, **kw):
+    status, headers, body = request(ui, "GET", path, token=True, **kw)
+    return status, json.loads(body.decode("utf-8")) if body else None
+
+
+def post_open(ui, payload, *, ctype="application/json", raw=None):
+    body = raw if raw is not None else json.dumps(payload).encode("utf-8")
+    status, _, out = request(ui, "POST", "/api/open", token=True, body=body, headers={"Content-Type": ctype})
+    return status, json.loads(out.decode("utf-8"))
+
+
+@pytest.fixture
+def ui(indexed_workspace):
+    server = start(load_config(find_config(None, start=indexed_workspace)))
+    yield server
+    stop(server)
+
+
+def test_the_page_needs_the_token_and_gets_it_filled_in(ui):
+    for path in ("/", "/?t=", "/?t=wrong", f"/?t={ui.token}x"):
+        status, headers, body = request(ui, "GET", path)
+        assert status == 403 and "/context-find" in body.decode("utf-8") and "ctxf ui" in body.decode("utf-8")
+        assert csp_ok(headers)
+    status, headers, body = request(ui, "GET", f"/?t={ui.token}")
+    text = body.decode("utf-8")
+    assert status == 200 and headers["content-type"].startswith("text/html")
+    assert f'<meta name="cf-token" content="{ui.token}">' in text and "__CF_TOKEN__" not in text
+    assert csp_ok(headers) and "frame-ancestors" not in CSP
+    assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"] == "no-referrer"
+    assert headers["cache-control"] == "no-store"
+    assert not any(k.startswith("access-control-") for k in headers)
+    status, headers, body = request(ui, "HEAD", f"/?t={ui.token}")
+    assert status == 200 and body == b""
+
+
+def test_host_and_origin_must_be_this_server(ui):
+    assert request(ui, "GET", f"/?t={ui.token}", host=f"localhost:{ui.port}")[0] == 200
+    for host in ("evil.example", f"evil.example:{ui.port}", f"127.0.0.1:{ui.port + 1}", "127.0.0.1"):
+        assert request(ui, "GET", f"/?t={ui.token}", host=host)[0] == 403, host
+        assert request(ui, "GET", "/api/status", host=host, token=True)[0] == 403, host
+    assert api(ui, "/api/status", headers={"Origin": f"http://127.0.0.1:{ui.port}"})[0] == 200
+    assert api(ui, "/api/status", headers={"Origin": f"http://localhost:{ui.port}"})[0] == 200
+    for origin in ("http://evil.example", "null", f"https://127.0.0.1:{ui.port}", f"http://127.0.0.1:{ui.port + 1}"):
+        assert request(ui, "GET", "/api/status", token=True, headers={"Origin": origin})[0] == 403, origin
+    status, _, _ = request(ui, "POST", "/api/open", token=True, body=b"{}",
+                           headers={"Content-Type": "application/json", "Origin": "http://evil.example"})
+    assert status == 403 and ui.launched == []
+
+
+def test_the_api_needs_the_token_header(ui):
+    for headers in ({}, {"X-CF-Token": "wrong"}, {"X-CF-Token": ""}):
+        status, _, body = request(ui, "GET", "/api/status", headers=headers)
+        assert status == 403 and json.loads(body)["error"]["code"] == "forbidden"
+    status, _, _ = request(ui, "GET", f"/api/status?t={ui.token}")      # URL の token は API には効かない
+    assert status == 403
+    status, headers, body = request(ui, "GET", "/api/nothing", token=True)
+    assert status == 404 and json.loads(body)["error"]["code"] == "not_found"
+    assert headers["cache-control"] == "no-store" and csp_ok(headers)
+
+
+def test_status_reports_the_index_and_what_can_be_used(ui, indexed_workspace):
+    status, st = api(ui, "/api/status")
+    assert status == 200
+    assert st["version"] == __version__
+    assert st["workspace"] == {"name": indexed_workspace.name, "path": str(indexed_workspace)}
+    assert st["index"]["files"] == 13 and st["index"]["passages"] > 13
+    assert st["index"]["embedding_model"] == "hash-256-test-only" and st["index"]["created_at"]
+    assert [s["id"] for s in st["index"]["sources"]] == ["engine", "app", "docs"]
+    assert all(Path(s["root"]).is_dir() and s["files"] > 0 for s in st["index"]["sources"])
+    assert st["embedding"] == {"state": "ready", "reason": None}
+    assert set(st["modes"]) == {"hybrid", "keyword", "semantic"} and st["default_mode"] == "hybrid"
+    assert st["top_k"] == {"default": 20, "max": 50} and st["max_query_bytes"] == 8192
+    assert st["editor"] == {"available": True, "name": "VS Code"}
+    assert "auto_update" in st and "auto_update_text" in st
+
+
+def test_search_returns_passages_with_their_place_and_marks(ui):
+    status, r = api(ui, "/api/search?q=" + quote("job scheduler steal") + "&mode=keyword")
+    assert status == 200
+    top = r["passages"][0]
+    assert top["path"] == "Core/JobScheduler.cpp" and top["source"] == top["source_id"] == "engine"
+    for key in ("rank", "start_line", "end_line", "kind", "scope", "signature", "text", "method", "score", "ranks"):
+        assert key in top, key
+    assert top["stale"] is False and top["missing"] is False
+    assert r["mode"] == r["requested_mode"] == "keyword" and r["fallback"] is None and r["embedding"] == "ready"
+    assert isinstance(r["elapsed_ms"], float) and "total_ms" in r["timings"] and r["index"]["files"] == 13
+    assert Path(r["roots"]["engine"]).is_dir() and "notes" in r and "added_terms" in r
+    # 既定は設定の方法(hybrid)。埋め込みは読み込み済み
+    status, r = api(ui, "/api/search?q=" + quote("pool of GPU buffers that are reused"))
+    assert status == 200 and r["mode"] == "hybrid" and r["fallback"] is None and len(r["passages"]) <= 20
+    # source で絞る(繰り返せる)
+    status, r = api(ui, "/api/search?q=save&source=docs&source=app&mode=keyword")
+    assert status == 200 and r["passages"] and {p["source"] for p in r["passages"]} <= {"docs", "app"}
+
+
+def test_search_checks_its_parameters(ui):
+    def code(path):
+        status, r = api(ui, path)
+        return status, r["error"]["code"] if status != 200 else r
+
+    assert code("/api/search") == (400, "empty_query")
+    assert code("/api/search?q=%20%20") == (400, "empty_query")
+    assert code("/api/search?q=" + "a" * 8193) == (400, "query_too_long")
+    assert code("/api/search?q=" + quote("あ" * 2731)) == (400, "query_too_long")     # 8,193 バイト
+    assert code("/api/search?q=x&mode=fuzzy") == (400, "bad_mode")
+    assert code("/api/search?q=x&top_k=many") == (400, "bad_top_k")
+    assert code("/api/search?q=x&source=nope") == (400, "unknown_source")
+    status, r = api(ui, "/api/search?q=buffer&mode=keyword&top_k=0")
+    assert status == 200 and len(r["passages"]) == 1
+    total = api(ui, "/api/status")[1]["index"]["passages"]
+    status, r = api(ui, "/api/search?q=buffer&mode=semantic&top_k=500")       # 意味検索は、どの passage も候補になる
+    assert status == 200 and len(r["passages"]) == min(50, total) and total > 20
+    status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+    assert status == 200 and len(r["passages"]) == 20
+
+
+def test_a_search_while_the_model_loads_answers_by_keyword_and_says_so(indexed_workspace):
+    ui = start(load_config(find_config(None, start=indexed_workspace)), warm=False)
+    try:
+        status, st = api(ui, "/api/status")
+        assert st["embedding"]["state"] == "loading" and st["modes"] == ["keyword"]
+        status, r = api(ui, "/api/search?q=" + quote("job scheduler steal"))
+        assert status == 200 and r["mode"] == "keyword" and r["requested_mode"] == "hybrid"
+        assert r["fallback"] == {"from": "hybrid", "to": "keyword", "reason": "loading"}
+        assert r["embedding"] == "loading" and "still loading" in r["notes"][0] and r["passages"]
+    finally:
+        stop(ui)
+
+
+def test_a_keyword_only_index_says_why_meaning_search_is_unavailable(tmp_path):
+    from context_foundation.indexer import build_index
+    cfg = load_config(write_config(tmp_path))
+    build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    ui = start(load_config(find_config(None, start=tmp_path)))
+    try:
+        _, st = api(ui, "/api/status")
+        assert st["embedding"]["state"] == "unavailable" and "keyword" in st["embedding"]["reason"]
+        assert st["modes"] == ["keyword"]
+        _, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert r["mode"] == "keyword" and r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "unavailable"}
+    finally:
+        stop(ui)
+
+
+def test_static_files_come_only_from_the_list_made_at_start(indexed_workspace, tmp_path):
+    folder = tmp_path / "ui"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "index.html").write_text("<p>__CF_TOKEN__</p>", encoding="utf-8")
+    (folder / "app.css").write_text("body{}", encoding="utf-8")
+    (folder / "app.js").write_text("1", encoding="utf-8")
+    (folder / "notes.txt").write_text("secret", encoding="utf-8")
+    (folder / "sub" / "x.css").write_text("x", encoding="utf-8")
+    (tmp_path / "outside.css").write_text("outside", encoding="utf-8")
+    linked = False
+    try:
+        os.symlink(tmp_path / "outside.css", folder / "link.css")
+        linked = True
+    except (OSError, NotImplementedError):
+        pass
+    ui = start(load_config(find_config(None, start=indexed_workspace)), ui_dir=folder, warm=False)
+    try:
+        status, headers, body = request(ui, "GET", "/app.css")            # token は要らない
+        assert status == 200 and body == b"body{}" and headers["content-type"] == "text/css; charset=utf-8"
+        assert headers["cache-control"] == "no-cache" and csp_ok(headers)
+        assert headers["x-content-type-options"] == "nosniff"
+        assert request(ui, "GET", "/app.js")[1]["content-type"] == "text/javascript; charset=utf-8"
+        assert request(ui, "GET", "/app.css?v=2")[0] == 200
+        (folder / "app.css").write_text("body{color:red}", encoding="utf-8")   # 書き換えたものを出す(古いものを残さない)
+        assert request(ui, "GET", "/app.css")[2] == b"body{color:red}"
+        (folder / "late.css").write_text("late", encoding="utf-8")           # 起動の後に足したものは出さない
+        for path in ("/late.css", "/notes.txt", "/sub/x.css", "/sub", "/index.html", "/../outside.css",
+                     "/%2e%2e/outside.css", "/..%2foutside.css", "/..\\outside.css", "//outside.css",
+                     "/APP.CSS", "/app.css/", "/link.css", "/nothing.js"):
+            status, headers, body = request(ui, "GET", path)
+            assert status == 404 and b"outside" not in body and b"secret" not in body, path
+            assert csp_ok(headers), path
+        if linked:
+            assert request(ui, "GET", "/link.css")[0] == 404
+        assert f"<p>{ui.token}</p>".encode() in request(ui, "GET", f"/?t={ui.token}")[2]
+    finally:
+        stop(ui)
+
+
+def test_every_response_gets_the_same_safety_headers():
+    """ヘッダーの組み立てを、通信を通さずに確かめる(手元の通信を書き換える道具に左右されない)。"""
+    import io
+
+    from context_foundation.webui import Handler
+    for command, cache in (("GET", "no-store"), ("HEAD", "no-cache")):
+        h = Handler.__new__(Handler)
+        h.wfile, h.request_version, h.command, h.requestline = io.BytesIO(), "HTTP/1.1", command, ""
+        h.close_connection = False
+        h._send(200, b"body", "text/plain; charset=utf-8", cache=cache)
+        head, _, body = h.wfile.getvalue().partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")[1:]
+        got = dict(line.split(": ", 1) for line in lines)
+        assert got["Content-Security-Policy"] == CSP and got["X-Content-Type-Options"] == "nosniff"
+        assert got["Referrer-Policy"] == "no-referrer" and got["Cache-Control"] == cache
+        assert not any(k.lower().startswith("access-control-") for k in got)
+        assert body == (b"" if command == "HEAD" else b"body")
+
+
+def test_the_shipped_page_carries_the_token_placeholder():
+    from context_foundation.webui import UI_DIR, static_files
+    files = static_files()
+    assert "index.html" in files and files["index.html"].parent == UI_DIR
+    assert '<meta name="cf-token" content="__CF_TOKEN__">' in files["index.html"].read_text(encoding="utf-8")
+
+
+UI_FILES = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript", "i18n.js": "text/javascript"}
+
+
+def test_the_shipped_ui_files_are_served_with_their_types(ui):
+    from context_foundation.webui import UI_DIR, static_files
+    assert set(UI_FILES) <= set(static_files())
+    for name, ctype in UI_FILES.items():
+        raw = (UI_DIR / name).read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw, name      # BOM なし、LF
+        path = f"/?t={ui.token}" if name == "index.html" else "/" + name
+        status, headers, body = request(ui, "GET", path)
+        assert status == 200 and headers["content-type"] == ctype + "; charset=utf-8", name
+        if name != "index.html":
+            assert body == raw
+
+
+def test_the_shipped_page_keeps_to_the_csp():
+    """インラインの script・style、style 属性、on* の属性が無いこと(CSP で動かなくなる)。外からの読み込みも無いこと。"""
+    import re
+    from html.parser import HTMLParser
+
+    from context_foundation.webui import UI_DIR
+
+    class Page(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.problems, self.scripts, self.styles, self.meta, self.i18n = [], [], [], {}, set()
+            self.in_script = False
+
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            for k in a:
+                if k == "style" or k.startswith("on"):
+                    self.problems.append(f"<{tag} {k}=>")
+                if k.startswith("data-i18n"):
+                    self.i18n.add(a[k])
+            if tag == "style":
+                self.problems.append("<style>")
+            if tag == "script":
+                if not a.get("src"):
+                    self.problems.append("inline <script>")
+                self.scripts.append(a.get("src"))
+                self.in_script = True
+            if tag == "link" and a.get("rel") == "stylesheet":
+                self.styles.append(a.get("href"))
+            if tag == "meta" and a.get("name"):
+                self.meta[a["name"]] = a.get("content")
+            for k in ("src", "href"):
+                if a.get(k) and (":" in a[k] or a[k].startswith("//")):
+                    self.problems.append(f"external {k}={a[k]}")
+
+        def handle_endtag(self, tag):
+            if tag == "script":
+                self.in_script = False
+
+        def handle_data(self, data):
+            if self.in_script and data.strip():
+                self.problems.append("inline script text")
+
+    page = Page()
+    page.feed((UI_DIR / "index.html").read_text(encoding="utf-8"))
+    assert page.problems == []
+    assert page.meta["cf-token"] == "__CF_TOKEN__"
+    assert page.scripts == ["i18n.js", "app.js"] and page.styles == ["app.css"]
+    js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    assert not re.search(r"\.(innerHTML|outerHTML|insertAdjacentHTML)\b|\beval\(|new Function\(|document\.write", js)
+    css = (UI_DIR / "app.css").read_text(encoding="utf-8")
+    assert "@import" not in css and "url(" not in css
+
+
+def load_i18n() -> dict:
+    from context_foundation.webui import UI_DIR
+    text = (UI_DIR / "i18n.js").read_text(encoding="utf-8")
+    head = "\nself.CF_I18N = "                # 行の頭のもの(先頭の説明の中の同じ文字列は飛ばす)
+    start = text.index(head) + len(head)
+    return json.loads(text[start:text.rindex("}") + 1])
+
+
+def test_the_two_dictionaries_have_the_same_keys_and_cover_the_page():
+    import re
+
+    from context_foundation.webui import UI_DIR
+    d = load_i18n()
+    assert set(d) == {"ja", "en"}
+    assert set(d["ja"]) == set(d["en"])
+    for lang, texts in d.items():
+        assert all(isinstance(v, str) and v.strip() for v in texts.values()), lang
+    for key in d["ja"]:                                   # 置き換える {名前} も、2 つでそろえる
+        assert set(re.findall(r"\{(\w+)\}", d["ja"][key])) == set(re.findall(r"\{(\w+)\}", d["en"][key])), key
+    js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+    html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+    used = set(re.findall(r'(?<![\w.])t\(\s*"([A-Za-z0-9_]+)"\s*[,)]', js)) | set(re.findall(r'data-i18n(?:-label|-ph)?="([^"]+)"', html))
+    assert used and used <= set(d["ja"]), used - set(d["ja"])
+    # 名前をつないで引くもの: 埋め込みの状態、方法、API の誤りの code(英語の画面には、サーバーの日本語の文を出さない)
+    webui = (UI_DIR.parent / "webui.py").read_text(encoding="utf-8")
+    codes = set(re.findall(r'ApiError\(\d+, "(\w+)"', webui))
+    assert codes and {"err_" + c for c in codes} <= set(d["ja"]), codes
+    assert {"emb_ready", "emb_loading", "emb_unavailable"} <= set(d["ja"])
+    assert {"modeTip_hybrid", "modeTip_keyword", "modeTip_semantic"} <= set(d["ja"])
+
+
+def test_only_get_head_and_post(ui):
+    for method in ("PUT", "DELETE", "PATCH", "OPTIONS"):
+        status, headers, _ = request(ui, method, "/api/status", token=True)
+        assert status == 405 and headers["allow"] == "GET, HEAD, POST", method
+    assert request(ui, "GET", "/api/open", token=True)[0] == 404
+    assert request(ui, "POST", "/api/status", token=True, body=b"{}",
+                   headers={"Content-Type": "application/json"})[0] == 404
+    assert request(ui, "POST", "/", body=b"{}", headers={"Content-Type": "application/json"})[0] == 404
+
+
+def test_open_starts_vs_code_only_for_a_file_of_the_index(ui, indexed_workspace):
+    status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 12})
+    assert status == 200 and r == {"ok": True}
+    st = api(ui, "/api/status")[1]
+    root = Path(next(s["root"] for s in st["index"]["sources"] if s["id"] == "engine")).resolve()
+    assert ui.launched == [["fake-code", "--goto", f"{root / 'Core' / 'JobScheduler.cpp'}:12"]]
+    for payload, want in (
+            ({"source": "engine", "path": "Core/Nothing.cpp", "line": 1}, (404, "not_in_index")),
+            ({"source": "engine", "path": "../app/Program.cs", "line": 1}, (404, "not_in_index")),
+            ({"source": "nope", "path": "Core/JobScheduler.cpp", "line": 1}, (404, "not_in_index")),
+            ({"source": "engine", "path": "Core/JobScheduler.cpp", "line": 0}, (400, "bad_request")),
+            ({"source": "engine", "path": "Core/JobScheduler.cpp", "line": "3"}, (400, "bad_request")),
+            ({"source": "engine", "path": "Core/JobScheduler.cpp", "line": True}, (400, "bad_request")),
+            ({"source": "engine", "path": "Core/JobScheduler.cpp"}, (400, "bad_request")),
+            (["engine", "Core/JobScheduler.cpp", 1], (400, "bad_request"))):
+        status, r = post_open(ui, payload)
+        assert (status, r["error"]["code"]) == want, payload
+    assert post_open(ui, None, raw=b"{not json")[1]["error"]["code"] == "bad_request"
+    assert post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1},
+                     ctype="text/plain")[1]["error"]["code"] == "bad_content_type"
+    status, r = post_open(ui, None, raw=b"{" + b" " * MAX_OPEN_BODY + b"}")
+    assert (status, r["error"]["code"]) == (413, "too_large")
+    status, _, _ = request(ui, "POST", "/api/open", body=b"{}", headers={"Content-Type": "application/json"})
+    assert status == 403                    # token が無い
+    assert len(ui.launched) == 1
+
+
+def test_open_without_an_editor_is_409(indexed_workspace):
+    ui = start(load_config(find_config(None, start=indexed_workspace)), editor=None, warm=False)
+    try:
+        assert api(ui, "/api/status")[1]["editor"] == {"available": False, "name": None}
+        status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 3})
+        assert status == 409 and r["error"]["code"] == "no_editor" and r["error"]["message"]
+        assert ui.launched == []
+    finally:
+        stop(ui)
+
+
+def test_open_refuses_a_deleted_file_and_a_link_out_of_the_root(tmp_path, corpus_copy):
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus=corpus_copy))
+    build_index(cfg, progress=False, log=lambda s: None)
+    ui = start(load_config(find_config(None, start=ws)), warm=False)
+    try:
+        (corpus_copy / "engine" / "Core" / "JobScheduler.cpp").unlink()
+        status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
+        assert (status, r["error"]["code"]) == (404, "file_missing")
+        secret = tmp_path / "secret.cpp"
+        secret.write_text("int x;", encoding="utf-8")
+        try:
+            os.symlink(secret, corpus_copy / "engine" / "Core" / "JobScheduler.cpp")
+        except (OSError, NotImplementedError):
+            pytest.skip("シンボリックリンクを作れない")
+        status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
+        assert (status, r["error"]["code"]) == (404, "file_missing") and ui.launched == []
+    finally:
+        stop(ui)
+
+
+def test_find_vscode_never_returns_a_batch_file(monkeypatch, tmp_path):
+    install = tmp_path / "VS Code"
+    bin_dir = install / "bin"
+    bin_dir.mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")                    # 今のフォルダの下は使わないので、外にいる
+    assert find_vscode(path=str(bin_dir)) is None
+    if os.name == "nt":
+        (bin_dir / "code.cmd").write_text("@echo off", encoding="utf-8")
+        assert find_vscode(path=str(bin_dir)) is None             # Code.exe が無ければ使わない(.cmd は動かさない)
+        (install / "Code.exe").write_bytes(b"")
+        assert find_vscode(path=str(bin_dir)) == [str(install / "Code.exe")]
+        (bin_dir / "code.cmd").unlink()
+        (bin_dir / "code.bat").write_text("@echo off", encoding="utf-8")
+        assert find_vscode(path=str(bin_dir)) is None             # .bat は見ない
+    else:
+        script = bin_dir / "code"
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        script.chmod(0o755)
+        assert find_vscode(path=str(bin_dir)) == [str(script)]
+
+
+def _fake_code(folder: Path) -> Path:
+    """folder に、PATH で見つかる code を置く(Windows は code.exe、ほかは実行できる code)。"""
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / ("code.exe" if os.name == "nt" else "code")
+    exe.write_bytes(b"")
+    if os.name != "nt":
+        exe.chmod(0o755)
+    return exe
+
+
+def test_find_vscode_walks_path_itself_and_skips_the_work_folder_and_the_sources(monkeypatch, tmp_path):
+    """shutil.which は Windows で今のフォルダを先に探す。PATH を自分でたどり、作業フォルダ・source のルートの下と、
+    PATH の相対の項目にある code は使わない(検索するリポジトリに置かれた code.exe を起動しない)。"""
+    work = tmp_path / "work"
+    planted = _fake_code(work)                                    # 作業フォルダの直下
+    in_tools = _fake_code(work / "tools")                         # 作業フォルダの下の PATH の項目
+    in_source = _fake_code(tmp_path / "engine" / "bin")           # source のルートの下
+    real = _fake_code(tmp_path / "Programs" / "VS Code")
+    monkeypatch.chdir(work)
+    # shutil.which を使わない(使えば、今のフォルダの code.exe を返しうる)
+    monkeypatch.setattr(shutil, "which", lambda *a, **k: pytest.fail("shutil.which を使った"))
+    assert find_vscode(path="") is None
+    assert find_vscode(path=os.pathsep.join([".", "tools", str(work), str(work / "tools")])) is None
+    assert find_vscode(path=str(in_source.parent), exclude=[tmp_path / "engine"]) is None
+    got = find_vscode(path=os.pathsep.join([".", str(work / "tools"), str(in_source.parent), f'"{real.parent}"']),
+                      exclude=[tmp_path / "engine"])
+    assert got == [str(real)] and Path(got[0]).is_absolute()
+    assert planted.is_file() and in_tools.is_file()
+    if os.name == "nt":                                           # 大文字・小文字の違いでもすり抜けない
+        assert find_vscode(path=str(work / "tools").upper()) is None
+
+
+def test_ui_state_does_not_pick_a_code_inside_the_indexed_sources(monkeypatch, tmp_path):
+    corpus = tmp_path / "corpus"
+    for sid in ("engine", "app", "docs"):
+        (corpus / sid).mkdir(parents=True)
+    cfg = load_config(write_config(tmp_path / "ws", corpus=corpus))
+    planted = _fake_code(corpus / "engine" / "bin")
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    monkeypatch.setenv("PATH", str(planted.parent))
+    assert UiState(cfg, launch=lambda argv: pytest.fail("起動した")).editor is None
+    real = _fake_code(tmp_path / "Programs" / "VS Code")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(planted.parent), str(real.parent)]))
+    assert UiState(cfg, launch=lambda argv: None).editor == [str(real)]
+
+
+# ---- 別のプロセスで: 用意ができた 1 行、使われない時間と親のプロセスで終わること
+
+def ui_process(cwd, *args):
+    return subprocess.Popen([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", *args],
+                            cwd=cwd, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def ready_line(p) -> dict:
+    line = p.stdout.readline().decode("utf-8")
+    info = json.loads(line)
+    # pid はサーバーの python のもの(仮想環境の python.exe は、別のプロセスで本体を動かすことがある)
+    assert set(info) == {"url", "port", "pid"} and isinstance(info["pid"], int) and info["pid"] > 0
+    assert info["url"].startswith(f"http://127.0.0.1:{info['port']}/?t=")
+    return info
+
+
+def test_json_ready_line_then_exits_when_idle(indexed_workspace):
+    p = ui_process(indexed_workspace, "--idle-minutes", "0.03")
+    try:
+        info = ready_line(p)
+        token = info["url"].split("?t=", 1)[1]
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+        conn.request("GET", "/api/search?q=" + quote("ひみつの質問 job scheduler"),
+                     headers={"X-CF-Token": token})
+        assert conn.getresponse().status == 200
+        conn.close()
+        t = time.monotonic()
+        assert p.wait(timeout=30) == 0
+        assert time.monotonic() - t < 25
+        assert "ひみつの質問".encode("utf-8") not in p.stderr.read()        # 質問の文は書き残さない
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdout.close()
+        p.stderr.close()
+
+
+def test_exits_when_the_parent_process_is_gone(indexed_workspace):
+    parent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    p = ui_process(indexed_workspace, "--idle-minutes", "0", "--parent-pid", str(parent.pid))
+    try:
+        ready_line(p)
+        time.sleep(1)
+        assert p.poll() is None                     # 親が生きている間は動いている
+        parent.kill()
+        parent.wait()
+        assert p.wait(timeout=30) == 0
+    finally:
+        for proc in (parent, p):
+            if proc.poll() is None:
+                proc.kill()
+        p.stdout.close()
+        p.stderr.close()
+
+
+def test_without_an_index_it_says_so_and_exits_3(tmp_path, outside_any_workspace):
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open"], cwd=tmp_path,
+                       env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 3 and r.stdout == "" and "索引" in r.stderr
+    ws = tmp_path / "ws"
+    write_config(ws)                                  # 設定はあるが、索引をまだ作っていない
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open"], cwd=ws,
+                       env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 3 and r.stdout == "" and "索引がありません" in r.stderr
+
+
+# ---- 仕上げの直し(0.7.0): favicon・記録・つながり・使われていない時間・索引が消えたとき・親の pid
+
+def test_favicon_is_204_without_the_token(ui):
+    for method in ("GET", "HEAD"):
+        status, headers, body = request(ui, method, "/favicon.ico")
+        assert status == 204 and body == b"", method
+        assert csp_ok(headers) and headers["x-content-type-options"] == "nosniff"
+
+
+def test_the_server_listens_only_on_127_0_0_1(ui):
+    assert ui.server.server_address[0] == "127.0.0.1"
+    assert ui.server.url.startswith(f"http://127.0.0.1:{ui.port}/?t=")
+
+
+def test_trace_is_silent_when_off_and_one_line_without_query_or_token_when_on(ui, monkeypatch, capsys):
+    import context_foundation.webui as webui
+    monkeypatch.setattr(webui, "TRACE", False)
+    capsys.readouterr()
+    api(ui, "/api/search?q=" + quote("ひみつの質問 buffer") + "&mode=keyword")
+    request(ui, "GET", f"/?t={ui.token}")
+    assert capsys.readouterr().err == ""
+    monkeypatch.setattr(webui, "TRACE", True)
+    api(ui, "/api/search?q=" + quote("ひみつの質問 buffer") + "&mode=keyword",
+        headers={"User-Agent": "test-agent", "Sec-Fetch-Dest": "empty"})
+    err = capsys.readouterr().err
+    lines = err.splitlines()
+    assert len(lines) == 1 and lines[0].startswith("trace GET /api/search 200 ")
+    assert "dest=empty" in lines[0] and "test-agent" in lines[0]
+    request(ui, "GET", f"/?t={ui.token}#q=x")
+    request(ui, "GET", "/?t=wrong")
+    err += capsys.readouterr().err
+    for secret in (ui.token, "ひみつ", quote("ひみつ"), "buffer", "?q=", "?t=", "&q="):
+        assert secret not in err, secret
+    assert "trace GET / 200" in err and "trace GET / 403" in err
+
+
+def test_the_idle_clock_is_reset_only_by_requests_with_the_token(ui):
+    ui.server.last_seen = 0.0
+    request(ui, "GET", "/api/status")                                   # token なし
+    request(ui, "GET", "/?t=wrong")
+    request(ui, "GET", "/app.css")                                      # 静的なファイル(token は要らない)
+    request(ui, "GET", "/favicon.ico")
+    request(ui, "GET", f"/?t={ui.token}", host="evil.example")
+    request(ui, "PUT", "/api/status", token=True)
+    assert ui.server.last_seen == 0.0
+    api(ui, "/api/status")
+    assert ui.server.last_seen > 0.0
+    ui.server.last_seen = 0.0
+    request(ui, "GET", f"/?t={ui.token}")
+    assert ui.server.last_seen > 0.0
+
+
+def test_a_non_200_answer_closes_the_connection(ui):
+    """読まなかった POST の本文を、次の要求として読まない。"""
+    conn = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=30)
+    try:
+        smuggled = (f"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:{ui.port}\r\nX-CF-Token: {ui.token}\r\n\r\n")
+        conn.request("POST", "/api/open", body=smuggled.encode("ascii"),
+                     headers={"Host": f"127.0.0.1:{ui.port}", "X-CF-Token": ui.token, "Content-Type": "text/plain"})
+        r = conn.getresponse()
+        assert r.status == 415 and r.getheader("Connection") == "close"
+        r.read()
+        assert r.will_close
+    finally:
+        conn.close()
+    # 200 は、つながりを続けて使える
+    conn = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=30)
+    try:
+        for _ in range(2):
+            conn.request("GET", "/api/status", headers={"Host": f"127.0.0.1:{ui.port}", "X-CF-Token": ui.token})
+            r = conn.getresponse()
+            r.read()
+            assert r.status == 200 and r.getheader("Connection") != "close"
+    finally:
+        conn.close()
+
+
+def test_the_handler_does_not_wait_forever_for_a_request(ui, monkeypatch):
+    """要求を送らずに、つながりだけを持ち続ける相手は、待つ秒数(REQUEST_TIMEOUT)が過ぎたら切る。
+    ここでは待つ秒数を短く差し替えて、実際に切られることを見る。"""
+    import socket
+
+    from context_foundation.webui import REQUEST_TIMEOUT, Handler
+    assert 0 < REQUEST_TIMEOUT <= 60
+    monkeypatch.setattr(Handler, "timeout", 0.5)
+    s = socket.create_connection(("127.0.0.1", ui.port), timeout=10)
+    try:
+        s.sendall(b"GET /api/status HTTP/1.1\r\n")                  # 要求の途中で止める
+        t0 = time.monotonic()
+        got = s.recv(1024)                                          # サーバーが切ると b"" が返る
+        assert got == b"" and time.monotonic() - t0 < 8
+    finally:
+        s.close()
+
+
+def test_a_lone_surrogate_is_400_not_a_dropped_connection(ui):
+    from context_foundation.webui import ApiError
+    with pytest.raises(ApiError) as e:
+        ui.state.search({"q": ["\ud800 buffer"]})
+    assert (e.value.status, e.value.code) == (400, "bad_request")
+    # JSON の \ud800 は、json.loads で孤立したサロゲートになる
+    for raw in (b'{"source": "engine", "path": "Core/\\ud800.cpp", "line": 1}',
+                b'{"source": "\\ud800", "path": "Core/JobScheduler.cpp", "line": 1}'):
+        status, r = post_open(ui, None, raw=raw)
+        assert (status, r["error"]["code"]) == (400, "bad_request"), raw
+    assert ui.launched == []
+
+
+def test_open_checks_the_upper_bound_of_line(ui):
+    from context_foundation.webui import MAX_LINE
+    for line in (MAX_LINE + 1, 10 ** 30):
+        status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": line})
+        assert (status, r["error"]["code"]) == (400, "bad_request"), line
+    status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": MAX_LINE})
+    assert status == 200 and ui.launched[-1][-1].endswith(f":{MAX_LINE}")
+
+
+def test_open_refuses_dotdot_and_absolute_rows_put_into_the_index(tmp_path, corpus_copy):
+    """索引は、取ってきたリポジトリに入っていることもある。.. や絶対パスの行が足されていても、ルートの外を開かない。"""
+    import sqlite3
+    from contextlib import closing
+
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus=corpus_copy))
+    build_index(cfg, progress=False, log=lambda s: None)
+    outside = tmp_path / "outside.cpp"
+    outside.write_text("int secret;", encoding="utf-8")
+    # POSIX では str(outside) と as_posix() が同じ文字列になる(索引は、同じパスを 2 行持てない)
+    bad_paths = list(dict.fromkeys(["../app/Program.cs", "Core/../../app/Program.cs", str(outside), outside.as_posix(),
+                                    "/etc/passwd", "\\\\server\\share\\x.cpp"]))
+    with closing(sqlite3.connect(cfg.index_path)) as db:
+        for i, path in enumerate(bad_paths):
+            db.execute("INSERT INTO files(source_id, path, size, mtime_ns, lines, language, encoding, chunks, "
+                       "fallback_lines) VALUES ('engine', ?, 1, 1, 1, 'cpp', 'utf-8', 0, 0)", (path,))
+        db.commit()
+    ui = start(load_config(find_config(None, start=ws)), warm=False)
+    try:
+        for path in bad_paths:
+            status, r = post_open(ui, {"source": "engine", "path": path, "line": 1})
+            assert (status, r["error"]["code"]) == (404, "file_missing"), path
+        assert ui.launched == []
+    finally:
+        stop(ui)
+
+
+def test_a_vanished_index_is_503_with_json(tmp_path, corpus_copy):
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus=corpus_copy))
+    build_index(cfg, progress=False, log=lambda s: None)
+    ui = start(load_config(find_config(None, start=ws)), warm=False)
+    try:
+        assert api(ui, "/api/status")[0] == 200
+        moved = cfg.index_path.with_name("moved.db")
+        os.replace(cfg.index_path, moved)
+        # 読み込み済みの中身を捨てさせる(索引を作り直したときと同じく、次に読むときに見直す)
+        os.utime(moved)
+        for path in ("/api/status", "/api/search?q=buffer&mode=keyword"):
+            status, r = api(ui, path)
+            assert status == 503 and r["error"]["code"] == "no_index" and r["error"]["message"], path
+        status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
+        assert (status, r["error"]["code"]) == (503, "no_index")
+        # 壊れた索引も同じ
+        cfg.index_path.write_bytes(b"this is not sqlite" * 100)
+        status, r = api(ui, "/api/status")
+        assert status == 503 and r["error"]["code"] == "no_index"
+    finally:
+        stop(ui)
+
+
+def test_parent_gone_notices_a_reused_pid():
+    from context_foundation.webui import parent_gone
+    alive = {1: True, 2: False, 3: None}
+    started = {1: "windows:a1"}
+    assert parent_gone(2, None, alive.get, started.get) is True              # 終わった
+    assert parent_gone(1, "windows:a1", alive.get, started.get) is False     # 同じプロセス
+    assert parent_gone(1, "windows:9f", alive.get, started.get) is True      # pid が使い回された
+    assert parent_gone(1, None, alive.get, started.get) is False             # 起動の時刻が分からない OS
+    assert parent_gone(3, "windows:a1", alive.get, lambda pid: None) is False   # 分からない → 使われない時間で終わる
+
+
+def test_run_watches_the_parent_with_the_shared_start_id():
+    """親の見張りは、自動の更新と同じ sysinfo.process_start_id を使う(同じことをする関数を 2 つ持たない)。"""
+    import context_foundation.sysinfo as sysinfo
+    import context_foundation.webui as webui
+    assert not hasattr(sysinfo, "process_started")
+    assert "process_start_id" in Path(webui.__file__).read_text(encoding="utf-8")
+    a = sysinfo.process_start_id(os.getpid())
+    if a is not None:
+        assert sysinfo.process_start_id(os.getpid()) == a
+
+
+def test_the_process_never_writes_the_token_or_the_query(indexed_workspace):
+    """CF_UI_TRACE=1 でも、標準エラーに合言葉と問いを書かない(拡張は標準エラーをログのファイルに書く)。"""
+    env = dict(ENV, CF_UI_TRACE="1")
+    p = subprocess.Popen([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open",
+                          "--idle-minutes", "0.03"], cwd=indexed_workspace, env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        info = ready_line(p)
+        token = info["url"].split("?t=", 1)[1]
+        for path, headers in ((f"/?t={token}", {}), ("/api/search?q=" + quote("ひみつの質問 job"), {"X-CF-Token": token}),
+                              ("/favicon.ico", {}), ("/?t=nope", {})):
+            conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+            conn.request("GET", path, headers=headers)
+            conn.getresponse().read()
+            conn.close()
+        assert p.wait(timeout=30) == 0
+        err = p.stderr.read().decode("utf-8", "replace")
+        assert err.count("trace GET") == 4
+        assert token not in err and "ひみつ" not in err and quote("ひみつ") not in err
+        assert "trace GET /favicon.ico 204" in err
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.stdout.close()
+        p.stderr.close()
+
+
+# ---- 再レビューの直し(0.7.0): 別名のパスの code.exe・埋め込みの読み込み直し・崩れた要求行・壊れた meta・
+# ほかのサイトからの要求
+
+def _junction(link: Path, target: Path) -> str:
+    """link に target を指すリンクを作り、作った形の名前を返す。Windows はジャンクション(mklink /J。管理者の権限は
+    要らない)、作れなければシンボリックリンク。どちらも作れなければ空の文字。"""
+    if os.name == "nt":
+        r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+        if r.returncode == 0 and link.exists():
+            return "junction"
+    try:
+        os.symlink(target, link, target_is_directory=True)
+        return "symlink"
+    except (OSError, NotImplementedError):
+        return ""
+
+
+def _short_name(p: Path) -> str:
+    """Windows の 8.3 の短い名前(作れないボリュームでは、元と同じ)。ほかの OS は元のまま。"""
+    if os.name != "nt":
+        return str(p)
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, 1024)
+    return buf.value if 0 < n < 1024 else str(p)
+
+
+def test_find_vscode_sees_through_other_names_for_the_work_folder(monkeypatch, tmp_path):
+    r"""文字の比較では見落とす別名(ジャンクション・シンボリックリンク・8.3 の短い名前・\\?\ や \\localhost\ の形、
+    今のフォルダと PATH のどちらかだけがリンク側)でも、作業フォルダ・source の下の code は使わない。"""
+    work = tmp_path / "WorkFolderWithALongName"
+    planted = _fake_code(work / "bin")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    real = _fake_code(tmp_path / "Programs" / "VS Code")
+    kinds = []
+    # 1. リンク経由(PATH はリンク側、禁じるのは実体)。作れない環境でも、下の 3・4 は必ず走る
+    link = tmp_path / "alias"
+    kind = _junction(link, work)
+    if kind:
+        kinds.append(kind)
+        monkeypatch.chdir(elsewhere)
+        assert find_vscode(path=str(link / "bin"), exclude=[work]) is None
+        # 今のフォルダがリンク側で、PATH が実体側
+        monkeypatch.chdir(link)
+        assert find_vscode(path=str(work / "bin")) is None
+        # 今のフォルダが実体側で、PATH がリンク側
+        monkeypatch.chdir(work)
+        assert find_vscode(path=str(link / "bin")) is None
+        # 外の正しい code は、そのまま見つかる
+        monkeypatch.chdir(elsewhere)
+        assert find_vscode(path=os.pathsep.join([str(link / "bin"), str(real.parent)]), exclude=[work]) == [str(real)]
+    # 2. 8.3 の短い名前
+    short = _short_name(work)
+    monkeypatch.chdir(elsewhere)
+    if short != str(work):
+        kinds.append("short")
+        assert find_vscode(path=str(Path(short) / "bin"), exclude=[work]) is None
+    # 3. \\ で始まる形(\\?\C:\…・\\localhost\C$\…・共有のフォルダ)は一律に使わない
+    if os.name == "nt":
+        drive, rest = os.path.splitdrive(str(planted.parent))
+        forms = ["\\\\?\\" + str(planted.parent), f"\\\\localhost\\{drive[0]}$" + rest,
+                 "\\\\?\\" + str(real.parent)]
+    else:
+        forms = ["//" + str(planted.parent).lstrip("/"), "//" + str(real.parent).lstrip("/")]
+    kinds.append("unc")
+    for form in forms:
+        assert find_vscode(path=form, exclude=[work]) is None, form
+    # 4. code.cmd からたどる Code.exe(Windows)も、同じ検査をする
+    if os.name == "nt":
+        (work / "bin" / "code.exe").unlink()
+        (work / "bin" / "code.cmd").write_text("@echo off", encoding="utf-8")
+        (work / "Code.exe").write_bytes(b"")
+        target = link if kind else work
+        assert find_vscode(path=str(target / "bin"), exclude=[work]) is None
+        if short != str(work):
+            assert find_vscode(path=str(Path(short) / "bin"), exclude=[work]) is None
+    assert kinds, "別名の形を 1 つも確かめていない"
+
+
+def test_the_cwd_ban_does_not_hide_a_vs_code_under_the_home_folder(monkeypatch, tmp_path):
+    """Copilot の拡張は、子を家のフォルダで起こす。今のフォルダが家のフォルダでも、その下に入る利用者ごとの
+    VS Code は使える(家のフォルダそのものは禁じない)。"""
+    home = tmp_path / "home"
+    real = _fake_code(home / "AppData" / "Local" / "Programs" / "Microsoft VS Code")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.chdir(home)
+    assert find_vscode(path=str(real.parent)) == [str(real)]
+    # 家のフォルダでない今のフォルダは、これまでどおり禁じる
+    monkeypatch.chdir(home / "AppData")
+    assert find_vscode(path=str(real.parent)) is None
+
+
+def test_meaning_search_comes_back_when_the_index_changes_after_unavailable(tmp_path, monkeypatch):
+    """keyword だけの索引で開いた後に、埋め込みを足して作り直したら、サーバーは使い回されたままでも、
+    次に状態を読んだときに読み込みをやり直し、意味の検索を使えるようにする。"""
+    from context_foundation.indexer import build_index
+    cfg = load_config(write_config(tmp_path))
+    build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    monkeypatch.setenv("CF_TEST_EMBEDDER", "hash")
+    ui = start(load_config(find_config(None, start=tmp_path)))
+    try:
+        _, st = api(ui, "/api/status")
+        assert st["embedding"]["state"] == "unavailable" and st["modes"] == ["keyword"]
+        # 索引が替わらなければ、やり直さない
+        assert ui.state.retry_warm_up_if_index_changed() is False
+        time.sleep(0.05)
+        build_index(load_config(find_config(None, start=tmp_path)), progress=False, log=lambda s: None)
+        _, st = api(ui, "/api/status")
+        assert st["embedding"]["state"] in ("loading", "ready")
+        ui.state.warm_thread.join(60)
+        _, st = api(ui, "/api/status")
+        assert st["embedding"]["state"] == "ready" and "semantic" in st["modes"], st["embedding"]
+        _, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert r["mode"] == "semantic" and r["fallback"] is None
+    finally:
+        stop(ui)
+
+
+def test_a_request_line_that_cannot_be_split_is_400(ui, monkeypatch, capsys):
+    """GET http://[/api/status のような、分けられない要求行でも、応答なしで切らずに 400 を返す(記録も書ける)。"""
+    import socket
+
+    import context_foundation.webui as webui
+    monkeypatch.setattr(webui, "TRACE", True)
+    for method in ("GET", "POST", "HEAD"):
+        s = socket.create_connection(("127.0.0.1", ui.port), timeout=10)
+        try:
+            s.sendall(f"{method} http://[/api/status HTTP/1.1\r\nHost: 127.0.0.1:{ui.port}\r\n"
+                      f"X-CF-Token: {ui.token}\r\nContent-Length: 0\r\n\r\n".encode("ascii"))
+            got = b""
+            while not got.endswith(b"\r\n\r\n") and b"\r\n\r\n" not in got:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                got += chunk
+            assert got.startswith(b"HTTP/1.1 400"), (method, got[:80])
+        finally:
+            s.close()
+    err = capsys.readouterr().err
+    assert "trace GET ? 400" in err and ui.token not in err
+
+
+def test_an_index_with_a_broken_meta_is_503_everywhere(tmp_path, corpus_copy):
+    """meta の stats が JSON でない・欠けている索引は、search・status・open のどれも 503 no_index にそろえる
+    (問いの誤りの 400 や、サーバーの誤りの 500 にしない)。知らない source は、これまでどおり 400。"""
+    import sqlite3
+    from contextlib import closing
+
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus=corpus_copy))
+    build_index(cfg, use_embedding=False, progress=False, log=lambda s: None)
+    ui = start(load_config(find_config(None, start=ws)), warm=False)
+    try:
+        status, r = api(ui, "/api/search?q=buffer&mode=keyword&source=nope")
+        assert (status, r["error"]["code"]) == (400, "unknown_source")
+        for broken in ("not json", None):
+            with closing(sqlite3.connect(cfg.index_path)) as db:
+                if broken is None:
+                    db.execute("DELETE FROM meta WHERE key = 'stats'")
+                else:
+                    db.execute("UPDATE meta SET value = ? WHERE key = 'stats'", (broken,))
+                db.commit()
+            os.utime(cfg.index_path)
+            for path in ("/api/status", "/api/search?q=buffer&mode=keyword"):
+                status, r = api(ui, path)
+                assert (status, r["error"]["code"]) == (503, "no_index"), (broken, path, status, r)
+            status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
+            if broken is not None:              # meta が JSON でなければ、open も読めない(503)
+                assert (status, r["error"]["code"]) == (503, "no_index"), (broken, r)
+            else:                               # stats が欠けているだけなら、open は stats を使わないので開ける
+                assert status in (200, 503), r
+    finally:
+        stop(ui)
+
+
+def test_cross_site_requests_are_refused_even_with_the_token(ui):
+    """ほかのサイトから起こされた要求(Sec-Fetch-Site: cross-site)は、合言葉が合っていても受けない。最上位の遷移
+    (none)と、この画面の中から(same-origin)は通す。静的なファイルと favicon には CORP: same-origin を付ける。"""
+    status, _, _ = request(ui, "GET", f"/?t={ui.token}", headers={"Sec-Fetch-Site": "cross-site"})
+    assert status == 403
+    status, _, _ = request(ui, "GET", "/api/status", token=True, headers={"Sec-Fetch-Site": "cross-site"})
+    assert status == 403
+    status, _, _ = request(ui, "GET", "/app.js", headers={"Sec-Fetch-Site": "cross-site"})
+    assert status == 403
+    status, _, _ = request(ui, "GET", f"/?t={ui.token}",
+                           headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"})
+    assert status == 200
+    status, _ = api(ui, "/api/status", headers={"Sec-Fetch-Site": "same-origin"})
+    assert status == 200
+    for path in ("/app.js", "/app.css", "/i18n.js", "/favicon.ico"):
+        status, headers, _ = request(ui, "GET", path, headers={"Sec-Fetch-Site": "same-origin"})
+        assert status in (200, 204) and headers.get("cross-origin-resource-policy") == "same-origin", path

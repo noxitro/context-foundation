@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-foundation"
-version = "0.6.3"
+version = "0.7.0"
 description = "Retrieval-only search tool: find evidence passages in large codebases and design documents from natural-language questions."
 readme = "README.md"
 license = "MIT"
@@ -39,7 +39,7 @@ ctxf = "context_foundation.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-context_foundation = ["schemas/*.json", "glossary_ja.tsv"]
+context_foundation = ["schemas/*.json", "glossary_ja.tsv", "ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1d3557" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#142744" media="(prefers-color-scheme: dark)">
+<meta name="referrer" content="no-referrer">
+<meta name="cf-token" content="__CF_TOKEN__">
+<title>context-foundation</title>
+<link rel="stylesheet" href="app.css">
+<script src="i18n.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="band">
+  <h1 class="name" translate="no">context-foundation</h1>
+  <span class="ws" id="ws" translate="no"></span>
+  <p class="facts" id="facts"></p>
+  <p class="emb" id="emb"></p>
+  <p class="upd" id="upd" hidden></p>
+</header>
+<div class="bar">
+  <form class="find" id="find" role="search" data-i18n-label="searchRegion" novalidate>
+    <input class="q" id="q" type="text" name="q" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" autofocus aria-describedby="q-msg" data-i18n-label="queryLabel" data-i18n-ph="queryPlaceholder">
+    <button class="go" id="go" type="submit" data-i18n="search"></button>
+    <p class="q-msg" id="q-msg" hidden></p>
+  </form>
+  <div class="modes">
+    <div class="seg" id="modes" role="group" data-i18n-label="modeLabel"></div>
+    <p class="mode-why" id="mode-why" hidden></p>
+  </div>
+  <p class="count" id="count"></p>
+</div>
+<main class="work">
+  <section class="list" id="list" data-i18n-label="listLabel">
+    <div class="list-head">
+      <div class="filter" id="filter" role="group" data-i18n-label="filterLabel"></div>
+      <div class="cols" aria-hidden="true">
+        <span class="cols-rank" data-i18n="colRank"></span>
+        <span class="cols-label" data-i18n="colLabel"></span>
+        <span class="cols-pick">
+          <span data-i18n="colPlace"></span>
+          <span class="cols-how" data-i18n="colHow"></span>
+          <span class="cols-lc" data-i18n="colLines"></span>
+        </span>
+      </div>
+    </div>
+    <div class="list-body" id="list-body">
+      <div class="notes" id="notes"></div>
+      <div class="results" id="results"></div>
+      <div class="list-foot" id="list-foot"></div>
+    </div>
+  </section>
+  <section class="pv" id="pv" data-i18n-label="previewLabel"></section>
+</main>
+<footer class="foot" id="foot">
+  <p class="foot-hint" data-i18n="footHint"></p>
+  <div class="recent" id="recent" role="group" data-i18n-label="recentLabel"></div>
+</footer>
+<div class="vh" id="live" role="status" aria-live="polite"></div>
+<noscript><p class="noscript">This page needs JavaScript. / この画面には JavaScript が要ります。</p></noscript>
+</body>
+</html>

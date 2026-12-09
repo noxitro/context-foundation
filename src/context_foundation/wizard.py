@@ -3,6 +3,7 @@
   wizard setup   初回の用意の続き(埋め込みモデルが入っているかを知らせ、手元に置いたモデルのフォルダを尋ねる。取得はしない)
   wizard index   作業フォルダと検索したいフォルダを尋ねて、設定を作り、索引を作る
   wizard search  質問を尋ねて、結果を人が読む形で出す(繰り返す)
+  wizard ui      作業フォルダを尋ねて、検索の画面をブラウザーで開く(閉じるまで動く。Ctrl+C で止める)
   wizard eval    cases.jsonl を尋ねて、検索だけの手法の評価を回す
 """
 from __future__ import annotations
@@ -318,6 +319,25 @@ def wizard_search() -> int:
     return 0
 
 
+def wizard_ui() -> int:
+    from .store import IndexError_
+    from .webui import run
+
+    print("== context-foundation: 検索の画面を開く")
+    ws = _pick_workspace("")
+    cf_dir = ws / CONFIG_DIR_NAME
+    cfg_path = cf_dir / CONFIG_FILE_NAME
+    target = cfg_path if cfg_path.is_file() else cf_dir / INDEX_FILE_NAME
+    if not target.is_file():
+        print(f"索引がありません: {target}\n先に index.bat で索引を作ってください")
+        return 3
+    try:
+        return run(load_config(target))
+    except IndexError_ as e:
+        print(e)
+        return 3
+
+
 def wizard_eval() -> int:
     from argparse import Namespace
 
@@ -344,7 +364,7 @@ def wizard_eval() -> int:
 
 def main(args) -> int:
     try:
-        return {"setup": wizard_setup, "index": wizard_index, "search": wizard_search,
+        return {"setup": wizard_setup, "index": wizard_index, "search": wizard_search, "ui": wizard_ui,
                 "eval": wizard_eval}[args.action]()
     except ConfigError as e:
         print(e)

@@ -8,11 +8,12 @@
   ctxf references <親> [質問]   親フォルダの直下の索引を並べる(検索を取り次ぐツールが候補を絞る。--format json)
   ctxf eval --cases cases.jsonl 評価(keyword・semantic・hybrid を回して要約を書く。別に取った結果も並べる)
   ctxf serve                    読み取り専用の MCP サーバー(stdio)
+  ctxf ui                       人が使う検索の画面(手元だけの HTTP サーバー。ブラウザーで開く)
   ctxf validate --cases ...     cases.jsonl / results.jsonl の検査
   ctxf model download           埋め込みモデルを取得する
   ctxf model use <フォルダ>     手元に置いた埋め込みモデルを使う(利用者ごとの設定に覚える)
   ctxf copilot register         Copilot CLI・アプリへの登録(unregister で解除)
-  ctxf wizard index|search|eval .bat から呼ぶ、対話の形
+  ctxf wizard index|search|ui|eval .bat から呼ぶ、対話の形
 """
 from __future__ import annotations
 
@@ -106,7 +107,9 @@ def cmd_index(args) -> int:
         for source in cfg.sources:
             source.exclude = args.exclude
     if args.model_dir is not None:
-        cfg.embedding.model_dir = args.model_dir
+        # コマンドで渡したフォルダは、今のフォルダから数える(設定に書いた相対のフォルダは、作業フォルダから数える
+        # ので、絶対パスにしてから入れる)
+        cfg.embedding.model_dir = os.path.abspath(os.path.expanduser(args.model_dir)) if args.model_dir else ""
     if args.auto_update is not None:
         cfg.index.auto_update = args.auto_update
     if args.settings:
@@ -776,6 +779,34 @@ def cmd_serve(args) -> int:
     return serve(config=args.config)
 
 
+def cmd_ui(args) -> int:
+    """人が使う検索の画面(webui.py)。索引が無ければ、search と同じく 3 で終わる。"""
+    from .store import IndexError_
+    from .webui import run
+
+    if args.port < 0 or args.port > 65535:
+        sys.stderr.write("--port は 0〜65535 です(0 なら空いている番号)\n")
+        return EXIT_USAGE
+    if args.idle_minutes < 0:
+        sys.stderr.write("--idle-minutes は 0 以上です(0 なら使わなくても終わらない)\n")
+        return EXIT_USAGE
+    path = find_config(args.config)
+    if path is None:
+        sys.stderr.write("索引(.cf/index.db)が見つかりません。作業フォルダで "
+                         f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` を実行するか、"
+                         "--config で場所を指定してください\n")
+        return EXIT_NO_INDEX
+    try:
+        return run(load_config(path), port=args.port, as_json=args.json, open_browser=not args.no_open,
+                   idle_minutes=args.idle_minutes, parent_pid=args.parent_pid)
+    except IndexError_ as e:
+        sys.stderr.write(f"{e}\n")
+        return EXIT_NO_INDEX
+    except OSError as e:                 # 番号が使われているなど
+        sys.stderr.write(f"検索の画面のサーバーを起動できませんでした: {e}\n")
+        return 1
+
+
 def cmd_copilot(args) -> int:
     from .copilot_reg import main as copilot_main
     return copilot_main(args)
@@ -911,6 +942,18 @@ def build_parser() -> argparse.ArgumentParser:
     common(p)
     p.set_defaults(func=cmd_serve)
 
+    p = sub.add_parser("ui", help="人が使う検索の画面(127.0.0.1 だけの HTTP サーバー。モデルは呼ばない)",
+                       allow_abbrev=False)
+    common(p)
+    p.add_argument("--port", type=int, default=0, help="待ち受ける番号(既定 0: 空いている番号)")
+    p.add_argument("--no-open", action="store_true", help="ブラウザーを開かない")
+    p.add_argument("--json", action="store_true",
+                   help='用意ができたら、標準出力に 1 行の JSON {"url", "port", "pid"} を書く(拡張が読む)')
+    p.add_argument("--idle-minutes", type=float, default=30.0,
+                   help="この分数のあいだ使われなければ終わる(既定 30。0 なら終わらない)")
+    p.add_argument("--parent-pid", type=int, help="このプロセスが終わったら、一緒に終わる")
+    p.set_defaults(func=cmd_ui)
+
     p = sub.add_parser("model", help="埋め込みモデルの取得と確認", allow_abbrev=False)
     common(p)
     p.add_argument("action", choices=("download", "info", "use", "forget"),
@@ -929,7 +972,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_copilot)
 
     p = sub.add_parser("wizard", help=".bat から呼ぶ、対話の形", allow_abbrev=False)
-    p.add_argument("action", choices=("setup", "index", "search", "eval"))
+    p.add_argument("action", choices=("setup", "index", "search", "ui", "eval"))
     p.set_defaults(func=cmd_wizard)
     return ap
 

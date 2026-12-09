@@ -1,0 +1,1589 @@
+// 検索の画面(ctxf ui)。API は webui.py の先頭の説明のとおり。データ(本文・パス・質問)は、すべて文字として入れる
+// (textContent とテキストのノード。innerHTML は使わない)。
+"use strict";
+
+(function () {
+  const DICT = self.CF_I18N;
+  const LANG = pickLang();
+  const TEXT = DICT[LANG];
+  const NF = new Intl.NumberFormat(LANG === "ja" ? "ja-JP" : "en-US");
+  const MODES = ["hybrid", "keyword", "semantic"];
+  const PALETTE = 8;            // 枠の色の数(app.css の .c0〜.c7)
+  const POLL_MS = 2000;
+  const NARROW = "(max-width: 759.98px)";
+  const RECENT_KEY = "cf.recent";
+  const RECENT_MAX = 8;
+  const EXCERPT_LINES = 4;
+
+  const S = {
+    token: "",
+    status: null,
+    mode: "hybrid",
+    modePicked: false,          // 利用者が方法を選んだ(選ぶまでは、使えるようになったら既定に戻す)
+    sourceIds: [],
+    active: new Set(),
+    colour: new Map(),
+    q: "",
+    topK: 20,
+    resp: null,
+    items: [],
+    sel: -1,
+    seq: 0,
+    busyTimer: 0,
+    recent: [],
+    memRecent: [],
+    dead: null,                 // "gone"(サーバーが終わった) | "forbidden"(合言葉が合わない)
+    pollTimer: 0,
+    wasUpdating: false,
+    offer: null,                // "ready"(意味の検索が使えるようになった) | "updated"(索引を更新した)
+    err: null,
+    wide: true,
+    flashTimer: 0,
+    toldUnavailable: null,      // 意味の検索が使えず keyword で引いたと知らせた結果(知らせるのは 1 度だけ)
+  };
+
+  // ---- 言葉
+
+  function pickLang() {
+    let first = "";
+    try {
+      first = (navigator.languages && navigator.languages[0]) || navigator.language || "";
+    } catch (e) {
+      first = "";
+    }
+    return String(first).toLowerCase().startsWith("ja") ? "ja" : "en";
+  }
+
+  function t(key, vars) {
+    let s = Object.prototype.hasOwnProperty.call(TEXT, key) ? TEXT[key] : null;
+    if (s === null) {
+      console.error("context-foundation: no text for " + key);
+      s = key;
+    }
+    if (vars) s = s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+    return s;
+  }
+
+  // 文の {名前} を、値の要素(数は .num)に置き換えて node に入れる
+  function fill(node, key, vars) {
+    node.replaceChildren();
+    const parts = t(key).split(/(\{\w+\})/);
+    for (const part of parts) {
+      const m = /^\{(\w+)\}$/.exec(part);
+      if (m && vars && m[1] in vars) {
+        const v = vars[m[1]];
+        if (v instanceof Node) node.append(v);
+        else node.append(el("span", typeof v === "number" ? "num" : "val", typeof v === "number" ? NF.format(v) : String(v)));
+      } else if (part) {
+        node.append(document.createTextNode(part));
+      }
+    }
+    return node;
+  }
+
+  // ---- DOM の小道具
+
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+
+  function button(cls, text) {
+    const b = el("button", cls, text);
+    b.type = "button";
+    return b;
+  }
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const ICONS = {
+    stale: ["M12 3.8 2.8 19.8h18.4L12 3.8z", "M12 10v4.4", "M12 17.2v.1"],
+    missing: ["M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z", "M6 6l12 12"],
+    copy: ["M9.5 8h9A1.5 1.5 0 0 1 20 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 8 18.5v-9A1.5 1.5 0 0 1 9.5 8z",
+      "M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"],
+    open: ["M14 4h6v6", "M20 4l-9 9", "M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"],
+    info: ["M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z", "M12 11v5", "M12 7.9v.1"],
+    power: ["M12 3.5v8", "M6.6 6.9a7.6 7.6 0 1 0 10.8 0"],
+    check: ["M5 12.5l4.5 4.5L19 7.5"],
+    error: ["M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z", "M12 7.5v5.5", "M12 16.2v.1"],
+  };
+
+  function icon(name) {
+    const s = document.createElementNS(SVG_NS, "svg");
+    s.setAttribute("viewBox", "0 0 24 24");
+    s.setAttribute("aria-hidden", "true");
+    s.setAttribute("focusable", "false");
+    s.setAttribute("class", "ico");
+    for (const d of ICONS[name]) {
+      const p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", d);
+      s.append(p);
+    }
+    return s;
+  }
+
+  function announce(msg) {
+    const live = $("live");
+    live.textContent = "";
+    setTimeout(() => { live.textContent = msg; }, 40);
+  }
+
+  function isTextField(n) {
+    return !!n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.isContentEditable);
+  }
+
+  // focus が描き直しで消えた(body に落ちた)か
+  function focusLost() {
+    const a = document.activeElement;
+    return !a || a === document.body || !a.isConnected;
+  }
+
+  // 描き直すときに、box の中で focus のあったボタンを、描いた後の同じ役のボタンに戻す
+  // (状態を 2 秒ごとに読み直す間も、押そうとしていたボタンから focus が外れないように)
+  function focusKey(n) {
+    if (!n || !n.dataset) return "";
+    const d = n.dataset;
+    return [n.tagName, n.className, d.act || "", d.mode || "", d.q || "", d.source || "", d.all || ""].join("\u0001");
+  }
+
+  function keepFocus(box, draw) {
+    const a = document.activeElement;
+    const key = a && box.contains(a) ? focusKey(a) : "";
+    draw();
+    if (!key || !focusLost()) return;
+    const again = Array.from(box.querySelectorAll("button, [tabindex]")).find((n) => focusKey(n) === key && !n.disabled);
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  // ---- 通信
+
+  class ApiErr extends Error {
+    constructor(code, status, message) {
+      super(code);
+      this.code = code;
+      this.status = status;
+      this.serverMessage = message || "";
+    }
+  }
+
+  async function api(path, opts) {
+    const o = opts || {};
+    const headers = Object.assign({ "X-CF-Token": S.token }, o.headers || {});
+    let r;
+    try {
+      r = await fetch(path, { method: o.method || "GET", headers, body: o.body, cache: "no-store", credentials: "same-origin" });
+    } catch (e) {
+      throw new ApiErr("network", 0);
+    }
+    let body = null;
+    try {
+      body = await r.json();
+    } catch (e) {
+      body = null;
+    }
+    if (!r.ok) {
+      const err = body && body.error ? body.error : {};
+      throw new ApiErr(err.code || (r.status === 403 ? "forbidden" : "http"), r.status, err.message);
+    }
+    if (body === null) throw new ApiErr("bad_response", r.status);
+    return body;
+  }
+
+  // 問いの長さの上限(サーバーが知らせる値。読む前は、サーバーの既定)
+  function maxQueryBytes() {
+    const n = S.status && Number(S.status.max_query_bytes);
+    return n > 0 ? n : 8192;
+  }
+
+  function errorText(e) {
+    const key = "err_" + e.code;
+    if (Object.prototype.hasOwnProperty.call(TEXT, key)) return t(key, { max: NF.format(maxQueryBytes()) });
+    if (LANG === "ja" && e.serverMessage) return e.serverMessage;
+    return t("err_http", { status: e.status || "?" });
+  }
+
+  // 通信が切れた・合言葉が違う → 画面を閉じた状態にする。ほかは、そのわけを出す
+  function handleFail(e) {
+    if (e.code === "network") return goDead("gone");
+    if (e.status === 403) return goDead("forbidden");
+    S.err = errorText(e);
+    renderNotes();
+    announce(S.err);
+  }
+
+  // ---- 状態(/api/status)
+
+  async function loadStatus(first) {
+    let st;
+    try {
+      st = await api("/api/status");
+    } catch (e) {
+      handleFail(e);
+      return false;
+    }
+    const wasDead = !!S.dead;
+    if (S.dead) revive();
+    const prev = S.status;
+    S.status = st;
+    setupSources(st);
+    const usable = st.modes || ["keyword"];
+    if (!S.modePicked || !usable.includes(S.mode)) {
+      S.mode = usable.includes(st.default_mode) ? st.default_mode : (usable.includes("hybrid") ? "hybrid" : "keyword");
+      if (S.modePicked && !usable.includes(S.mode)) S.modePicked = false;
+    }
+    const updating = isUpdating(st);
+    if (prev && !first) {
+      const becameReady = prev.embedding.state !== "ready" && st.embedding.state === "ready";
+      if (S.wasUpdating && !updating && S.resp) S.offer = "updated";
+      if (becameReady && S.resp && S.resp.mode !== S.mode) S.offer = "ready";    // 方法が替わるほうを先に知らせる
+    }
+    S.wasUpdating = updating;
+    renderBand();
+    renderModes();
+    if (first && !S.resp) renderResults();
+    renderNotes();
+    if (S.resp) renderListFoot();
+    // つなぎ直せたら(押した「つなぎ直す」は消えている)、検索欄に戻す
+    if (wasDead && focusLost()) focusQuery();
+    schedulePoll();
+    return true;
+  }
+
+  function isUpdating(st) {
+    return !!(st && st.auto_update && st.auto_update.state === "running");
+  }
+
+  // 埋め込みの読み込み中と、索引の更新中だけ、静かに見に行く(落ち着いたら止める。止めないと、使われない時間で
+  // サーバーが終わらなくなる)
+  function schedulePoll() {
+    clearTimeout(S.pollTimer);
+    const st = S.status;
+    if (S.dead || !st) return;
+    if (st.embedding.state === "loading" || isUpdating(st)) {
+      S.pollTimer = setTimeout(() => loadStatus(false), POLL_MS);
+    }
+  }
+
+  function setupSources(st) {
+    const ids = ((st.index && st.index.sources) || []).map((s) => s.id);
+    const same = ids.length === S.sourceIds.length && ids.every((id, i) => id === S.sourceIds[i]);
+    if (same) return;
+    S.sourceIds = ids;
+    S.colour.clear();
+    ids.forEach((id, i) => S.colour.set(id, i % PALETTE));
+    const kept = ids.filter((id) => S.active.has(id));
+    S.active = new Set(kept.length ? kept : ids);
+    renderFilter();
+  }
+
+  function colourClass(source) {
+    if (!S.colour.has(source)) S.colour.set(source, S.colour.size % PALETTE);
+    return "c" + S.colour.get(source);
+  }
+
+  // ---- 帯(名前・作業フォルダ・索引の状態)
+
+  function renderBand() {
+    const st = S.status;
+    if (!st) return;
+    const ws = $("ws");
+    ws.textContent = st.workspace.name;
+    ws.title = st.workspace.path;
+    const idx = st.index || {};
+    const facts = $("facts");
+    fill(facts, "facts", {
+      files: idx.files || 0,
+      passages: idx.passages || 0,
+      built: el("span", "num", formatTime(idx.created_at)),
+    });
+    if (idx.snapshot) facts.append(document.createTextNode(t("factsSnapshot")));
+    const emb = $("emb");
+    emb.replaceChildren();
+    if (S.dead) {
+      emb.className = "emb is-closed";
+      emb.append(icon("power"), el("span", null, t("embClosed")));
+    } else {
+      const state = st.embedding.state;
+      emb.className = "emb is-" + state;
+      emb.append(el("span", "emb-k", t("embLabel")), el("b", null, t("emb_" + state)));
+      emb.title = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
+    }
+    const upd = $("upd");
+    if (isUpdating(st) && !S.dead) {
+      upd.hidden = false;
+      const line = LANG === "ja" && st.auto_update_text ? st.auto_update_text.split("\n")[0] : t("updating");
+      upd.replaceChildren(icon("info"), el("span", null, line));
+    } else {
+      upd.hidden = true;
+      upd.replaceChildren();
+    }
+  }
+
+  function formatTime(iso) {
+    if (!iso) return "—";
+    const fixed = String(iso).replace(/([+-]\d{2})(\d{2})$/, "$1:$2");
+    const d = new Date(fixed);
+    if (isNaN(d.getTime())) return String(iso);
+    const now = new Date();
+    const opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false };
+    if (d.getFullYear() !== now.getFullYear()) opts.year = "numeric";
+    return new Intl.DateTimeFormat(LANG === "ja" ? "ja-JP" : "en-US", opts).format(d);
+  }
+
+  // ---- 方法の切り替え
+
+  function renderModes() {
+    const box = $("modes");
+    const st = S.status;
+    const usable = st ? st.modes : MODES;       // 状態を読む前は、どれも使えないとは書かない
+    // ボタンは初めの 1 回だけ作り、あとは属性だけを替える(読み込み中は 2 秒ごとに呼ばれる。作り直すと、
+    // 押そうとしていたボタンから focus が外れる)
+    if (box.childElementCount !== MODES.length) {
+      box.replaceChildren();
+      for (const m of MODES) {
+        const b = button("seg-b", m);
+        b.dataset.mode = m;
+        b.translate = false;
+        b.title = t("modeTip_" + m);
+        box.append(b);
+      }
+    }
+    for (const b of box.children) {
+      const m = b.dataset.mode;
+      b.setAttribute("aria-pressed", String(m === S.mode));
+      if (usable.includes(m)) {
+        b.removeAttribute("aria-disabled");
+        b.removeAttribute("aria-describedby");
+      } else {
+        b.setAttribute("aria-disabled", "true");
+        b.setAttribute("aria-describedby", "mode-why");
+      }
+      b.disabled = !!S.dead;
+    }
+    const why = $("mode-why");
+    const off = MODES.filter((m) => !usable.includes(m));
+    if (st && off.length) {
+      why.hidden = false;
+      const state = st.embedding.state;
+      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.join("・") });
+      if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
+      why.textContent = text;
+    } else {
+      why.hidden = true;
+      why.textContent = "";
+    }
+  }
+
+  // focusAfter: 結果の中のボタン(「〜で引く」)から選んだとき。押したボタンは描き直しで消えるので、結果に移す
+  function pickMode(m, focusAfter) {
+    const usable = S.status ? S.status.modes : ["keyword"];
+    if (!usable.includes(m)) {
+      announce($("mode-why").textContent || t("modeWhyUnavailable", { modes: m }));
+      return;
+    }
+    if (m === S.mode && S.modePicked) return;
+    S.mode = m;
+    S.modePicked = true;
+    renderModes();
+    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+  }
+
+  // ---- フォルダの絞り込み(枠の色の凡例を兼ねる)
+
+  function renderFilter() {
+    const box = $("filter");
+    box.replaceChildren(el("span", "filter-k", t("filterLabel")));
+    const sources = (S.status && S.status.index.sources) || [];
+    const single = sources.length < 2;
+    for (const s of sources) {
+      const on = S.active.has(s.id);
+      const item = single ? el("span", "filt is-legend " + colourClass(s.id)) : button("filt " + colourClass(s.id));
+      const name = el("span", "filt-n", s.id);
+      name.translate = false;
+      item.append(el("span", "sw"), name, el("span", "filt-c num", NF.format(s.files || 0)));
+      item.title = t("filterTip", { folder: s.folder || s.root || s.id, files: NF.format(s.files || 0) });
+      if (!single) {
+        item.dataset.source = s.id;
+        item.setAttribute("aria-pressed", String(on));
+        item.prepend(icon("check"));
+        if (S.dead) item.disabled = true;
+      }
+      box.append(item);
+    }
+    if (!single && S.active.size < sources.length) {
+      const all = button("filt-all", t("filterAll"));
+      all.dataset.all = "1";
+      if (S.dead) all.disabled = true;
+      box.append(all);
+    }
+  }
+
+  function toggleSource(id) {
+    if (S.active.has(id)) {
+      if (S.active.size === 1) {
+        announce(t("filterKeepOne"));
+        return;
+      }
+      S.active.delete(id);
+    } else {
+      S.active.add(id);
+    }
+    afterFilter(id);
+  }
+
+  function allSources() {
+    const fromFilter = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest("#filter"));
+    S.active = new Set(S.sourceIds);
+    // 結果の中の「すべてのフォルダ」から押したときは、押したボタンが消えるので、引いた後に結果へ移す
+    afterFilter(fromFilter ? S.sourceIds[0] : null, !fromFilter);
+  }
+
+  // 絞り込みを替えたら描き直す(押したボタンに、focus を戻す)
+  function afterFilter(focusId, focusAfter) {
+    renderFilter();
+    if (focusId) {
+      const again = $("filter").querySelector('[data-source="' + CSS.escape(focusId) + '"]');
+      if (again) again.focus();
+    }
+    announce(t("filterNow", { list: Array.from(S.active).join(", ") }));
+    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+  }
+
+  function filtered() {
+    return S.active.size < S.sourceIds.length;
+  }
+
+  // ---- 検索
+
+  async function search(raw, opts) {
+    const o = opts || {};
+    const q = String(raw || "").trim();
+    if (!q) {
+      $("q").focus();
+      queryMsg(t("needQuery"));
+      return;
+    }
+    queryMsg("");
+    if (S.dead) return;
+    const st = S.status;
+    if (new TextEncoder().encode(q).length > maxQueryBytes()) {
+      S.err = t("err_query_too_long", { max: NF.format(maxQueryBytes()) });
+      renderNotes();
+      announce(S.err);
+      return;
+    }
+    const topK = o.topK || (st ? st.top_k.default : 20);
+    const params = new URLSearchParams({ q, mode: S.mode, top_k: String(topK) });
+    if (filtered()) for (const id of S.active) params.append("source", id);
+    const seq = ++S.seq;
+    setBusy(true);
+    let r;
+    try {
+      r = await api("/api/search?" + params.toString());
+    } catch (e) {
+      if (seq !== S.seq) return;
+      setBusy(false);
+      handleFail(e);
+      return;
+    }
+    if (seq !== S.seq) return;
+    setBusy(false);
+    const before = o.keepSel && S.sel >= 0 ? S.sel : 0;
+    const had = S.items.length;
+    S.q = q;
+    S.resp = r;
+    S.topK = topK;
+    S.items = Array.isArray(r.passages) ? r.passages : [];
+    S.sel = S.items.length ? Math.min(before, S.items.length - 1) : -1;
+    S.err = null;
+    S.offer = null;
+    if ($("q").value.trim() !== q) $("q").value = q;
+    remember(q);
+    setHash(q);
+    renderAll();
+    if (S.items.length) {
+      const p = S.items[0];
+      announce(t("announceResults", { n: NF.format(S.items.length), first: p.source + " " + p.path + " " + rangeText(p) }));
+    } else {
+      announce(t("zeroTitle", { q }));
+    }
+    if (o.more && S.items.length > had) {
+      focusRow(had);                                   // もっと見る: 足された 1 件目へ
+    } else if (o.focusAfter || focusLost()) {
+      // 押したボタン(最近の問い・言い換え・引き直す・〜で引く)は描き直しで消える。1 位の行か、検索欄へ
+      if (S.sel >= 0) focusRow(S.sel);
+      else $("q").focus();
+    }
+    // 新しく引いたときは、結果の列を頭から見せる(前の問いで下まで送ってあっても)。狭い幅では、結果の頭を画面に
+    // 入れる(1 位の行に focus を移した後に送る。先に送ると、行へ送り直されて頭がずれる)
+    if (!o.keepSel) showListTop();
+  }
+
+  function showListTop() {
+    $("list-body").scrollTop = 0;
+    if (S.wide) return;
+    const top = $("list").getBoundingClientRect().top;
+    if (top < 0 || top > window.innerHeight - 80) $("list").scrollIntoView({ block: "start" });
+  }
+
+  // 検索欄の下に出す短い知らせ(空の問いなど)。空の文字で消す
+  function queryMsg(text) {
+    const m = $("q-msg");
+    m.textContent = text;
+    m.hidden = !text;
+    if (text) announce(text);
+  }
+
+  function setBusy(on) {
+    clearTimeout(S.busyTimer);
+    const list = $("list");
+    list.setAttribute("aria-busy", String(on));
+    $("go").disabled = on || !!S.dead;
+    if (on) {
+      S.busyTimer = setTimeout(() => {
+        list.classList.add("is-busy");
+        fill($("count"), "searching");
+      }, 120);
+    } else {
+      list.classList.remove("is-busy");
+    }
+  }
+
+  function setHash(q) {
+    try {
+      // 選んだ方法と、絞り込んだフォルダも残す(読み込み直したとき、同じ形で引けるように)。既定のままなら
+      // #q= だけ(拡張が開く URL と同じ形)
+      const mode = S.modePicked ? "&mode=" + encodeURIComponent(S.mode) : "";
+      const src = filtered() ? Array.from(S.active).map((id) => "&source=" + encodeURIComponent(id)).join("") : "";
+      history.replaceState(null, "", location.pathname + location.search + "#q=" + encodeURIComponent(q) + mode + src);
+    } catch (e) {
+      // iframe などで履歴を書けないときは、URL を替えない(検索は続ける)
+    }
+  }
+
+  function hashParam(name) {
+    const h = location.hash.replace(/^#/, "");
+    if (!h) return "";
+    try {
+      return new URLSearchParams(h).get(name) || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function hashQuery() {
+    return hashParam("q");
+  }
+
+  // #...&source=A&source=B のような絞り込み。索引にあるフォルダだけを使う(1 つも無ければ、すべて)。
+  // 替わったら true
+  function applyHashSources() {
+    let wanted = [];
+    try {
+      wanted = new URLSearchParams(location.hash.replace(/^#/, "")).getAll("source");
+    } catch (e) {
+      wanted = [];
+    }
+    const known = wanted.filter((id) => S.sourceIds.includes(id));
+    const next = known.length ? new Set(known) : new Set(S.sourceIds);
+    const same = next.size === S.active.size && Array.from(next).every((id) => S.active.has(id));
+    if (same) return false;
+    S.active = next;
+    renderFilter();
+    return true;
+  }
+
+  // #...&mode=keyword のような方法の指定。今 使える方法なら、それを選んだことにする
+  function applyHashMode() {
+    const m = hashParam("mode");
+    const usable = S.status ? S.status.modes : ["keyword"];
+    if (!MODES.includes(m) || !usable.includes(m) || (m === S.mode && S.modePicked)) return;
+    S.mode = m;
+    S.modePicked = true;
+    renderModes();
+  }
+
+  // ---- 最近の問い(このセッションの間だけ)
+
+  function loadRecent() {
+    try {
+      const raw = sessionStorage.getItem(RECENT_KEY);
+      const list = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(list)) return list.filter((x) => typeof x === "string").slice(0, RECENT_MAX);
+    } catch (e) {
+      // 使えない(iframe の制限など)ときは、この画面の中だけで覚える
+    }
+    return S.memRecent.slice();
+  }
+
+  function remember(q) {
+    S.recent = [q].concat(S.recent.filter((x) => x !== q)).slice(0, RECENT_MAX);
+    S.memRecent = S.recent.slice();
+    try {
+      sessionStorage.setItem(RECENT_KEY, JSON.stringify(S.recent));
+    } catch (e) {
+      // 覚えておけなくても、この画面の中では使える
+    }
+    renderRecent();
+  }
+
+  function renderRecent() {
+    const box = $("recent");
+    keepFocus(box, () => {
+      box.replaceChildren();
+      $("foot").classList.toggle("has-recent", S.recent.length > 0);
+      if (!S.recent.length) return;
+      box.append(el("span", "recent-k", t("recentLabel")));
+      for (const q of S.recent) {
+        const b = button("rq", q);
+        b.dataset.q = q;
+        b.title = q;
+        if (q === S.q) b.setAttribute("aria-current", "true");
+        if (S.dead) b.disabled = true;
+        box.append(b);
+      }
+    });
+    box.scrollLeft = 0;                      // 新しい問いは左の端に入るので、左から見せる
+    recentEdge();
+  }
+
+  // 最近の問いが横にはみ出すとき、続きがあることを、端を薄くして見せる(右端まで送ったら消す)
+  function recentEdge() {
+    const box = $("recent");
+    const more = box.scrollWidth - box.clientWidth - box.scrollLeft > 2;
+    box.classList.toggle("is-more", more);
+  }
+
+  // ---- 結果を描く
+
+  function renderAll() {
+    renderCount();
+    renderNotes();
+    renderResults();
+    renderListFoot();
+    renderRecent();
+  }
+
+  function renderCount() {
+    const c = $("count");
+    if (!S.resp) {
+      c.replaceChildren();
+      return;
+    }
+    const ms = Number(S.resp.elapsed_ms) || 0;
+    const secs = ms / 1000;
+    fill(c, "countLine", {
+      n: S.items.length,
+      time: el("span", "num", secs < 0.01 ? secs.toFixed(3) : secs.toFixed(2)),
+    });
+  }
+
+  function degradedReason() {
+    const r = S.resp;
+    if (!r) return null;
+    if (r.fallback) return r.fallback.reason;
+    const st = S.status;
+    if (st && r.mode === "keyword" && !S.modePicked && st.default_mode !== "keyword" && st.embedding.state !== "ready") {
+      return st.embedding.state;
+    }
+    return null;
+  }
+
+  function note(kind, iconName, textNode, action) {
+    const n = el("div", "note is-" + kind);
+    const body = el("p", "note-t");
+    if (typeof textNode === "string") body.textContent = textNode;
+    else body.append(textNode);
+    n.append(icon(iconName), body);
+    if (action) n.append(action);
+    return n;
+  }
+
+  function renderNotes() {
+    const box = $("notes");
+    keepFocus(box, () => drawNotes(box));
+  }
+
+  function drawNotes(box) {
+    box.replaceChildren();
+    if (S.dead) {
+      box.append(closedPanel());
+      return;
+    }
+    if (S.err) box.append(note("error", "error", S.err));
+    const r = S.resp;
+    if (S.offer && S.q) {
+      const b = button("btn sm", t("rerun"));
+      b.dataset.act = "rerun";
+      box.append(note("info", "info", t(S.offer === "ready" ? "offerReady" : "offerUpdated", { mode: S.mode }), b));
+    }
+    if (!r) return;
+    // 意味の検索が使えない(unavailable)ことは、方法の下(mode-why)に出ている。代わりに keyword で引いた知らせは、
+    // 初めて代わったときの結果にだけ出す(読み込み中(loading)は、待てば使えるので、毎回出す)
+    let reason = degradedReason();
+    if (reason === "unavailable") {
+      if (!S.toldUnavailable) S.toldUnavailable = r;
+      if (S.toldUnavailable !== r) reason = null;
+    }
+    if (reason) {
+      const from = (r.fallback && r.fallback.from) || (S.status && S.status.default_mode) || "hybrid";
+      box.append(note("warn", "info", t(reason === "loading" ? "fbLoading" : "fbUnavailable", { from })));
+    }
+    if (Array.isArray(r.added_terms) && r.added_terms.length) {
+      box.append(note("info", "info", t("addedTerms", { terms: r.added_terms.join(", ") })));
+    }
+    const stale = S.items.filter((p) => p.stale).length;
+    if (stale) box.append(note("warn", "stale", t("staleSome", { n: NF.format(stale) })));
+  }
+
+  function closedPanel() {
+    const p = el("div", "closed");
+    p.append(icon("power"));
+    const body = el("div", "closed-b");
+    body.append(el("h2", "closed-h", t(S.dead === "gone" ? "deadGoneTitle" : "deadTokenTitle")));
+    body.append(el("p", null, t(S.dead === "gone" ? "deadGoneBody" : "deadTokenBody")));
+    const how = el("p", "closed-how");
+    fill(how, "deadHow", { a: el("code", null, "/context-find"), b: el("code", null, "ctxf ui") });
+    body.append(how);
+    const retry = button("btn sm", t("retry"));
+    retry.dataset.act = "retry";
+    body.append(retry);
+    p.append(body);
+    return p;
+  }
+
+  function sameFile(a, b) {
+    return a.source === b.source && a.path === b.path;
+  }
+
+  // 列の見出し(順位・請求記号・…)は、行があるときだけ出す(はじめ・0 件・閉じた状態では出さない)
+  function renderCols() {
+    $("list").classList.toggle("no-cols", !S.items.length || !!S.dead);
+  }
+
+  function renderResults() {
+    const box = $("results");
+    box.replaceChildren();
+    renderCols();
+    if (!S.resp) {
+      box.append(emptyState());
+      renderPreview();
+      return;
+    }
+    if (!S.items.length) {
+      box.append(zeroState());
+      renderPreview();
+      return;
+    }
+    const ul = el("ul", "shelves");
+    ul.setAttribute("aria-label", t("resultsLabel", { n: NF.format(S.items.length) }));
+    let i = 0;
+    while (i < S.items.length) {
+      let j = i + 1;
+      while (j < S.items.length && sameFile(S.items[j], S.items[i])) j++;
+      ul.append(shelf(i, j));
+      i = j;
+    }
+    box.append(ul);
+    renderSelection();
+  }
+
+  function dirOf(path) {
+    const k = path.lastIndexOf("/");
+    return k < 0 ? "" : path.slice(0, k + 1);
+  }
+
+  function baseOf(path) {
+    const k = path.lastIndexOf("/");
+    return k < 0 ? path : path.slice(k + 1);
+  }
+
+  function shelf(from, to) {
+    const many = to - from > 1;
+    const li = el("li", many ? "shelf is-many" : "shelf");
+    const first = S.items[from];
+    if (many) {
+      const head = el("p", "shelf-h");
+      const dir = el("span", "shelf-dir", first.source + "/" + dirOf(first.path));
+      dir.translate = false;
+      head.append(dir,
+        el("span", "shelf-n", t("shelfCount", { n: NF.format(to - from) })));
+      li.append(head);
+    }
+    const ol = el("ol", "rows");
+    ol.start = first.rank || from + 1;
+    for (let k = from; k < to; k++) ol.append(row(k, many));
+    li.append(ol);
+    return li;
+  }
+
+  function lineCount(p) {
+    return Math.max(1, (p.end_line || p.start_line) - p.start_line + 1);
+  }
+
+  function rangeText(p) {
+    return p.end_line && p.end_line !== p.start_line ? p.start_line + "–" + p.end_line : String(p.start_line);
+  }
+
+  function howText(p) {
+    const r = p.ranks || {};
+    const k = r.keyword !== null && r.keyword !== undefined;
+    const s = r.semantic !== null && r.semantic !== undefined;
+    if (k && s) return t("howBoth");
+    if (s) return t("howSemantic");
+    if (k) return t("howKeyword");
+    return "—";
+  }
+
+  function sigText(p) {
+    if (p.signature) return p.signature;
+    const line = String(p.text || "").split("\n").find((x) => x.trim());
+    return line ? line.trim() : baseOf(p.path);
+  }
+
+  function flags(p) {
+    const out = [];
+    if (p.missing) {
+      const f = el("span", "flag is-missing");
+      f.append(icon("missing"), el("span", null, t("flagMissing")));
+      out.push(f);
+    } else if (p.stale) {
+      const f = el("span", "flag is-stale");
+      f.append(icon("stale"), el("span", null, t("flagStale")));
+      out.push(f);
+    }
+    return out;
+  }
+
+  function labelButton(p, size) {
+    const b = button("cn cn-" + size + " " + colourClass(p.source));
+    // 行の範囲の桁が多いときは、字を小さくして、切らずに収める(fit1〜fit4。app.css)
+    const range = rangeText(p);
+    const fit = range.length <= 8 ? "" : range.length <= 10 ? " fit1" : range.length <= 12 ? " fit2" : range.length <= 14 ? " fit3" : " fit4";
+    b.append(el("span", "t1", p.source), el("span", "t2", baseOf(p.path)), el("span", "t3" + fit, range));
+    b.translate = false;
+    const loc = locationOf(p);
+    b.title = t("labelTip", { loc });
+    b.setAttribute("aria-label", t("labelAria", { loc }));
+    b.dataset.act = "copy";
+    return b;
+  }
+
+  function row(i, inShelf) {
+    const p = S.items[i];
+    const li = el("li", "row");
+    li.dataset.i = String(i);
+    const rank = el("span", "rank", NF.format(p.rank || i + 1));
+    rank.setAttribute("aria-hidden", "true");
+    const cn = labelButton(p, "row");
+    cn.tabIndex = -1;
+    const pick = button("pick");
+    pick.id = "r" + i;
+    pick.dataset.act = "pick";
+    pick.tabIndex = -1;
+    const sig = el("span", "sig");
+    const sigT = el("code", "sig-t", sigText(p));
+    sigT.title = sigText(p);                // 切れたときに、全部を見られるように(狭い幅では、開いた本文の上にも出す)
+    sigT.translate = false;
+    sig.append(sigT);
+    const small = el("small", "sig-p");
+    const where = inShelf ? (p.scope || kindText(p.kind || "lines")) : p.path;
+    const w = el("span", "sig-w", where);
+    if (!inShelf || p.scope) w.translate = false;
+    small.append(w);
+    const extra = el("span", "sig-x");
+    extra.append(document.createTextNode(howText(p) + " · " + t("linesN", { n: NF.format(lineCount(p)) })));
+    small.append(extra);
+    for (const f of flags(p)) small.append(f);
+    sig.append(small);
+    pick.append(sig, el("span", "how", howText(p)), el("span", "lc num", NF.format(lineCount(p))));
+    const parts = [t("rowAria", { rank: p.rank || i + 1, sig: sigText(p), loc: locationOf(p), how: howText(p) })];
+    if (p.missing) parts.push(t("flagMissing"));
+    else if (p.stale) parts.push(t("flagStale"));
+    pick.setAttribute("aria-label", parts.join(t("ariaJoin")));
+    li.append(rank, cn, pick);
+    return li;
+  }
+
+  function rowsInDom() {
+    return Array.from($("results").querySelectorAll("li.row"));
+  }
+
+  function renderSelection() {
+    const rows = rowsInDom();
+    for (const r of rows) {
+      const i = Number(r.dataset.i);
+      const on = i === S.sel;
+      r.classList.toggle("is-sel", on);
+      const pick = r.querySelector(".pick");
+      pick.tabIndex = on || (S.sel < 0 && i === 0) ? 0 : -1;
+      if (on) pick.setAttribute("aria-current", "true");
+      else pick.removeAttribute("aria-current");
+      for (const x of r.querySelectorAll(":scope > .ex, :scope > .inplace")) x.remove();
+    }
+    const p = S.items[S.sel];
+    const r = rows.find((x) => Number(x.dataset.i) === S.sel);
+    if (p && r) {
+      if (S.wide) {
+        const ex = el("div", "ex");
+        ex.append(codeBlock(p, EXCERPT_LINES, "code-ex", excerptFrom(p)));
+        if (lineCount(p) > EXCERPT_LINES) ex.append(el("p", "ex-more", t("excerptMore", { n: NF.format(lineCount(p)) })));
+        r.append(ex);
+      } else {
+        const box = el("div", "inplace");
+        buildPreview(box, p, true);
+        r.append(box);
+        showFirstMark(box.querySelector(".code"));
+      }
+    }
+    renderPreview();
+  }
+
+  // 本文の箱(.code)の中で、問いの語に当たった最初の印が見える所まで送る(箱の外は動かさない)
+  function showFirstMark(code) {
+    if (!code) return;
+    const m = code.querySelector("mark");
+    if (!m) return;
+    const line = m.closest(".ln") || m;
+    const want = line.offsetTop - Math.round(code.clientHeight / 4);
+    code.scrollTop = Math.max(0, want);
+  }
+
+  function renderPreview() {
+    const pv = $("pv");
+    pv.replaceChildren();
+    if (!S.wide) return;
+    const p = S.items[S.sel];
+    if (!p) {
+      const e = el("div", "pv-empty");
+      e.append(el("p", null, t(S.resp && !S.items.length ? "pvEmptyZero" : "pvEmpty")));
+      pv.append(e);
+      return;
+    }
+    buildPreview(pv, p, false);
+    showFirstMark(pv.querySelector(".code"));
+  }
+
+  function buildPreview(box, p, compact) {
+    const top = el("div", "pv-top");
+    if (!compact) top.append(labelButton(p, "big"));
+    const acts = el("div", "acts");
+    const btns = el("div", "acts-b");
+    const st = S.status;
+    const editor = st && st.editor && st.editor.available;
+    if (editor) {
+      const open = button("btn primary");
+      open.dataset.act = "open";
+      open.append(icon("open"), el("span", null, t("openIn", { editor: st.editor.name || "VS Code" })));
+      if (S.dead) open.disabled = true;
+      btns.append(open);
+    }
+    const copy = button("btn" + (editor ? "" : " primary"));
+    copy.dataset.act = "copy";
+    copy.append(icon("copy"), el("span", null, t("copyLoc")));
+    btns.append(copy);
+    acts.append(btns);
+    acts.append(el("p", "acts-h", t(editor ? (compact ? "actsHintEditorNarrow" : "actsHintEditor") : "actsHintNoEditor")));
+    acts.append(el("div", "acts-out"));
+    top.append(acts);
+    box.append(top);
+    // 宣言の全体(結果の行では切れることがある)。狭い幅でも、開いた本文の上に出す
+    const h = el(compact ? "p" : "h2", "pv-sig");
+    h.append(el("code", null, sigText(p)));
+    h.translate = false;
+    box.append(h);
+    const loc = el("p", "pv-loc", locationOf(p));
+    loc.translate = false;
+    box.append(loc);
+    const meta = el("dl", "meta");
+    const add = (k, v, cls) => {
+      const d = el("div", "meta-i");
+      d.append(el("dt", null, t(k)), el("dd", cls || null, v));
+      meta.append(d);
+    };
+    add("metaRank", NF.format(p.rank || S.sel + 1), "num");
+    add("metaLines", NF.format(lineCount(p)), "num");
+    add("metaHow", howText(p));
+    if (p.kind) add("metaKind", kindText(p.kind));
+    if (p.scope) add("metaScope", p.scope, "mono");
+    box.append(meta);
+    if (p.missing || p.stale) {
+      const w = el("p", "pv-warn" + (p.missing ? " is-missing" : ""));
+      w.append(icon(p.missing ? "missing" : "stale"), el("span", null, t(p.missing ? "warnMissing" : "warnStale")));
+      box.append(w);
+    }
+    const code = codeBlock(p, Infinity, "code");
+    code.tabIndex = 0;
+    code.setAttribute("role", "region");
+    code.setAttribute("aria-label", t("codeAria", { range: rangeText(p) }));
+    box.append(code);
+  }
+
+  function kindText(kind) {
+    const key = "kind_" + kind;
+    return Object.prototype.hasOwnProperty.call(TEXT, key) ? t(key) : kind;
+  }
+
+  // ---- 本文(行番号つき。質問の語に印)
+
+  function queryTerms() {
+    const r = S.resp;
+    const src = [S.q].concat(r && Array.isArray(r.added_terms) ? r.added_terms : []).join(" ");
+    const found = src.match(/[A-Za-z0-9_]{2,}|[ァ-ヺー]{2,}|[㐀-鿿]{2,}/g) || [];
+    const seen = new Set();
+    const out = [];
+    for (const w of found) {
+      const k = w.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(w);
+    }
+    return out.sort((a, b) => b.length - a.length).slice(0, 40);
+  }
+
+  function termRegex() {
+    const terms = queryTerms();
+    if (!terms.length) return null;
+    return new RegExp("(" + terms.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")", "gi");
+  }
+
+  function marked(text, re) {
+    const frag = document.createDocumentFragment();
+    if (!re || !text) {
+      frag.append(document.createTextNode(text));
+      return frag;
+    }
+    let last = 0;
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[0] === "") {
+        re.lastIndex++;
+        continue;
+      }
+      if (m.index > last) frag.append(document.createTextNode(text.slice(last, m.index)));
+      frag.append(el("mark", null, m[0]));
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) frag.append(document.createTextNode(text.slice(last)));
+    return frag;
+  }
+
+  function passageLines(p) {
+    const lines = String(p.text || "").replace(/\r\n?/g, "\n").split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    return lines;
+  }
+
+  // 抜き出し(選んだ行の下の数行)を始める行。問いの語に当たった最初の行の 1 行上から(当たらなければ頭から)。
+  // 終わりに近ければ、数行が埋まるように前へずらす
+  function excerptFrom(p) {
+    const re = termRegex();
+    if (!re) return 0;
+    const lines = passageLines(p);
+    const hit = lines.findIndex((line) => {
+      re.lastIndex = 0;
+      return re.test(line);
+    });
+    if (hit < 0) return 0;
+    return Math.max(0, Math.min(hit - 1, lines.length - EXCERPT_LINES));
+  }
+
+  function codeBlock(p, limit, cls, from) {
+    const lines = passageLines(p);
+    const first = Math.max(0, Math.min(from || 0, lines.length - 1));
+    const shown = Math.min(lines.length - first, limit);
+    const lastNo = p.start_line + first + shown - 1;
+    const box = el("div", cls + " g" + Math.min(6, Math.max(2, String(lastNo).length)));
+    box.translate = false;
+    const re = termRegex();
+    for (let k = first; k < first + shown; k++) {
+      const ln = el("div", "ln");
+      const no = el("span", "no", String(p.start_line + k));
+      no.setAttribute("aria-hidden", "true");
+      const tx = el("span", "tx");
+      tx.append(marked(lines[k], re));
+      ln.append(no, tx);
+      box.append(ln);
+    }
+    return box;
+  }
+
+  // ---- 何も無いとき・0 件・当たらないとき
+
+  function emptyState() {
+    const st = S.status;
+    const box = el("div", "empty");
+    box.append(el("h2", "empty-h", t("emptyTitle")));
+    if (st) {
+      const idx = st.index;
+      const p = el("p", "empty-lead");
+      fill(p, "emptyBody", { ws: el("b", "mono", st.workspace.name), files: idx.files || 0, passages: idx.passages || 0 });
+      box.append(p);
+      const srcs = el("p", "empty-src");
+      fill(srcs, "emptySources", {
+        list: (idx.sources || []).map((s) => s.id + " (" + NF.format(s.files || 0) + ")").join(", "),
+      });
+      box.append(srcs);
+    }
+    const tips = el("ul", "tips");
+    for (const k of ["tipWords", "tipRephrase", "tipGrep"]) tips.append(el("li", null, t(k)));
+    box.append(tips);
+    box.append(keysLine());
+    return box;
+  }
+
+  function keysLine() {
+    const p = el("p", "keys");
+    const pairs = [["/", "keySearch"], ["↑ ↓", "keyMove"], ["Enter", S.status && S.status.editor.available ? "keyOpen" : "keyCopy"],
+      ["c", "keyCopy"], ["Esc", "keyEsc"]];
+    for (const [k, label] of pairs) {
+      const s = el("span", "key");
+      s.append(el("kbd", null, k), document.createTextNode(" " + t(label)));
+      p.append(s);
+    }
+    return p;
+  }
+
+  function zeroState() {
+    const box = el("div", "zero");
+    const h = el("h2", "zero-h");
+    fill(h, "zeroTitle", { q: el("q", null, S.q) });
+    box.append(h);
+    box.append(rephrase(true));
+    return box;
+  }
+
+  function rephrase(zero) {
+    const box = el("div", "reph" + (zero ? " is-zero" : ""));
+    if (!zero) box.append(el("h2", "reph-h", t("notWantedTitle")));
+    const acts = el("div", "reph-a");
+    const r = S.resp;
+    const usable = S.status ? S.status.modes : ["keyword"];
+    if (r && Array.isArray(r.added_terms) && r.added_terms.length && /[^\x00-\x7F]/.test(S.q)) {
+      const b = button("btn sm", t("tryTerms", { terms: r.added_terms.join(" ") }));
+      b.dataset.act = "query";
+      b.dataset.q = r.added_terms.join(" ");
+      acts.append(b);
+    }
+    for (const m of MODES) {
+      if (r && m === r.mode) continue;
+      if (!usable.includes(m)) continue;
+      const b = button("btn sm", t("tryMode", { mode: m }));
+      b.dataset.act = "mode";
+      b.dataset.mode = m;
+      acts.append(b);
+    }
+    if (filtered()) {
+      const b = button("btn sm", t("filterAll"));
+      b.dataset.act = "all";
+      acts.append(b);
+    }
+    if (acts.childElementCount) box.append(acts);
+    const tips = el("ul", "tips");
+    tips.append(el("li", null, t("rephraseTip")));
+    tips.append(el("li", null, t("grepTip")));
+    box.append(tips);
+    return box;
+  }
+
+  function renderListFoot() {
+    const box = $("list-foot");
+    keepFocus(box, () => drawListFoot(box));
+  }
+
+  function drawListFoot(box) {
+    box.replaceChildren();
+    if (!S.resp || !S.items.length) return;
+    const max = S.status ? S.status.top_k.max : 50;
+    if (S.items.length >= S.topK && S.topK < max) {
+      const more = button("btn more", t("showMore", { n: NF.format(max) }));
+      more.dataset.act = "more";
+      if (S.dead) more.disabled = true;
+      box.append(more);
+    } else {
+      box.append(el("p", "foot-end", t(S.items.length < S.topK ? "allShown" : "maxShown", { n: NF.format(S.items.length) })));
+    }
+    box.append(rephrase(false));
+  }
+
+  // ---- 場所(写す文字)
+
+  function norm(path) {
+    return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  }
+
+  function rootOf(source) {
+    const r = S.resp && S.resp.roots ? S.resp.roots[source] : null;
+    if (r) return r;
+    const s = S.status && S.status.index.sources.find((x) => x.id === source);
+    return s ? s.root : null;
+  }
+
+  // 作業フォルダの下なら、作業フォルダからの相対(/ 区切り)。外なら絶対パス(その OS の区切り)。どちらも :行-行 を付ける
+  function locationOf(p) {
+    const range = p.end_line && p.end_line !== p.start_line ? p.start_line + "-" + p.end_line : String(p.start_line);
+    const root = rootOf(p.source);
+    const ws = S.status ? S.status.workspace.path : null;
+    if (!root) return p.source + ":" + p.path + ":" + range;
+    const win = /^[A-Za-z]:[\\/]|^\\\\/.test(root);
+    const nr = norm(root);
+    const nw = norm(ws);
+    const eq = (a, b) => (win ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (nw) {
+      if (eq(nr, nw)) return p.path + ":" + range;
+      const head = nr.slice(0, nw.length + 1);
+      if (eq(head, nw + "/")) return nr.slice(nw.length + 1) + "/" + p.path + ":" + range;
+    }
+    const sep = win ? "\\" : "/";
+    const abs = root.replace(/[\\/]+$/, "") + sep + (win ? p.path.replace(/\//g, "\\") : p.path);
+    return abs + ":" + range;
+  }
+
+  // ---- 写す・開く
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) {
+      // 次の方法を試す
+    }
+    const active = document.activeElement;
+    try {
+      const ta = el("textarea", "offscreen");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.setAttribute("aria-hidden", "true");
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      if (active && active.focus) active.focus({ preventScroll: true });
+      if (ok) return true;
+    } catch (e) {
+      if (active && active.focus) active.focus({ preventScroll: true });
+    }
+    return false;
+  }
+
+  function outBox() {
+    const box = S.wide ? $("pv") : $("results").querySelector(".row.is-sel .inplace");
+    return box ? box.querySelector(".acts-out") : null;
+  }
+
+  function flash(kind, msg, field) {
+    const out = outBox();
+    announce(msg);
+    if (!out) return;
+    clearTimeout(S.flashTimer);
+    out.replaceChildren();
+    out.className = "acts-out is-" + kind;
+    out.append(icon(kind === "ok" ? "check" : kind === "warn" ? "info" : "error"), el("span", null, msg));
+    if (field) {
+      const f = el("input", "copy-field");
+      f.type = "text";
+      f.readOnly = true;
+      f.value = field;
+      f.setAttribute("aria-label", t("copyFieldLabel"));
+      out.append(f);
+      f.focus();
+      f.select();
+      return;
+    }
+    S.flashTimer = setTimeout(() => {
+      out.replaceChildren();
+      out.className = "acts-out";
+    }, 5000);
+  }
+
+  async function copyItem(i, prefix) {
+    const p = S.items[i];
+    if (!p) return;
+    const loc = locationOf(p);
+    const ok = await copyText(loc);
+    const lead = prefix ? prefix + t("ariaJoin") : "";
+    if (ok) flash(prefix ? "warn" : "ok", lead + t("copied", { loc }));
+    else flash("warn", lead + t("copyManual"), loc);
+  }
+
+  async function openItem(i) {
+    const p = S.items[i];
+    const st = S.status;
+    if (!p) return;
+    if (!st || !st.editor.available) {
+      await copyItem(i);
+      return;
+    }
+    if (S.dead) return;
+    try {
+      await api("/api/open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: p.source, path: p.path, line: p.start_line }),
+      });
+      flash("ok", t("opened", { editor: st.editor.name || "VS Code", loc: baseOf(p.path) + ":" + p.start_line }));
+    } catch (e) {
+      if (e.code === "network" || e.status === 403) {
+        handleFail(e);
+        return;
+      }
+      await copyItem(i, errorText(e));
+    }
+  }
+
+  // ---- 選ぶ・動く
+
+  function focusRow(i) {
+    const pick = $("r" + i);
+    if (!pick) return;
+    pick.focus({ preventScroll: true });
+    const r = pick.closest(".row");
+    if (r) r.scrollIntoView({ block: "nearest" });
+  }
+
+  function select(i, focus) {
+    if (i < 0 || i >= S.items.length) return;
+    if (i !== S.sel) {
+      S.sel = i;
+      renderSelection();
+    }
+    if (focus) focusRow(i);
+  }
+
+  function clearSelection() {
+    S.sel = -1;
+    renderSelection();
+  }
+
+  function move(delta) {
+    const n = S.items.length;
+    if (!n) return;
+    const from = S.sel < 0 ? (delta > 0 ? -1 : n) : S.sel;
+    select(Math.max(0, Math.min(n - 1, from + delta)), true);
+  }
+
+  function focusQuery() {
+    const q = $("q");
+    q.focus();
+    q.select();
+  }
+
+  // ---- 閉じた状態
+
+  function goDead(kind) {
+    S.dead = kind;
+    clearTimeout(S.pollTimer);
+    setBusy(false);
+    document.body.classList.add("is-dead");
+    $("q").disabled = true;
+    $("go").disabled = true;
+    renderBand();
+    renderModes();
+    renderFilter();
+    renderRecent();
+    renderNotes();
+    renderCols();
+    if (S.resp) {
+      renderListFoot();
+      renderSelection();
+    } else {
+      $("results").replaceChildren();
+      renderPreview();
+    }
+    // 押せるものは閉じたので、focus を「つなぎ直す」に移す(body に落とさない)
+    const retry = $("notes").querySelector('[data-act="retry"]');
+    if (retry) {
+      $("list-body").scrollTop = 0;
+      retry.focus();
+    }
+    announce(t(kind === "gone" ? "deadGoneTitle" : "deadTokenTitle"));
+  }
+
+  function revive() {
+    S.dead = null;
+    document.body.classList.remove("is-dead");
+    $("q").disabled = false;
+    $("go").disabled = false;
+    renderFilter();
+    renderRecent();
+    renderCols();
+    if (S.resp) {
+      renderListFoot();
+      renderSelection();
+    }
+  }
+
+  // ---- 入力
+
+  function onClick(e) {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const b = target.closest("button");
+    if (!b || b.disabled) return;
+    const act = b.dataset.act;
+    if (b.dataset.mode && !act) return pickMode(b.dataset.mode);
+    if (b.dataset.source) return toggleSource(b.dataset.source);
+    if (b.dataset.all) return allSources();
+    if (b.classList.contains("rq")) {
+      $("q").value = b.dataset.q;
+      return search(b.dataset.q, { focusAfter: true });
+    }
+    const rowEl = b.closest(".row");
+    const i = rowEl ? Number(rowEl.dataset.i) : S.sel;
+    switch (act) {
+      case "pick":
+        return select(i, true);
+      case "copy":
+        if (rowEl && i !== S.sel) select(i, false);
+        return copyItem(i);
+      case "open":
+        return openItem(i);
+      case "more":
+        return search(S.q, { topK: S.status ? S.status.top_k.max : 50, keepSel: true, more: true });
+      case "rerun":
+        return search(S.q, { keepSel: true, focusAfter: true });
+      case "retry":
+        return loadStatus(true);
+      case "mode":
+        return pickMode(b.dataset.mode, true);
+      case "query":
+        $("q").value = b.dataset.q;
+        return search(b.dataset.q, { focusAfter: true });
+      case "all":
+        return allSources();
+      default:
+        return undefined;
+    }
+  }
+
+  function onKey(e) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const tgt = e.target instanceof Element ? e.target : null;
+    const typing = isTextField(tgt);
+    if (e.key === "Escape") {
+      if (tgt && tgt.id === "q") {
+        e.preventDefault();
+        if (S.sel >= 0) focusRow(S.sel);
+        else tgt.blur();
+      } else if (tgt && tgt.closest("#results, #pv")) {
+        e.preventDefault();
+        clearSelection();
+        focusQuery();
+      }
+      return;
+    }
+    if (typing) {
+      if (tgt.id === "q" && e.key === "ArrowDown" && S.items.length) {
+        e.preventDefault();
+        select(Math.max(S.sel, 0), true);
+      }
+      return;
+    }
+    if (e.key === "/") {
+      e.preventDefault();
+      focusQuery();
+      return;
+    }
+    if (!S.items.length) return;
+    const inList = !!(tgt && tgt.closest("#results"));
+    // 1 文字のキー(j・k・c)は、結果か本文の側に focus があるときだけ(ほかの所で打った文字を取らない。WCAG 2.1.4)
+    if ((e.key === "j" || e.key === "k" || e.key === "c") && !(tgt && tgt.closest("#results, #pv"))) return;
+    if (e.key === "ArrowDown" || e.key === "j") {
+      if (e.key === "ArrowDown" && !inList && tgt && tgt.closest(".pv, .code")) return;
+      e.preventDefault();
+      move(1);
+    } else if (e.key === "ArrowUp" || e.key === "k") {
+      if (e.key === "ArrowUp" && !inList && tgt && tgt.closest(".pv, .code")) return;
+      e.preventDefault();
+      move(-1);
+    } else if ((e.key === "Home" || e.key === "End") && inList) {
+      e.preventDefault();
+      select(e.key === "Home" ? 0 : S.items.length - 1, true);
+    } else if (e.key === "Enter" && tgt && tgt.classList.contains("pick")) {
+      e.preventDefault();
+      openItem(Number(tgt.closest(".row").dataset.i));
+    } else if (e.key === "c" && S.sel >= 0) {
+      e.preventDefault();
+      copyItem(S.sel);
+    }
+  }
+
+  function applyStaticText() {
+    document.documentElement.lang = LANG;
+    document.title = t("title");
+    for (const n of document.querySelectorAll("[data-i18n]")) n.textContent = t(n.dataset.i18n);
+    for (const n of document.querySelectorAll("[data-i18n-label]")) n.setAttribute("aria-label", t(n.dataset.i18nLabel));
+    for (const n of document.querySelectorAll("[data-i18n-ph]")) n.setAttribute("placeholder", t(n.dataset.i18nPh));
+  }
+
+  function boot() {
+    const meta = document.querySelector('meta[name="cf-token"]');
+    S.token = meta ? meta.getAttribute("content") || "" : "";
+    applyStaticText();
+    const mq = window.matchMedia(NARROW);
+    S.wide = !mq.matches;
+    const onLayout = () => {
+      const wide = !mq.matches;
+      if (wide === S.wide) return;
+      S.wide = wide;
+      if (S.resp) renderSelection();
+      else renderPreview();
+    };
+    if (mq.addEventListener) mq.addEventListener("change", onLayout);
+    else if (mq.addListener) mq.addListener(onLayout);
+    S.recent = loadRecent();
+    renderRecent();
+    renderModes();
+    renderResults();
+    document.addEventListener("click", onClick);
+    document.addEventListener("keydown", onKey);
+    $("find").addEventListener("submit", (e) => {
+      e.preventDefault();
+      search($("q").value, {});
+    });
+    $("q").addEventListener("input", () => {
+      if (!$("q-msg").hidden && $("q").value.trim()) queryMsg("");
+    });
+    $("recent").addEventListener("scroll", recentEdge, { passive: true });
+    window.addEventListener("resize", recentEdge, { passive: true });
+    window.addEventListener("hashchange", () => {
+      const q = hashQuery();
+      const before = S.mode;
+      applyHashMode();
+      const sources = applyHashSources();
+      if (q && (q !== S.q || S.mode !== before || sources)) {
+        $("q").value = q;
+        search(q, {});
+      }
+    });
+    if (!S.token || S.token === "__CF_" + "TOKEN__") {
+      goDead("forbidden");
+      return;
+    }
+    try {
+      $("q").focus();
+    } catch (e) {
+      // iframe で focus を許されないときは、そのまま
+    }
+    loadStatus(true).then((ok) => {
+      const q = hashQuery();
+      if (ok) {
+        applyHashMode();
+        applyHashSources();
+      }
+      if (ok && q) {
+        $("q").value = q;
+        search(q, {});
+      }
+    });
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();

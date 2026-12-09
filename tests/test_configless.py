@@ -175,6 +175,61 @@ def test_config_option_prefers_the_cf_folder_of_a_workspace(tmp_path):
         find_config(str(tmp_path / "empty-folder-that-does-not-exist"))
 
 
+def test_start_dir_env_says_where_to_look_instead_of_the_current_folder(tmp_path, monkeypatch):
+    """Copilot の拡張は子を作業フォルダの外で動かし、セッションの作業フォルダを CF_START_DIR で渡す。
+    設定はそこから探し、今のフォルダ(上に別の .cf があることもある)からは探さない。"""
+    from context_foundation.config import START_DIR_ENV, find_config
+
+    session = tmp_path / "session" / "sub"
+    session.mkdir(parents=True)
+    (tmp_path / "session" / ".cf").mkdir()
+    (tmp_path / "session" / ".cf" / "index.db").write_bytes(b"")
+    plugin = tmp_path / "plugin"
+    (plugin / ".cf").mkdir(parents=True)
+    (plugin / ".cf" / "index.db").write_bytes(b"")
+    monkeypatch.delenv("CF_CONFIG", raising=False)
+    monkeypatch.chdir(plugin)
+    assert find_config() == (plugin / ".cf" / "index.db").resolve()        # 渡されなければ、今のフォルダから
+    monkeypatch.setenv(START_DIR_ENV, str(session))
+    assert find_config() == (tmp_path / "session" / ".cf" / "index.db").resolve()
+    nothing = tmp_path / "bare"
+    nothing.mkdir()
+    monkeypatch.setenv(START_DIR_ENV, str(nothing))
+    assert find_config() is None or not str(find_config()).startswith(str(plugin))
+    assert find_config(start=str(session)) == (tmp_path / "session" / ".cf" / "index.db").resolve()   # start が先
+    # 相対パスや無いフォルダは使わない(今のフォルダから探す)
+    for bad in ("session", str(tmp_path / "missing")):
+        monkeypatch.setenv(START_DIR_ENV, bad)
+        assert find_config() == (plugin / ".cf" / "index.db").resolve()
+
+
+def test_relative_model_and_cache_dirs_count_from_the_workspace(tmp_path, monkeypatch):
+    """設定の [embedding] model_dir・cache_dir が相対なら、今のフォルダではなく設定の作業フォルダから数える
+    (Copilot の拡張は子を別のフォルダで動かす)。作業フォルダで直に動かしたときの指す先は、これまでと同じ。
+    設定を保存するときは、書いたままの相対で残す。"""
+    from context_foundation.config import config_data
+    from context_foundation.embed import model_folder, resolve_model
+
+    ws = tmp_path / "ws"
+    (ws / ".cf").mkdir(parents=True)
+    (ws / ".cf" / "config.toml").write_text(
+        "[[source]]\nid = 'a'\nroot = '.'\n\n[embedding]\nmodel_dir = 'models/e5'\ncache_dir = 'cache'\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for cwd in (elsewhere, ws):                     # どこで動かしても同じ。作業フォルダで動かしたときは前と同じ
+        monkeypatch.chdir(cwd)
+        cfg = load_config(ws / ".cf" / "config.toml")
+        spec = resolve_model(cfg.embedding, user_settings=False)
+        assert Path(spec.model_dir) == ws / "models" / "e5"
+        assert model_folder(spec) == ws / "models" / "e5"
+        assert Path(spec.cache_dir) == ws / "cache"
+    data = config_data(cfg)
+    assert data["embedding"]["model_dir"] == "models/e5" and "base_dir" not in data["embedding"]
+    # 絶対パス・~ は書いたまま
+    cfg.embedding.model_dir = "~/m"
+    assert resolve_model(cfg.embedding, user_settings=False).model_dir == "~/m"
+
+
 def test_migrate_existing_snapshot_with_custom_index_path(tmp_path, corpus_copy):
     ws = tmp_path / "workspace"
     config = write_config(ws, corpus_copy, "[index]\npath = 'old.db'\nauto_update = false\n")

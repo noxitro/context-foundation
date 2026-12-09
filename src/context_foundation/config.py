@@ -76,6 +76,9 @@ class EmbeddingConfig:
     workers: int = 0                   # 索引づくりで埋め込みを計算するプロセスの数。0 と 1 は 1 プロセス
     device: str = "auto"               # 索引づくりの埋め込みの計算先: auto(GPU が使えれば GPU)/ cpu / gpu
     vector_dtype: str = "float16"      # 保存の形(float16 / float32)
+    # model_dir・cache_dir が相対のときに数える起点(設定の作業フォルダ)。設定を読んだときに入れる。保存はしない
+    # (今のフォルダから数えると、どこで動かすかで指す先が変わる)
+    base_dir: str = field(default="", compare=False, repr=False)
 
 
 @dataclass
@@ -134,6 +137,11 @@ def _resolve_explicit(explicit: str) -> Path:
     raise ConfigError(f"設定または索引が見つかりません: {explicit}")
 
 
+# 設定を探し始めるフォルダ(start を渡さないとき)。Copilot の拡張は、子を作業フォルダの外(家のフォルダ)で動かすので、
+# セッションの作業フォルダをこの変数で渡す(無いフォルダなら使わない)。無ければ、今のフォルダから探す
+START_DIR_ENV = "CF_START_DIR"
+
+
 def find_config(explicit: str | None = None, start: str | os.PathLike | None = None) -> Path | None:
     """設定または索引の場所を返す。explicit を渡して見つからなければ ConfigError。"""
     if explicit:
@@ -141,7 +149,8 @@ def find_config(explicit: str | None = None, start: str | os.PathLike | None = N
     env = os.environ.get("CF_CONFIG")
     if env:
         return _resolve_explicit(env)
-    d = Path(start or os.getcwd()).resolve()
+    given = os.environ.get(START_DIR_ENV, "")
+    d = Path(start or (given if given and os.path.isabs(given) and os.path.isdir(given) else os.getcwd())).resolve()
     while True:
         for name in (CONFIG_FILE_NAME, INDEX_FILE_NAME):
             cand = d / CONFIG_DIR_NAME / name
@@ -235,7 +244,8 @@ def config_data(cfg: Config) -> dict:
         sources.append(data)
     index = asdict(cfg.index)
     index["path"] = str(index["path"])
-    embedding = {key: value for key, value in asdict(cfg.embedding).items() if value is not None}
+    embedding = {key: value for key, value in asdict(cfg.embedding).items()
+                 if value is not None and key != "base_dir"}
     return {"source": sources, "index": index, "chunk": asdict(cfg.chunk),
             "embedding": embedding, "search": asdict(cfg.search)}
 
@@ -392,7 +402,8 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
         query_prefix=_take(t, "query_prefix", str, None), passage_prefix=_take(t, "passage_prefix", str, None),
         max_tokens=_take(t, "max_tokens", int, 512), batch_size=_take(t, "batch_size", int, 8),
         threads=_take(t, "threads", int, 0), workers=_take(t, "workers", int, 0),
-        device=_take(t, "device", str, "auto"), vector_dtype=_take(t, "vector_dtype", str, "float16"))
+        device=_take(t, "device", str, "auto"), vector_dtype=_take(t, "vector_dtype", str, "float16"),
+        base_dir=str(workspace))
     if cfg.embedding.device not in ("auto", "cpu", "gpu"):
         raise ConfigError("[embedding] device は auto・cpu・gpu のどれかです")
     if cfg.embedding.vector_dtype not in ("float16", "float32"):

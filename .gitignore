@@ -14,6 +14,9 @@
 /bench/runs/
 /bench/local/
 
+# 画面を作る道具(impeccable)の手元の作業の置き場(PRODUCT.md は追跡する)
+/.impeccable/
+
 # Python
 /.venv/
 /venv/

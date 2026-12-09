@@ -124,8 +124,46 @@ def test_extension_adds_the_index_command_and_its_library_passes_its_tests():
     # 入口は、プラグインのルートの ctxf.py(skill のフォルダの写しは要らない)。/context-index は init と index だけを
     # 動かし、setup は /context-setup だけが動かす(利用者が打つコマンド。大きな取得を、索引のコマンドからは始めない)
     # 3 つ目は、拡張を起動したときの自動の更新(auto-index-start。hook と同じ差分更新で、取得はしない。0.5.2 から)
-    assert ext.count('"ctxf.py")') == 3 and '"init"' in ext and '"index"' in ext
+    # 4 つ目は /context-find の検索の画面(ctxf.py ui。読み取りだけ)
+    assert ext.count('"ctxf.py")') == 4 and '"init"' in ext and '"index"' in ext
     assert ext.count('"auto-index-start"') == 1
+    # 拡張のコマンドは context-find(skill の context-search と同じ名前だと、アプリが skill だけを候補に出す)
+    assert "name: FIND_COMMAND" in ext and 'name: "context-search"' not in ext and ext.count("uiArgs(") == 1
+    assert re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1).endswith("(モデルは呼ばない)")
+    # 開くのはシェルを通さないコマンドだけ(shell: true も、.cmd の起動も無い)
+    assert "shell: true" not in ext and "exec(" not in ext
+    # 子は、どれも消されないフォルダ(家のフォルダ)で、共通の設定(childOptions: cwd と環境)で起こす。プラグインの
+    # ルートやセッションの作業フォルダを今のフォルダにしない(長く生きる子がつかむと、更新・アンインストールが
+    # 失敗する)。python は名前のままではなく、PATH をたどった絶対パス(pythonExe)で起こす
+    spawns = re.findall(r"\bspawn(?:Sync)?\(([^;]*)", ext)
+    assert len(spawns) >= 5 and all("childOptions(" in line for line in spawns), spawns
+    assert "cwd: plugin()" not in ext and "cwd: cwd" not in ext
+    assert re.search(r"const childOptions = .*cwd: neutralCwd\(\), env: childEnv\(", ext)
+    assert all(not re.match(r'\s*"python"', line) and "PYTHON," not in line for line in spawns), spawns
+    py = [line for line in spawns if "-I" in line]
+    assert len(py) == 3 and all(line.startswith("pythonExe()") for line in py), py
+    assert '"rundll32"' not in ext and '"taskkill"' not in ext
+    # ログを開けなくても(.cf に書けないなど)、捨てて続ける(的外れな「python を起動できません」にしない)
+    assert ext.count("openSync(") == 1 and "return openSync(log, \"w\");" in ext
+    assert ext.count("openLog(") >= 3 and 'fd === null ? "ignore" : fd' in ext
+    # 誤りの文は、合言葉を伏せてから出す
+    assert "hideToken(err?.message ?? err)" in ext and "hideToken(canvasDeclineText(" in ext
+    # 子は家のフォルダで動くので、利用者が入れたモデルのフォルダは、渡す前にセッションの作業フォルダから
+    # 数えた絶対パスにする。索引のフォルダは相対のまま渡すが、そのときは必ず --workspace か --config(どちらも
+    # 絶対パス)を添え、ctxf.py に作業フォルダから数えさせる(今のフォルダを見させない)
+    # setup・model use の子は、設定をセッションの作業フォルダから探す(今のフォルダ = 家のフォルダを見ない)
+    assert "CF_START_DIR: resolve(cwd)" in ext
+    lines = ext.splitlines()
+    uses = [i for i, line in enumerate(lines) if "folderArgs(" in line and "import" not in line]
+    assert len(uses) == 3
+    for i in uses:
+        call = lines[i - 1] + lines[i]
+        assert '"--config", config' in call or ('"--workspace", ws' in call and '"--config", cfg' in call), call
+    assert "modelChoice(userPath(base, pickedModelFolder(" in ext and "folder = userPath(base, folder)" in ext
+    # 合言葉つきの URL を、知らせ(say・tell)に直に書かない(searchOpenedText の manual だけが 1 回書く)
+    for line in ext.splitlines():
+        if re.search(r"\b(say|tell)\(", line):
+            assert "${url}" not in line and "info.url" not in line, line
     # /context-index は、引数を取らずにダイアログで尋ねる。今の状態を読むもの(sources --json。何も書かない)、
     # フォルダを変えるときの確かめ(--dry-run。書かない)、書き直し(--set)の 3 つだけが sources を動かす
     assert ext.count('[ctxf, "sources"') == 3 and ext.count('"--dry-run"') == 1

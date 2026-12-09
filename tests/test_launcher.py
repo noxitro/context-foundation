@@ -881,8 +881,8 @@ def test_pid_alive_says_false_for_a_number_no_process_can_have(monkeypatch, tmp_
 # --- .bat と、フォルダを動かしたり写したりしたとき(INST-3・INST-6) ---
 
 def test_bat_files_run_the_package_next_to_them():
-    for name in ("index.bat", "search.bat", "eval.bat", "register-copilot.bat", "unregister-copilot.bat",
-                 "setup.bat"):
+    for name in ("index.bat", "search.bat", "search-ui.bat", "eval.bat", "register-copilot.bat",
+                 "unregister-copilot.bat", "setup.bat"):
         text = (REPO / name).read_text(encoding="utf-8")
         assert '-I "%~dp0ctxf.py" --run ' in text, name
         assert "-m context_foundation" not in text, name
