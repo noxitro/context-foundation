@@ -671,6 +671,15 @@ canvas「コード検索」(id は `context-search`)に開きます。
 - Copilot CLI(1.0.118、`--experimental` つき): `/context-find 質問` で、
   canvas「コード検索」が CLI の別の窓として開き、質問が入った状態で結果が
   出た。CLI を終えると、サーバーも終わった【実測】
+- 使った量: `/context-find 質問` を打っても、モデルは呼ばれない。0.7.0 と
+  0.7.1 で 1 回ずつ打ったセッションは、終わりの集計(`session.shutdown`)が
+  どちらも premium request 0、AI credits(`totalNanoAiu`)0、API の時間 0、
+  会話のトークン 0 で、記録に利用者の発言もモデルの応答も無かった
+  (Copilot CLI 1.0.118)【実測】。開いた画面での検索も、手元のサーバーに
+  問い合わせるだけで、モデルは呼ばない。ただし、アプリで新しいセッションの
+  最初の入力に打ったときと、CLI で補完の skill
+  (`/context-foundation:context-search`)を選んだときは、モデルに送られる
+  (上の「打ち方」と下のアプリの項)
 - GitHub Copilot app(1.6.2): コマンド パレット(Ctrl+Shift+P)→
   Canvases →「コード検索」で、パネルに開いた。新しいセッションの最初の
   入力に打ったスラッシュ コマンドは、拡張に届かずにモデルに送られた。
