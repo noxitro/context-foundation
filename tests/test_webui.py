@@ -800,14 +800,53 @@ def _mentions_path(body, folder) -> bool:
     return any(n and n in text for n in names)
 
 
-@pytest.mark.parametrize("secret", [r"C:\somewhere\private\ws\.cf\index.db", "C:/somewhere/private/ws/.cf/index.db",
-                                    r"\\server\private\ws\.cf\index.db", "/home/someone/private/ws/.cf/index.db"])
+@pytest.mark.parametrize("secret", [
+    r"C:\somewhere\private\ws\.cf\index.db", "C:/somewhere/private/ws/.cf/index.db",
+    r"\\server\private\ws\.cf\index.db", "/home/someone/private/ws/.cf/index.db",
+    # 途中の段に空白・括弧があっても、途中で切らない(利用者名や所属の名前が残らない)
+    r"D:\Profiles\private name\OneDrive - private org\ws\.cf\index.db", r"C:\Program Files (x86)\private\.cf\index.db",
+    r"C:\資料(private)\ws\.cf\index.db", r"\\server\private share\ws\.cf\index.db",
+    "/home/u/My private Projects/ws/.cf/index.db",
+    # 拡張長の形・デバイスの形(ドライブの「:」の後ろを残さない)
+    r"\\?\D:\Profiles\private name\ws\.cf\index.db", r"\\.\D:\Profiles\private\index.db",
+    r"\\?\UNC\server\private share\ws\index.db",
+    # 段の中の「'」(O'Brien のような名前)と、POSIX の段の中の「:」
+    r"D:\Profiles\O'private\ws\.cf\index.db", "/home/O'private/ws/.cf/index.db", "/home/u/a:private/ws/.cf/index.db",
+    # ~/ の後ろと、file: の URI
+    "~/private/ws/.cf/index.db", "file:/home/private/ws/.cf/index.db?mode=ro",
+    "file:////server/private%20share/ws/.cf/index.db?mode=ro",
+])
 def test_no_index_message_hides_the_path_but_keeps_the_cause(capsys, secret):
     from context_foundation.webui import _no_index
     err = _no_index(RuntimeError(f"索引がありません: {secret}(作り直してください)"))
     assert (err.status, err.code) == (503, "no_index")
-    assert "private" not in err.message and "索引がありません: <path>" in err.message, err.message
+    assert "private" not in err.message and "索引がありません: <path>(作り直してください)" in err.message, err.message
     assert secret in capsys.readouterr().err        # 伏せない詳しい文は、標準エラーにだけ書く
+
+
+@pytest.mark.parametrize("message, shown", [
+    # store.open_index の形: 括弧を閉じ、後ろの原因を残す
+    (r"索引を開けません(D:\Profiles\private name\ws\.cf\index.db): unable to open database file",
+     "索引を開けません(<path>): unable to open database file"),
+    # OSError の文(repr で \ が 2 つになる)
+    ("[Errno 2] No such file or directory: 'D:\\\\Profiles\\\\private name\\\\index.db'",
+     "[Errno 2] No such file or directory: '<path>'"),
+    # 日本語の直後のパスも伏せる。URL のスキームはドライブと見なさない
+    ("場所/home/private/ws/index.db です", "場所<path> です"),
+    ("disk I/O error、1/2 の割合 and/or https://example.com/a/b `/context-index`",
+     "disk I/O error、1/2 の割合 and/or https://example.com/a/b `/context-index`"),
+    # 引用符で囲んだパスが 2 つ並んでも、間の文を残す
+    ("'D:\\\\Profiles\\\\J private\\\\a.txt' is not in the subpath of 'D:\\\\Profiles\\\\J private\\\\root'",
+     "'<path>' is not in the subpath of '<path>'"),
+    ("'/a/private b/c' and '/d/private e/f'", "'<path>' and '<path>'"),
+    # POSIX のパスの後ろの「: 」からは原因の文
+    ("/home/private/ws/.cf/index.db: see docs/x", "<path>: see docs/x"),
+    # 割り切り: 最後の段の括弧より後ろは残る(既定の索引の名前では起きない。CHANGELOG に書いた)
+    (r"索引を開けません(C:\ws\.cf\索引(x).db): unable", "索引を開けません(<path>(x).db): unable"),
+])
+def test_hide_paths_keeps_the_text_around_the_path(message, shown):
+    from context_foundation.webui import _hide_paths
+    assert _hide_paths(message) == shown
 
 
 def test_no_index_message_keeps_a_cause_without_a_path():

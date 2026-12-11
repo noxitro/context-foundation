@@ -643,7 +643,8 @@ canvas「コード検索」(id は `context-search`)に開きます。
   この画面を最上位の遷移として開きます【実測】。ほかのページが iframe に
   入れようとしても、合言葉を知らなければ 403 です
 - 索引を読めないときの 503 の本文では、原因の文の絶対パス(索引の場所)を
-  `<path>` に伏せます(0.7.1 から)。伏せない文は標準エラーにだけ書きます
+  `<path>` に伏せます(0.7.1 から。空白を含むパスを途中で切らないのは
+  0.7.2 から)。伏せない文は標準エラーにだけ書きます
   (拡張から起こしたときは `.cf\context-search.log`、`ctxf ui` と
   `search-ui.bat` ではコンソール)
 - サーバーは、同じ索引には 1 つだけで、動いていれば使い回します。Copilot を
@@ -1804,7 +1805,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.7.1"
+  "version": "0.7.2"
 }
 ```
 
