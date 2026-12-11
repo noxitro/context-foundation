@@ -269,8 +269,15 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
-# 応答の本文から伏せる、絶対パスの形(Windows のドライブ・\\ で始まる共有・POSIX の 2 段以上)
-_ABS_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|]*|(?<![\w.:/\\])/(?:[^\s/\"'<>|]+/)+[^\s\"'<>|]*")
+# 応答の本文から伏せる、絶対パスの形(Windows のドライブ・\\ で始まる共有・POSIX の 2 段以上)。
+# 途中の段(後ろに区切りが続く段)は、空白や括弧を含んでよい(利用者名に空白のある家のフォルダや「OneDrive - 所属」の形を
+# 途中で切らない)。最後の段は、空白・「:」・全角の括弧と句読点で終える(後ろに続く原因の文を残す)。
+# 前の文字は ASCII の英数字だけを見る(日本語の直後のパスも伏せる。「http:」の「p:」は伏せない)
+_PATH_MID = r"[^\s\\/\"'<>|:][^\\/\"'<>|:\n]*"
+_PATH_LAST = r"[^\s\\/\"'<>|:()、。:「」]*"
+_ABS_PATH = re.compile(
+    rf"(?<![A-Za-z0-9_])(?:[A-Za-z]:[\\/]+|\\\\+)(?:{_PATH_MID}[\\/]+)*{_PATH_LAST}"
+    rf"|(?<![A-Za-z0-9_.:/\\~])/+(?:{_PATH_MID}/+)+{_PATH_LAST}")
 
 
 def _hide_paths(text: str) -> str:
