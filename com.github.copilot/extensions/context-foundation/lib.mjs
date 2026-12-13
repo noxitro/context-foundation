@@ -30,9 +30,16 @@ export function lastCwd(events) {
 // 相対パスも使わない(拡張の今のフォルダから数えることになる)
 export function sessionFolder(...candidates) {
   for (const c of candidates) {
-    if (typeof c === "string" && c && isAbsolute(c)) return c;
+    if (typeof c === "string" && c && fullPath(c)) return c;
   }
   return "";
+}
+
+// どのフォルダからも数えない、完全なパスか。Windows では、ドライブか \\ から書いたものだけ(\work や /work は、
+// 今のドライブから数えるので、使わない)
+export function fullPath(p, platform = process.platform) {
+  if (platform === "win32") return /^[A-Za-z]:[\\/]/.test(p) || /^[\\/]{2}[^\\/]/.test(p);
+  return isAbsolute(p);
 }
 
 export const NO_SESSION_FOLDER_TEXT = "このセッションの作業フォルダが分からないので、検索の画面を開けませんでした。" +
@@ -458,7 +465,11 @@ export function searchTarget(cwd, env = {}, rebuild = () => "", exists = existsS
   if (config && exists(indexFile(config))) return { config };
   if (env.CF_CONFIG) {
     // CF_CONFIG で設定を指しているときは、画面からは作らない(ctxf.py ui --workspace は、CF_CONFIG と同時に使えない)
-    return { message: `CF_CONFIG の指す設定(${config})には、まだ索引がありません。ターミナルで次を実行すると作れます: ${rebuild(config)}` };
+    const cmd = rebuild(config);
+    return {
+      message: `CF_CONFIG の指す設定(${config})には、まだ索引がありません。` +
+        (cmd ? `ターミナルで次を実行すると作れます: ${cmd}` : "ターミナルで、その設定を --config に渡して ctxf.py index を実行すると作れます"),
+    };
   }
   return { config: config || join(resolve(cwd), ".cf", "index.db") };
 }
@@ -674,18 +685,24 @@ export function searchOpenedText(how, url) {
 }
 
 // ctxf.py ui が用意の前に終わったときの文。code は終了コード、out は標準出力、log はログのパス(ログを作れなかった
-// ときは ""。無いファイルを指さない)、setup は用意のコマンド、rebuild は索引を作り直すコマンド(分からなければ "")。
+// ときは ""。無いファイルを指さない)、setup は用意のコマンド、rebuild は索引を作るコマンド(分からなければ "")。
+// 読めない索引は、索引のファイルを消すか名前を変えてから、作り直す(読めないままでは、CLI も、保存用の索引かを
+// 確かめられずに終わる)。renamable が真なら、その後は画面から(/context-find)。偽(CF_CONFIG で設定を指している)
+// なら、画面は開かないので、ターミナルのコマンド(rebuild)で。
 // 用意(setup)がまだのときは、入口が用意の前の画面を出すので、ここには来ない(0.7.5 から)。4 で終わるのは、隣の
 // .venv が壊れているとき(リポジトリを取得した人)と、用意の前の画面を動かせる python が無いときだけ
-export function searchFailureMessage(code, out, log, setup, rebuild = "") {
+export function searchFailureMessage(code, out, log, setup, rebuild = "", renamable = true) {
   if (code === 4) {
     return "この PC の用意(setup)が済んでいないか、古くなっていて、検索の画面を開けませんでした。" +
       `ターミナルで次を実行してから、もう一度 /${FIND_COMMAND} を打ってください:\n${repairCommand(out) || setup}`;
   }
   if (code === 3) {
-    return "索引を読めなかったので、検索の画面を開けませんでした。" + (log ? `わけはログにあります: ${log}` : "") +
-      (rebuild ? `\nターミナルで次を実行して索引を作り直すと、直ることがあります:\n${rebuild}` : "") +
-      `\nそれでも読めないときは、.cf フォルダの index.db を別の名前に変えてから /${FIND_COMMAND} を打つと、画面の「設定」から作り直せます`;
+    const how = renamable
+      ? `索引のファイル(.cf フォルダの index.db)を消すか、別の名前に変えてから /${FIND_COMMAND} を打つと、画面の「設定」から作り直せます`
+      : rebuild
+        ? `索引のファイルを消すか、別の名前に変えてから、ターミナルで次を実行すると、作り直せます:\n${rebuild}`
+        : "CF_CONFIG の指す索引を、ターミナルで作り直してください";
+    return "索引を読めなかったので、検索の画面を開けませんでした。" + (log ? `わけはログにあります: ${log}` : "") + `\n${how}`;
   }
   const tail = hideToken(logTail(out));
   return `検索の画面のサーバーを起動できませんでした(終了コード ${code})。${log ? `ログ: ${log}` : ""}${tail ? `\n${tail}` : ""}`;
@@ -838,6 +855,20 @@ export function escapeMarkdown(s) {
 // パスを比べられる形にする(\\?\ を外す・/ を \ に・末尾の \ を外す・小文字に)。在る場所なら実体に揃える。空なら ""
 export function pathKey(p) {
   return realOrSelf(p).replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+}
+
+// まだ無い場所も、在る所までは実体に揃えた鍵(Windows のパス)。索引のファイルは、作る前には無く、作った後には在る。
+// pathKey だけだと、ジャンクション越しの作業フォルダで、作る前と後の鍵が食い違う(同じ索引にサーバーを 2 つ起こす)
+export function stablePathKey(p, exists = existsSync) {
+  let head = String(p ?? "");
+  const tail = [];
+  while (head && !exists(head)) {
+    const up = win32.dirname(head);
+    if (up === head) break;
+    tail.unshift(win32.basename(head).toLowerCase());
+    head = up;
+  }
+  return [pathKey(head), ...tail].join("\\");
 }
 
 function realOrSelf(p) {

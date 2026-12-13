@@ -52,6 +52,7 @@ GET /<name>(app.css・app.js など)
 GET /api/*・POST /api/*
   ヘッダー X-CF-Token: <token> が要る(無い・違う → 403 {"error": {"code": "forbidden"}})
   索引が消えた・壊れた → 503 {"error": {"code": "no_index"}}(status・search・open のどれも)
+  (作業フォルダの .cf の設定で開いていて、索引のファイルが消えたときは、下の「索引がまだ無い」形に戻る。0.8.1 から)
   索引がまだ無い作業フォルダで開いたとき(`ui --workspace`。0.7.4 から): status と settings は "no_index": true で
   答える(index と config は null、modes は空)。search と open は 409 no_index_yet。索引ができたら、次の問い合わせ
   から、その索引を使う(開き直さなくてよい)
@@ -192,6 +193,7 @@ POST /api/index  (Content-Type: application/json、本文は 32 KB まで。0.7.
       plan は {"keep": [{"id", "root"}], "add": [...], "remove": [...]}(create は add だけ。update と rebuild は空)
   400 bad_request(action や folders の形)・bad_folder(無いフォルダ、ほかの source の中、など)、
   409 busy(索引を書き直しているものがある)・no_index_yet・has_index・snapshot(保存用の索引は書き直さない)・
+  index_unreadable(読めない索引で、設定も索引の中にある。作り直せない。index.db を消せば、作る形に戻る)・
       config_error(設定を読めない・書き換えられない)、500 job_failed(始められなかった)
 
 POST /api/index/stop  (本文は {}。受ける条件は /api/index と同じ。0.7.4 から)
@@ -461,14 +463,18 @@ def _hide_paths(text: str) -> str:
     return _ABS_PATH.sub("<path>", text)
 
 
+UNREADABLE_TEXT = ("この索引は読めず、検索するフォルダの設定も索引の中にあるので、作り直せません。.cf フォルダの "
+                   "index.db を消すか、別の名前に変えると、この画面の「設定」から作り直せます(フォルダは選び直します)")
+
+
 def _no_index(e: Exception) -> ApiError:
     # 応答の本文には、例外の文の絶対パス(索引のファイルの場所)を伏せて入れる(原因の手がかりは残す)。
     # 伏せない詳しい文は、標準エラー(拡張から起こしたときは .cf/context-search.log)にだけ書く
     detail = (str(e).splitlines() or [""])[0] or type(e).__name__
     sys.stderr.write(f"検索の画面のサーバー: 索引を読めません: {type(e).__name__}: {detail[:500]}\n")
     return ApiError(503, "no_index", f"索引を読めません: {_hide_paths(detail)[:300]}"
-                    "(設定の表示の「すべて作り直す」か、ターミナルの `ctxf.py index --full` で作り直すと直ることが"
-                    "あります。詳しい文は標準エラーにあります)")
+                    "(索引のファイル(.cf フォルダの index.db)を消すか、別の名前に変えると、設定の表示から作り直せます。"
+                    "CF_CONFIG で索引を指しているときは、ターミナルで作り直してください。詳しい文は標準エラーにあります)")
 
 
 def _hide_job(job: dict | None) -> dict | None:
@@ -584,8 +590,32 @@ class UiState:
         self.start_warm_up()
         return True
 
+    def release(self) -> bool:
+        """使っていた索引のファイルが消えていたら、索引がまだ無い状態に戻る(戻ったら True)。読めなくなった索引を、
+        消すか別の名前に変えれば、開いたままの画面から作り直せる(0.8.0 までは、サーバーを止めるまで 503 のまま。
+        設定の表示も 503 なので、ボタンが出ず、画面からは直せなかった)。
+        戻るのは、作業フォルダの .cf にある設定(索引の中に持つ形と、config.toml)だけ(索引がまだ無い作業フォルダで
+        開いたときと同じ形。config.toml は残っているので、その検索するフォルダで作れる。preset)。CF_CONFIG で
+        設定を指しているときは、戻らない(画面から作るコマンドは --workspace で、CF_CONFIG と同時には使えない)。"""
+        cfg = self.cfg
+        if cfg is None or os.environ.get("CF_CONFIG"):
+            return False
+        home = self.workspace / CONFIG_DIR_NAME
+        if (Path(cfg.config_path) not in (home / INDEX_FILE_NAME, home / CONFIG_FILE_NAME)
+                or os.path.lexists(cfg.index_path)):
+            return False
+        with self.lock:
+            if self.cfg is not cfg:
+                return False
+            self.cfg = self.keyword_searcher = self.searcher = None
+            self.embedding, self.embedding_reason = "unavailable", None
+            self.cfg_stamp = self.warm_sig = None
+        return True
+
     def adopt(self) -> bool:
-        """索引がまだ無い状態で開いたとき、できた索引を使い始める(使い始めたら True)。あるときは何もしない。"""
+        """索引がまだ無い状態で開いたとき、できた索引を使い始める(使い始めたら True)。あるときは何もしない
+        (使っていた索引のファイルが消えていたら、先に、索引がまだ無い状態に戻る。release)。"""
+        self.release()
         if self.cfg is not None:
             return False
         from .config import load_config
@@ -638,6 +668,15 @@ class UiState:
     def _index_path(self) -> Path:
         return Path(self.keyword_searcher.index_path) if self.keyword_searcher is not None \
             else self.cf_dir / INDEX_FILE_NAME
+
+    def _building_index_path(self) -> Path:
+        """作っている索引の場所(止めるときに、途中のファイルを探す)。索引がまだ無く、設定ファイルが別の名前を
+        指しているときは、そこ。"""
+        if self.keyword_searcher is None:
+            preset, _ = self.preset()
+            if preset is not None:
+                return Path(preset.index_path)
+        return self._index_path()
 
     # 索引が読めることを、起動の前に確かめる(読めなければ IndexError_)。索引がまだ無いときは、確かめるものが無い
     def check_index(self) -> None:
@@ -1043,9 +1082,12 @@ class UiState:
             try:
                 snapshot = bool(self.status()["index"].get("snapshot"))
             except ApiError as e:
-                # 索引を読めないときも、すべて作り直すのは通す(読めない索引を直す手として、画面が案内している)
+                # 索引を読めないときも、すべて作り直すのは通す(読めない索引を直す手として、画面が案内している)。
+                # ただし、設定も索引の中にある形(既定)では、CLI も設定を読めずに終わるので、始める前に断る
                 if e.code != "no_index" or action != "rebuild":
                     raise
+                if Path(cfg.config_path) == Path(cfg.index_path):
+                    raise ApiError(409, "index_unreadable", UNREADABLE_TEXT) from None
                 snapshot = False
             if snapshot:
                 raise ApiError(409, "snapshot", "保存用の索引(スナップショット)は、この画面からは書き直せません")
@@ -1101,7 +1143,7 @@ class UiState:
         """この画面から始めた索引づくりを止める。{"stopped": bool}(走っていなければ false)。"""
         from .indexjob import stop
         with self.job_lock:
-            return {"stopped": stop(self.cf_dir, self._index_path())}
+            return {"stopped": stop(self.cf_dir, self._building_index_path())}
 
     # ---- 用意(setup)とモデル(画面のボタンから。0.7.5 から)
     def start_setup(self, body: object) -> dict:
@@ -1327,8 +1369,8 @@ class BareState:
 
     def begin(self) -> None:
         """起動のとき: 用意のやり直しを頼まれていれば(頼みのファイル)、すぐ始める。"""
-        from .indexjob import JobError
-        from .setupjob import start, take_request, write_failed
+        from .indexjob import JobBusy, JobError
+        from .setupjob import read_job, start, take_request, write_failed
         want = take_request()
         if want is None:
             if self.reason == "requested":
@@ -1336,6 +1378,13 @@ class BareState:
             return
         try:
             self.watching = start(want["gpu"]).get("id")
+        except JobBusy:
+            # ほかの画面から始めた用意が、もう走っている。その様子には触れず(「失敗」と書かない)、それが終わるのを
+            # 待つ(hold はそのまま。書き直している最中の仮想環境で、起こし直さない)
+            job = read_job()
+            self.watching = (job or {}).get("id")
+            if self.watching is None:
+                self.hold = False
         except JobError as e:
             sys.stderr.write(f"検索の画面のサーバー: {e}\n")
             write_failed(want["gpu"], str(e))

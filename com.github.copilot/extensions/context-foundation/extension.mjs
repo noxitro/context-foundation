@@ -28,8 +28,8 @@ import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT, pathKey,
-  pluginRoot, searchTarget, sessionFolder, workspaceOf,
+  commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT,
+  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf,
   AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand,
   SEARCH_CANVAS_ID, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId, searchOpenedText,
@@ -50,7 +50,7 @@ let sessionDir = "";      // 最後に見たセッションの作業フォルダ
 // セッションの作業フォルダ。first は、ホストが知らせたもの(canvas を開くとき)。無ければ、セッションの出来事から読む。
 // 分からなければ投げる(拡張の今のフォルダでは代えない。lib.mjs の sessionFolder)
 async function sessionCwd(...first) {
-  const cwd = sessionFolder(...first, lastCwd(await session.getEvents().catch(() => [])));
+  const cwd = sessionFolder(...first) || sessionFolder(lastCwd(await session.getEvents().catch(() => [])));
   if (!cwd) throw new Error(NO_SESSION_FOLDER_TEXT);
   sessionDir = cwd;
   return cwd;
@@ -160,16 +160,17 @@ const uiPool = uiServerPool({
     timeout: (config) => `検索の画面のサーバーが ${SEARCH_READY_MS / 1000} 秒のうちに用意できませんでした。` +
       (logShown(config) ? `ログ: ${logShown(config)}` : ""),
     exit: (code, out, config) => searchFailureMessage(code, out, logShown(config),
-      `python -I "${ctxfPath()}" setup`, rebuildCommand(config)),
+      `python -I "${ctxfPath()}" setup`, rebuildCommand(config), !process.env.CF_CONFIG),
     error: (err) => cannotStart({ error: err }),
   },
-  keyOf: process.platform === "win32" ? pathKey : undefined,
+  keyOf: process.platform === "win32" ? stablePathKey : undefined,
 });
 const ensureUiServer = (config) => uiPool.ensure(config);
-// 索引を読めなかったときに勧める、ターミナルでの作り直し(画面を開けないので、画面からは直せない)
+// CF_CONFIG で設定を指しているときに勧める、ターミナルでの索引づくり(画面からは作れない)。設定ファイル
+// (config.toml)を指しているときだけ(設定も索引の中にある形では、索引が無い・読めないと、設定も無い)。
 // シェルが別の意味に読む文字($ や % など)を含むパスは、コマンドの形では書かない(lib.mjs の commandSafe)
 function rebuildCommand(config) {
-  if (!commandSafe(ctxfPath()) || !commandSafe(config)) return "";
+  if (!/\.toml$/i.test(config ?? "") || !commandSafe(ctxfPath()) || !commandSafe(config)) return "";
   return `python -I "${ctxfPath()}" index --config "${config}"`;
 }
 

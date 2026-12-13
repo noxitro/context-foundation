@@ -189,7 +189,10 @@ will be added and removed, and then update. A build started here can be
 stopped with "止める" (Stop); the previous index stays usable. The page also
 opens in a workspace that has no index yet and starts on "索引を作る" (Build
 the index) with the top-level folders ticked. The build runs in its own
-process, so it continues if you close the page or quit Copilot.
+process, so it continues if you close the page or quit Copilot. If the page
+says it cannot read the index, delete or rename the index file (`index.db`
+in the `.cf` folder): the page goes back to "索引を作る" within a few
+seconds and you can build it again from there (since 0.8.1).
 
 Setup and the model folder from the page (since 0.7.5): the page opens even
 before this PC is set up. It then shows only "この PC の用意" (Setup on

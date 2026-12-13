@@ -29,8 +29,8 @@ import time
 import traceback
 from pathlib import Path
 
-from .indexjob import (PKG_PARENT, JobError, _await_start, _exit_code, _log_tail, _neutral_cwd, _now, _other_running,
-                       _settled, _spawn_detached, _write, _write_final)
+from .indexjob import (PKG_PARENT, JobError, _await_start, _before_start, _claim, _exit_code, _log_tail, _neutral_cwd,
+                       _now, _other_running, _settled, _spawn_detached, _write, _write_final)
 
 STATE_NAME = "context-setup.json"
 LOG_NAME = "context-setup.log"            # 0.7 までの拡張の /context-setup と同じ名前
@@ -199,6 +199,7 @@ def start(gpu: bool | None, *, wait_seconds: float = START_WAIT_SECONDS) -> dict
     except OSError as e:
         raise JobError(f"利用者ごとの置き場を作れませんでした: {type(e).__name__}") from None
     job_id = secrets.token_hex(8)
+    seen = _before_start(_read_raw, job_id)
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE,
                 "cwd": _neutral_cwd(), "timeout": 60}
     if os.name == "nt":
@@ -210,7 +211,7 @@ def start(gpu: bool | None, *, wait_seconds: float = START_WAIT_SECONDS) -> dict
     if done.returncode != 0:
         detail = (done.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
         raise JobError("用意を起こせませんでした" + (f": {detail[-1][:200]}" if detail else ""))
-    if _await_start(_read_raw, job_id, wait_seconds):
+    if _await_start(_read_raw, job_id, wait_seconds, seen):
         return read_job() or {"id": job_id, "state": "running"}
     tail = _log_tail(log_path())
     raise JobError("用意が始まりませんでした" + (f": {tail}" if tail else ""))
@@ -289,14 +290,13 @@ def _run(state: Path, job_id: str, entry: str, flags_json: str) -> int:
     画面は、起こし直した後に、設定の表示で自分で見る)。"""
     from .sysinfo import process_start_id
     read = lambda: _read_state(state)                      # noqa: E731
-    if _other_running(read(), job_id):                     # 別の画面から始めた用意が走っている。身を引く
-        return 3
     flags = [f for f in json.loads(flags_json) if f in FLAGS][:1]
     gpu = None if not flags else flags[0] == "--gpu"
     started, t0 = _now(), time.monotonic()
     base = {"id": job_id, "pid": os.getpid(), "start_id": process_start_id(os.getpid()), "started": started,
             "gpu": gpu}
-    _write(state, {**base, "state": "running"})
+    if not _claim(state, read, job_id, {**base, "state": "running"}):   # 別の画面から始めた用意が走っている。身を引く
+        return 3
     code = 1
     try:
         kw: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}

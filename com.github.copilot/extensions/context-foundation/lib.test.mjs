@@ -1,13 +1,13 @@
 // lib.mjs の単体テスト(node --test。tests/test_plugin.py から流す)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  commandHandler, commandSafe, escapeMarkdown, findConfig, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
-  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder,
+  commandHandler, commandSafe, escapeMarkdown, findConfig, fullPath, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
+  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder, stablePathKey,
   SDK_NAMES, workspaceOf,
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand, parseReady,
@@ -284,6 +284,10 @@ test("sessionFolder: 絶対パスの文字列だけを作業フォルダにす�
   // 相対パス・文字列でないもの・空は使わない(拡張の今のフォルダから数えない)
   assert.equal(sessionFolder("game", ".", "..\\x", 12, null, {}), "");
   assert.equal(sessionFolder(), "");
+  // Windows では、ドライブか \\\\ から書いたものだけ(\\work や /work は、今のドライブから数える)
+  for (const p of ["C:\\w", "c:/w", "\\\\server\\share\\w"]) assert.ok(fullPath(p, "win32"), p);
+  for (const p of ["\\work", "/work", "C:w", "w", "\\\\", ""]) assert.ok(!fullPath(p, "win32"), p);
+  assert.ok(fullPath("/work", "linux") && !fullPath("work", "linux"));
   assert.match(NO_SESSION_FOLDER_TEXT, /作業フォルダが分からない/);
 });
 
@@ -403,9 +407,16 @@ test("searchFailureMessage: 用意を直せない・索引を読めない・ほ�
   assert.match(m4, /ターミナルで次を実行してから、もう一度 \/context-find を打ってください:\npython -I "P\\ctxf.py" setup$/);
   // 入口の文から直すコマンドを読めなければ、渡された用意のコマンドを出す
   assert.match(searchFailureMessage(4, "", "L", "python -I x setup"), /\npython -I x setup$/);
+  // 読めない索引は、索引のファイルを消すか名前を変えてから、画面で作り直す(コマンドは勧めない。読めないままでは、
+  // CLI も終わる)
   const m3 = searchFailureMessage(3, "", "L.log", "S", "python -I x index --config C");
-  assert.match(m3, /索引を読めなかった.*L\.log\n.*作り直すと、直ることがあります:\npython -I x index --config C\n.*index\.db を別の名前に/s);
-  assert.match(searchFailureMessage(3, "", "L.log", "S"), /L\.log\nそれでも読めないときは/);
+  assert.match(m3, /索引を読めなかった.*L\.log\n索引のファイル\(\.cf フォルダの index\.db\)を消すか、別の名前に変えてから \/context-find を打つと/s);
+  assert.doesNotMatch(m3, /python -I x index/);
+  // CF_CONFIG で設定を指しているときは、画面は開かない。消してから、ターミナルのコマンドで(書けなければ、文だけ)
+  const fixed = searchFailureMessage(3, "", "L.log", "S", "python -I x index --config C", false);
+  assert.match(fixed, /索引のファイルを消すか、別の名前に変えてから、ターミナルで次を実行すると、作り直せます:\npython -I x index --config C$/);
+  assert.doesNotMatch(fixed, /context-find/);
+  assert.match(searchFailureMessage(3, "", "L.log", "S", "", false), /L\.log\nCF_CONFIG の指す索引を、ターミナルで作り直してください$/);
   // ログを作れなかったとき("")は、無いファイルを指さない
   assert.doesNotMatch(searchFailureMessage(3, "", "", "S"), /ログ/);
   assert.doesNotMatch(searchFailureMessage(1, "boom\n", "", "S"), /ログ/);
@@ -441,6 +452,9 @@ test("searchTarget: 索引がどこにも無ければ、セッションの作業
     assert.deepEqual(searchTarget(join(root, "indexed"), {}, () => "", () => true), { config: cfg });
     // CF_CONFIG で指した設定に索引が無ければ、画面は開かず、ターミナルのコマンドを知らせる
     const m = searchTarget(ws, { CF_CONFIG: cfg }, (c) => `REBUILD ${c}`).message;
+    // 作り直すコマンドを書けないパスでも、文が途中で切れない
+    const bare = searchTarget(ws, { CF_CONFIG: cfg }, () => "").message;
+    assert.match(bare, /まだ索引がありません。ターミナルで、その設定を --config に渡して ctxf\.py index を実行すると作れます$/);
     assert.match(m, /まだ索引がありません。ターミナルで次を実行すると作れます: REBUILD /);
     assert.ok(m.endsWith(cfg) && !/context-index/.test(m));
     // CF_CONFIG の指す先が無い
@@ -556,6 +570,25 @@ test("uiServerPool: 同じ設定かは keyOf で見分ける(Windows では、�
   assert.equal(plain.started.length, 2);
   // 本物の鍵(pathKey)は、\\?\ と末尾の区切りも揃える
   assert.equal(pathKey("\\\\?\\Z:\\No\\Such\\"), pathKey("z:/no/such"));
+});
+
+test("stablePathKey: 索引を作る前と後で、同じ鍵になる(ジャンクション越しの作業フォルダでも)", { skip: process.platform !== "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "cf-key-"));
+  try {
+    mkdirSync(join(root, "real", "ws"), { recursive: true });
+    symlinkSync(join(root, "real"), join(root, "link"), "junction");
+    const index = join(root, "link", "ws", ".cf", "index.db");
+    const before = stablePathKey(index);                    // .cf も index.db も、まだ無い
+    mkdirSync(join(root, "link", "ws", ".cf"));
+    writeFileSync(index, "");
+    assert.equal(stablePathKey(index), before);
+    assert.equal(before, stablePathKey(join(root, "real", "ws", ".cf", "index.db")));
+    assert.equal(before, stablePathKey(index.toUpperCase().replace(/\\/g, "/")));
+    assert.notEqual(before, stablePathKey(join(root, "real", "other", ".cf", "index.db")));
+    assert.equal(stablePathKey(""), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("uiServerPool: 終わったときの文を作る関数が投げても、断りの決着がつく", async () => {

@@ -454,3 +454,23 @@ def test_a_second_setup_steps_aside_and_leaves_the_running_one_alone(fake):
         setupjob.start(None)
     assert json.loads(setupjob.state_path().read_text(encoding="utf-8")) == running
     assert setupjob.log_path().read_text(encoding="utf-8") == "first setup's log\n"
+
+
+def test_a_request_that_meets_a_running_setup_leaves_its_record_alone(fake, monkeypatch, tmp_path):
+    """用意の前の画面が、起動のときに頼みを拾ったが、ほかの画面から始めた用意が、もう走っていた。その用意の様子を
+    「失敗」で書き直さず、終わるのを待つ(書き直している最中の仮想環境で、起こし直さない)。"""
+    import os
+
+    from context_foundation import indexjob
+    from context_foundation.sysinfo import process_start_id
+    running = {"id": "theirs", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+               "started": indexjob._now(), "gpu": False, "state": "running"}
+    setupjob.home().mkdir(parents=True, exist_ok=True)
+    indexjob._write(setupjob.state_path(), running)
+    monkeypatch.setattr(setupjob, "take_request", lambda: {"gpu": True})
+    state = BareState(tmp_path, "requested")
+    assert state.hold is True
+    state.begin()
+    assert json.loads(setupjob.state_path().read_text(encoding="utf-8")) == running
+    assert state.hold is True and state.watching == "theirs"
+    assert state.poll() is False                           # 走っている間は、起こし直さない

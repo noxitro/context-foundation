@@ -173,18 +173,59 @@ def _log_tail(log: Path, lines: int = 3) -> str:
     return " / ".join(keep[-lines:])[:MESSAGE_MAX_CHARS]
 
 
-def _await_start(read, job_id: str, wait_seconds: float) -> bool:
+BUSY_TEXT = "ほかの画面から始めたものが、もう走っています"
+READ_RETRIES = 3                # 様子のファイルを読めなかった(置き換えの最中)とき、読み直す回数
+CLAIM_SETTLE_SECONDS = 0.05     # 「始めた」と書いてから、ほかの仕事が同時に書いていないかを見るまでの間
+
+
+def _read_steady(read) -> dict | None:
+    """様子を読む。読めなければ、少し待って読み直す(Windows では、置き換えの最中に読めないことがある)。"""
+    for attempt in range(READ_RETRIES):
+        raw = read()
+        if raw is not None:
+            return raw
+        if attempt + 1 < READ_RETRIES:
+            time.sleep(0.02)
+    return None
+
+
+def _before_start(read, job_id: str) -> str | None:
+    """始める前の様子を見る。ほかの仕事が走っていれば JobBusy(子を起こさない)。そうでなければ、そこに書かれて
+    いた仕事の id(_await_start に渡す。無ければ None)。setupjob.py も使う。"""
+    raw = _read_steady(read)
+    if _other_running(raw, job_id):
+        raise JobBusy(BUSY_TEXT)
+    return (raw or {}).get("id")
+
+
+def _await_start(read, job_id: str, wait_seconds: float, seen: str | None = None) -> bool:
     """走らせる側が「始めた」と書くまで待つ(read は、様子のファイルを読む関数)。書かれたら True、待ちきれなければ
-    False。ほかの仕事が走っていて、こちらが身を引いたとき(_run)は JobBusy。setupjob.py も使う。"""
+    False。ほかの仕事が走っていて、こちらが身を引いたとき(_launch・_run)は JobBusy。seen は、始める前に様子に
+    書かれていた仕事の id(_before_start)。それとも自分とも違う id が書かれていれば、こちらが身を引いた相手で、
+    もう終わっていても JobBusy にする(待ち切ってから、相手のログの終わりを「失敗のわけ」として出さない)。
+    setupjob.py も使う。"""
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         raw = read()
         if raw and raw.get("id") == job_id:
             return True
-        if _other_running(raw, job_id):
-            raise JobBusy("ほかの画面から始めたものが、もう走っています")
+        if _other_running(raw, job_id) or (raw and raw.get("id") not in (None, job_id, seen)):
+            raise JobBusy(BUSY_TEXT)
         time.sleep(0.1)
     return False
+
+
+def _claim(state: Path, read, job_id: str, running: dict) -> bool:
+    """走らせる側が、「始めた」と書いて、自分の番かを確かめる(自分の番なら True)。
+    2 つの仕事が、ほとんど同時に始まると、どちらも「ほかの仕事は走っていない」と見てから書く。後から書いた
+    ほうの様子が残るので、少し待って読み直し、残っているのが自分でなければ身を引く(残ったほうだけが、仕事を
+    する。そうしないと、先に書いたほうが索引のロックを取り、様子に残ったほうが、ロックで「失敗」と書く)。
+    setupjob.py も使う。"""
+    if _other_running(_read_steady(read), job_id):
+        return False
+    _write(state, running)
+    time.sleep(CLAIM_SETTLE_SECONDS)
+    return not _other_running(_read_steady(read), job_id)
 
 
 def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds: float = START_WAIT_SECONDS) -> dict:
@@ -200,6 +241,8 @@ def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds:
     except OSError:
         pass
     job_id = secrets.token_hex(8)
+    read = lambda: _read_raw(cf_dir)                       # noqa: E731
+    seen = _before_start(read, job_id)
     argv = _child_argv("launch", state_path(cf_dir), job_id, action, json.dumps(commands, ensure_ascii=False))
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE,
                 "cwd": _neutral_cwd(), "timeout": 60}
@@ -212,7 +255,7 @@ def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds:
     if done.returncode != 0:
         detail = (done.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
         raise JobError("索引づくりを起こせませんでした" + (f": {detail[-1][:200]}" if detail else ""))
-    if _await_start(lambda: _read_raw(cf_dir), job_id, wait_seconds):
+    if _await_start(read, job_id, wait_seconds, seen):
         return read_job(cf_dir) or {"id": job_id, "state": "running", "action": action}
     tail = _log_tail(cf_dir / LOG_NAME)
     raise JobError("索引づくりが始まりませんでした" + (f": {tail}" if tail else ""))
@@ -224,18 +267,32 @@ STOP_WAIT_SECONDS = 3.0         # 止めたプロセスが消えるのを待つ�
 def _remove_tmp(index_path: Path, pid: int) -> None:
     """止めた索引づくりの途中のファイル(<索引>.tmp-<pid>)を消す。残すと、その pid が別のプロセスに使い回された
     ときに、「索引づくりが走っている」と見誤る(autoindex.running_index_build は、名前の pid しか見られない)。
-    プロセスが消えるのを少し待ってから消す。消せなければ残す(次の索引づくりが片づける)。計算済みの埋め込み
-    (<索引>.partial)は残す(次の索引づくりが、続きから始める)。"""
+    プロセスが消えるのを少し待ってから消す。Windows では、プロセスが消えた直後は、OS がまだファイルを閉じて
+    いないので、消せるまで試し直す(0.8.1 の初めの形は、1 度だけ試して、いつも消し損ねていた)。それでも
+    消せなければ残す(次の索引づくりが片づける)。計算済みの埋め込み(<索引>.partial)は残す(次の索引づくりが、
+    続きから始める)。"""
     from .sysinfo import pid_alive
     deadline = time.monotonic() + STOP_WAIT_SECONDS
     while pid_alive(pid) is not False and time.monotonic() < deadline:
         time.sleep(0.05)
     base = index_path.with_name(index_path.name + f".tmp-{pid}")
-    for q in (base, *(base.with_name(base.name + tail) for tail in ("-wal", "-shm", "-journal"))):
-        try:
-            q.unlink()
-        except OSError:
-            pass
+    left = [base, *(base.with_name(base.name + tail) for tail in ("-wal", "-shm", "-journal"))]
+    while True:
+        left = [q for q in left if not _unlinked(q)]
+        if not left or time.monotonic() >= deadline:
+            return
+        time.sleep(0.05)
+
+
+def _unlinked(path: Path) -> bool:
+    """消せたか(もともと無いときも True)。"""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def stop(cf_dir: Path, index_path: Path | None = None) -> bool:
@@ -312,12 +369,11 @@ def _run(state: Path, job_id: str, action: str, commands_json: str) -> int:
     0.8.0 までは、後から来たほうがロックで失敗し、その「失敗」で、動いている仕事の様子を上書きしていた)。"""
     from .sysinfo import process_start_id
     read = lambda: _read_raw(state.parent)                 # noqa: E731
-    if _other_running(read(), job_id):
-        return 3
     started, t0 = _now(), time.monotonic()
     base = {"id": job_id, "action": action, "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
             "started": started}
-    _write(state, {**base, "state": "running"})
+    if not _claim(state, read, job_id, {**base, "state": "running"}):
+        return 3
     code = 1
     try:
         from .cli import main as cli_main
