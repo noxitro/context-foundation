@@ -349,7 +349,7 @@ BUILD_LOG_FRESH_SECONDS = 120            # ログが、これより前に書か�
 
 
 def read_build(cfg: Config, auto: dict | None = None) -> dict | None:
-    """作業フォルダの索引を書き直している、自動の更新ではない索引づくり(`ctxf index`・/context-index)の様子。
+    """作業フォルダの索引を書き直している、自動の更新ではない索引づくり(`ctxf index`・検索の画面のボタン)の様子。
     {pid, progress?}。走っていなければ None。auto は read_state の結果(その pid の書き直しは、自動の更新として
     出すので、ここでは数えない)。ターミナルから流した索引づくりは、ログがここに無いので、進み具合は付かない。
     例外は出さない。"""

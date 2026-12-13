@@ -1221,6 +1221,27 @@ def wait_idle(ui, seconds=120):
     raise AssertionError("索引づくりが終わりません")
 
 
+def test_the_server_can_be_restarted_on_the_same_port_right_after_a_request(tmp_path):
+    """用意のあとの起こし直し: 前のサーバーが応えた直後でも、同じ番号で待ち受けられる。
+
+    Linux は、前のサーバーの側にも SO_REUSEADDR が付いていないと断る(0.7.5 は、ここで Address already in use に
+    なった)。Windows では、付けない(ほかのプロセスに番号を横取りさせない)。"""
+    from context_foundation.webui import _bind
+
+    assert UiServer.allow_reuse_address is (os.name != "nt")
+    first = start_empty(tmp_path)
+    port, token = first.port, first.token
+    # サーバーが先に閉じるつながりを、1 つ残す(サーバーの番号の側に、閉じた後の待ちが残る)
+    assert api(first, "/api/status", headers={"Connection": "close"})[0] == 200
+    time.sleep(0.3)
+    stop(first)
+    again = _bind(UiState(None, workspace=tmp_path, editor=None), port, token, True)
+    try:
+        assert again.port == port and again.token == token
+    finally:
+        again.server_close()
+
+
 def test_without_an_index_the_page_opens_and_offers_the_folders(corpus_copy):
     (corpus_copy / "node_modules").mkdir()            # 候補に出さない名前
     (corpus_copy / ".hidden").mkdir()

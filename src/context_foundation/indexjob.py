@@ -9,7 +9,7 @@
   (Windows の taskkill /T は、親の pid をたどる)。親が先に終わっていれば、たどられない
 - 走らせる側は、始めに .cf/context-index.json に {state: "running", pid, ...} を書き、決まった CLI の
   コマンド(index。フォルダを替えるときは、その前に sources --set)を順に流し、終わったら結果を書く
-- 出力(進み具合の行)は .cf/context-index.log に書く(拡張の /context-index と同じ名前。毎回書き直す)
+- 出力(進み具合の行)は .cf/context-index.log に書く(0.7 までの拡張の /context-index と同じ名前。毎回書き直す)
 
 このファイルの先頭の import は、標準ライブラリだけ(CLI は、走らせる側が動くときに読む)。
 """
@@ -48,10 +48,24 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+WRITE_RETRY_SECONDS = 5.0       # 様子のファイルを置き換えられないとき(読む側が開いている)、試し直す時間
+
+
 def _write(path: Path, state: dict) -> None:
+    """様子を書く(別の名前に書いてから置き換える)。Windows では、読む側(画面のサーバー)がちょうど開いている間は
+    置き換えられない(PermissionError)。少しの間 試し直す: ここであきらめると、「終わった」が書かれないまま
+    プロセスが消え、成功した仕事が「止まった」と読まれる(0.7.4 と 0.7.5 で、まれに起きていた)。"""
     tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    deadline = time.monotonic() + WRITE_RETRY_SECONDS
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
 
 
 def _read_raw(cf_dir: Path) -> dict | None:
@@ -76,6 +90,18 @@ def _alive(raw: dict) -> bool:
     return True
 
 
+def _settled(raw: dict, read) -> tuple[dict, bool]:
+    """(状態, 止まったか)。running なのにプロセスがいないとき、もう一度読む: 走らせる側は「終わった」と書いてから
+    消えるので、その間際に読むと、消えたほうだけを見て「止まった」と見誤る(0.7.4 と 0.7.5 は、成功した用意や
+    索引づくりを、まれに「止まった」と返した)。読み直して、同じ id が終わっていれば、その結果を使う。"""
+    if raw.get("state") != "running" or _alive(raw):
+        return raw, False
+    again = read()
+    if again and again.get("id") == raw.get("id") and again.get("state") == "done":
+        return again, False
+    return raw, True
+
+
 def read_job(cf_dir: Path) -> dict | None:
     """画面から始めた索引づくりの様子。まだ一度も始めていなければ None。例外は出さない。
 
@@ -86,10 +112,11 @@ def read_job(cf_dir: Path) -> dict | None:
         raw = _read_raw(Path(cf_dir))
         if raw is None or raw.get("state") not in ("running", "done"):
             return None
+        raw, stopped = _settled(raw, lambda: _read_raw(Path(cf_dir)))
         out = {k: raw[k] for k in ("id", "state", "action", "pid", "started", "finished", "seconds", "result", "code",
                                    "message") if raw.get(k) is not None}
         if out["state"] == "running":
-            if not _alive(raw):
+            if stopped:
                 out["state"], out["result"] = "stopped", "stopped"
             else:
                 from .autoindex import _epoch, read_progress

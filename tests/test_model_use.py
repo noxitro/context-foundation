@@ -470,7 +470,7 @@ def test_setup_skill_asks_before_each_step_and_never_downloads_the_model():
         assert word in launcher, word
     # 1 つで通しで進められること: 用意・モデル・確かめ・索引・終わり
     assert re.findall(r"^## (\d)\. ", text, re.M) == ["1", "2", "3", "4", "5", "6"]
-    assert "/context-index" in text and "`ctxf.py init" in text and "new session" in text
+    assert "/context-find" in text and "`ctxf.py init" in text and "new session" in text
     assert "[Console]::OutputEncoding" in text and "exits with code 4" in text
 
 

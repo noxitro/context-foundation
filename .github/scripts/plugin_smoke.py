@@ -1,8 +1,10 @@
 """プラグインとして入れた人の道筋を、まっさらな環境で通しで確かめる(CI から呼ぶ。手元でも動く)。
 
-  setup(利用者ごとの置き場に仮想環境。モデルは取得しない)→ model download → init → index → search → eval → MCP サーバー → 始めの 1 文
-  → 道具の後の hook(postToolUse。別のフォルダの索引を知らせる)
-  → /context-index・/context-setup・/context-find(Copilot CLI の拡張。node があるときだけ。SDK は偽物に差し替える)
+  検索の画面からの用意(用意の前の画面 → POST /api/setup → 同じ URL のまま本来の画面に替わる)
+  → setup(済んでいることを確かめる。モデルは取得しない)→ model download → init → index → search → eval
+  → MCP サーバー → 始めの 1 文 → 道具の後の hook(postToolUse。別のフォルダの索引を知らせる)
+  → 検索の画面からの索引づくりとフォルダの変更(POST /api/index。画面のボタンと同じ要求)
+  → /context-find(Copilot CLI の拡張。node があるときだけ。SDK は偽物に差し替える)
 
 テスト(pytest)は、埋め込みモデルの実物を使わない。ここでは、実物のモデルを取得して、テスト用の小さな
 コーパス(tests/fixtures)で、検索が答えを上位に出すところまでを見る。標準ライブラリだけで動く。
@@ -16,10 +18,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -31,27 +36,17 @@ EXPECTED_PATH = "Render/BufferPool.cpp"
 # tests/fixtures の質問で、実物のモデルの hybrid が上位 5 件に根拠を出す割合の下限。手元の実測は 0.80
 # (keyword・semantic も同じ)。OS による計算のわずかな差で 1 問動いても落ちないよう、1 問分の余裕を見る
 HIT5_FLOOR = 0.7
-# /context-index を試すための、偽の Copilot の SDK(コマンドを globalThis に置き、知らせを標準出力に出す)と、
+# /context-find を試すための、偽の Copilot の SDK(コマンドを globalThis に置き、知らせを標準出力に出す)と、
 # コマンドを呼んで終わるまで待つ取り次ぎ。本物の SDK は Copilot CLI が渡すので、ここでは動かせない。
 # SDK の名前とコマンドの置き場は版で違う(Copilot CLI 1.0.113 からは @microsoft/copilot-sdk の interaction.commands、
-# 1.0.112 まで と GitHub Copilot app は @github/copilot-sdk の commands)。偽物も、その版の置き場だけを読む
+# 1.0.112 まで と GitHub Copilot app は @github/copilot-sdk の commands)。偽物も、その版の置き場だけを読む。
+# ダイアログ(ui.elicitation)は、呼ばれたら落とす(0.8.0 から、拡張はダイアログを出さない)
 SDK_KINDS = {"@github/copilot-sdk": "opts.commands", "@microsoft/copilot-sdk": "opts.interaction?.commands"}
-# FAKE_DIALOGS=1 のときは、ダイアログを出せるホストのふりをして、どの質問にも初めの値(schema の default)で答える。
-# FAKE_ANSWERS(JSON の配列)があれば、出た順に、その答えを初めの値に重ねる({} は初めの値のまま)
 FAKE_SDK = """export async function joinSession(opts) {
   globalThis.__commands = __COMMANDS__;
-  const dialogs = process.env.FAKE_DIALOGS === "1";
-  const answers = JSON.parse(process.env.FAKE_ANSWERS || "[]");
-  const defaults = (schema) => Object.fromEntries(Object.entries(schema?.properties ?? {})
-    .filter(([, p]) => p.default !== undefined).map(([k, p]) => [k, p.default]));
   return {
-    capabilities: dialogs ? { ui: { elicitation: true } } : {},
-    ui: {
-      elicitation: async ({ message, requestedSchema }) => {
-        console.log(`[dialog] ${message}`);
-        return { action: "accept", content: { ...defaults(requestedSchema), ...(answers.shift() ?? {}) } };
-      },
-    },
+    capabilities: { ui: { elicitation: true } },
+    ui: { elicitation: async () => { throw new Error("the extension opened a dialog"); } },
     getEvents: async () => [{ type: "session.start", data: { context: { cwd: process.env.FAKE_CWD } } }],
     log: async (m, o) => { console.log(`[${o?.level ?? "info"}] ${m}`); },
   };
@@ -59,9 +54,9 @@ FAKE_SDK = """export async function joinSession(opts) {
 """
 DRIVER = """import { pathToFileURL } from "node:url";
 await import(pathToFileURL(process.argv[2]).href);
+console.log(`[commands] ${globalThis.__commands.map((c) => c.name).join(",")}`);
 globalThis.__commands.find((c) => c.name === process.argv[3]).handler({ args: process.argv[4] ?? "" });
 """
-
 
 def run(cmd, **kw) -> subprocess.CompletedProcess:
     t = time.time()
@@ -97,6 +92,68 @@ def mcp_call(proc: subprocess.Popen, mid: int, method: str, params: dict | None 
     return json.loads(proc.stdout.readline().decode("utf-8"))
 
 
+class Page:
+    """検索の画面のサーバー(ctxf.py ui)を起こし、画面と同じ要求を送る。拡張が起こすのと同じ引数で起こす。"""
+
+    def __init__(self, ctxf: list, workspace: Path, env: dict, log: Path):
+        self.log = log
+        self.err = open(log, "w", encoding="utf-8")
+        self.proc = subprocess.Popen([str(c) for c in (*ctxf, "ui", "--json", "--no-open", "--workspace", workspace)],
+                                     stdout=subprocess.PIPE, stderr=self.err, env=env)
+        line = self.proc.stdout.readline().decode("utf-8")
+        try:
+            self.info = json.loads(line)
+        except ValueError:
+            self.stop()
+            check(False, "検索の画面のサーバーが、用意できたことを 1 行の JSON で知らせる", line + self.tail())
+        self.base, _, self.token = self.info["url"].partition("/?t=")
+
+    def tail(self) -> str:
+        self.err.flush()
+        return self.log.read_text(encoding="utf-8", errors="replace")[-2000:]
+
+    def call(self, path: str, body: dict | None = None) -> dict:
+        # ページの中からの要求と同じ頭(合言葉と Origin)を付ける
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode("utf-8"),
+                                     headers={"X-CF-Token": self.token, "Origin": self.base,
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def wait(self, done, what: str, seconds: float = 900) -> dict:
+        """done(status) が真になるまで /api/status を引く。サーバーの入れ替わりの間のつながらなさは待つ。"""
+        end, last = time.time() + seconds, None
+        while time.time() < end:
+            try:
+                last = self.call("/api/status")
+                if done(last):
+                    return last
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
+            if self.proc.poll() is not None:
+                break
+            time.sleep(1)
+        check(False, what, json.dumps(last, ensure_ascii=False)[-1500:] + "\n" + self.tail())
+        return {}
+
+    def stop(self) -> None:
+        # 入口(見張り役)と、その下のサーバーを止める。切り離して動く索引づくり・用意は、止めない
+        if self.proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+            else:
+                try:
+                    os.kill(int(self.info.get("pid", 0)) or self.proc.pid, signal.SIGTERM)
+                except (OSError, AttributeError):
+                    self.proc.terminate()
+            try:
+                self.proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc.stdout.close()
+        self.err.close()
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):          # Windows の既定の文字コードでも、日本語の知らせを出せるように
         try:
@@ -120,13 +177,29 @@ def main() -> int:
     shutil.copytree(REPO / "tests" / "fixtures" / "corpus", corpus)
     ctxf = [sys.executable, "-I", plugin / "ctxf.py"]
 
+    ws2 = work / "workspace2"            # 検索の画面から用意と索引づくりをする作業フォルダ(索引はまだ無い)
+    ws2.mkdir()
+    shutil.copytree(corpus / "engine", ws2 / "engine")
+    shutil.copytree(corpus / "docs", ws2 / "docs")
     if "--skip-setup" not in sys.argv:
+        # 用意がまだの PC でも画面は開き、画面のボタン(POST /api/setup)で用意が始まる。済むと、同じ URL のまま、
+        # 仮想環境の python で動く本来の画面に替わる(0.7.5 から。0.8.0 で /context-setup を無くした後の道)
+        page = Page(ctxf, ws2, env, work / "ui-setup.log")
+        try:
+            st = page.call("/api/status")
+            check(st.get("runtime") is False, "用意がまだでも、検索の画面が開く(用意の前の画面)", json.dumps(st)[:500])
+            started = page.call("/api/setup", {})
+            check(started.get("started") is True, "画面から、用意が始まる", json.dumps(started)[:500])
+            st = page.wait(lambda s: s.get("runtime") is True, "用意が済むと、同じ URL のまま本来の画面に替わる")
+            check(st.get("no_index") is True, "用意の後の画面は、索引がまだ無い作業フォルダとして開く", json.dumps(st)[:500])
+        finally:
+            page.stop()
         p = run([*ctxf, "setup"], env=env)
         models = Path(env["CF_HOME"]) / "models"
         had_model = models.is_dir() and any(models.rglob("*.onnx"))      # CI のキャッシュから戻したもの
         check(p.returncode == 0 and "Python のパッケージ:" in p.stdout
               and ("埋め込みモデル: 入っています" if had_model else "埋め込みモデル: インストールされていません") in p.stdout,
-              "setup が仮想環境を用意し、埋め込みモデルは取得せずに有無を知らせる", p.stdout + p.stderr)
+              "setup が、画面から済ませた用意を確かめ、埋め込みモデルは取得せずに有無を知らせる", p.stdout + p.stderr)
         # モデルは、利用者が確かめたうえで自分で取得するもの。ここでは、その手順(model download)を流す
         p = run([*ctxf, "model", "download"], env=env)
         check(p.returncode == 0, "model download が、埋め込みモデルを取得する", p.stdout + p.stderr)
@@ -195,6 +268,35 @@ def main() -> int:
     check(p.returncode == 0 and "has its own context-foundation index" in note and "--config" in note,
           "postToolUse の hook が、作業フォルダの外の索引を知らせる", p.stdout + p.stderr)
 
+    # 検索の画面からの索引づくり(0.7.4 から。0.8.0 で /context-index を無くした後の道): 画面のボタンと同じ要求で、
+    # 索引を作り、検索するフォルダを替える。本物のモデルで、埋め込みつきの索引になることを、検索で見る
+    page = Page(ctxf, ws2, env, work / "ui-index.log")
+    try:
+        st = page.call("/api/status")
+        check(st.get("runtime") is True and st.get("no_index") is True, "索引がまだ無くても、検索の画面が開く",
+              json.dumps(st)[:500])
+        idle = lambda s: not s.get("busy") and (s.get("job") or {}).get("state") == "done"      # noqa: E731
+        started = page.call("/api/index", {"action": "create", "folders": ["engine", "docs"]})
+        check(started.get("started") is True, "画面から、索引づくりが始まる", json.dumps(started)[:500])
+        st = page.wait(idle, "画面から始めた索引づくりが終わる")
+        check(st["job"].get("result") == "ok" and st.get("no_index") is False and stored_roots(ws2) == ["docs", "engine"]
+              and not (ws2 / ".cf" / "config.toml").exists(),
+              "画面から、選んだフォルダで、設定を持つ索引ができ、開き直さずに使い始める", json.dumps(st["job"])[:800])
+        p = run([*ctxf, "search", QUESTION, "--config", ws2, "--format", "json"], env=env)
+        found = json.loads(p.stdout) if p.returncode == 0 else {}
+        check(found.get("mode") == "hybrid" and EXPECTED_PATH in [x["path"] for x in found["passages"][:5]],
+              "画面から作った索引は埋め込みつきで、hybrid の上位 5 件に根拠が入る", p.stdout[-800:] + p.stderr)
+        plan = page.call("/api/index", {"action": "folders", "folders": ["engine"], "dry_run": True})
+        check(plan.get("started") is False and [x["root"] for x in plan["plan"]["remove"]] == ["docs"],
+              "フォルダを替える前に、外すフォルダを確かめられる(書き換えない)", json.dumps(plan)[:500])
+        first = st["job"]["id"]
+        page.call("/api/index", {"action": "folders", "folders": ["engine"]})
+        st = page.wait(lambda s: idle(s) and s["job"].get("id") != first, "フォルダを替える索引づくりが終わる")
+        check(st["job"].get("result") == "ok" and stored_roots(ws2) == ["engine"],
+              "画面から、検索するフォルダを替えて、索引を作り直す", json.dumps(st["job"])[:800])
+    finally:
+        page.stop()
+
     node = shutil.which("node")
     if node and shutil.which("python"):          # 拡張は、MCP サーバーと同じく PATH の python で入口を動かす
         def fake_sdk(name):  # 偽の SDK を 1 つだけ置く(ホストは、どちらか一方の名前しか向けない)
@@ -207,70 +309,32 @@ def main() -> int:
 
         (work / "drive.mjs").write_text(DRIVER, encoding="utf-8")
         ext = plugin / "com.github.copilot" / "extensions" / "context-foundation" / "extension.mjs"
-        ws2 = work / "workspace2"
-        ws2.mkdir()
-        shutil.copytree(corpus / "engine", ws2 / "engine")
-        # CF_AUTO_INDEX=0: 拡張が起動したときに始める自動の更新(0.5.2 から)が、ここで確かめるコマンドの索引づくりと
-        # ロックを取り合わないように切る(自動の更新は tests/test_auto_index.py と lib.test.mjs で確かめる)
-        ext_env = dict(env, FAKE_CWD=str(ws2), CF_DISPLAY="timeline", CF_AUTO_INDEX="0")
-        fake_sdk("@github/copilot-sdk")
-        p = run([node, work / "drive.mjs", ext, "context-index", "engine"], env=ext_env, timeout=600)
-        check(p.returncode == 0 and "索引ができました" in p.stdout and "keyword だけ" not in p.stdout
-              and (ws2 / ".cf" / "index.db").is_file(), "/context-index が、設定と埋め込みつきの索引を作る(@github の SDK)",
-              p.stdout + p.stderr)
-        fake_sdk("@microsoft/copilot-sdk")
-        p = run([node, work / "drive.mjs", ext, "context-index", ""], env=ext_env, timeout=600)
-        check(p.returncode == 0 and "次の検索からこの索引を使います" in p.stdout,
-              "/context-index が、索引を作り直す(@microsoft の SDK)", p.stdout + p.stderr)
-        # ダイアログを出せるホスト: 引数は使わずに尋ねる。偽の SDK は、どの質問にも初めの値で答える
-        dlg_env = dict(ext_env, FAKE_DIALOGS="1")
-        p = run([node, work / "drive.mjs", ext, "context-index", "full"], env=dlg_env, timeout=600)
-        check(p.returncode == 0 and "引数は使いません" in p.stdout and "何をしますか" in p.stdout
-              and "次の検索からこの索引を使います" in p.stdout and "すべて埋め込み直す" not in p.stdout,
-              "/context-index が、引数を使わずに尋ね、初めの値(更新する)で索引を更新する", p.stdout + p.stderr)
-        ws3 = work / "workspace3"
+        ws3 = work / "workspace3"                # 索引の無い作業フォルダ
         ws3.mkdir()
         shutil.copytree(corpus / "engine", ws3 / "engine")
-        shutil.copytree(corpus / "docs", ws3 / "docs")
-        p = run([node, work / "drive.mjs", ext, "context-index", ""], env=dict(dlg_env, FAKE_CWD=str(ws3)), timeout=600)
-        check(p.returncode == 0 and "(1/2)" in p.stdout and "(2/2)" in p.stdout and "索引ができました" in p.stdout
-              and "埋め込みは" in p.stdout and stored_roots(ws3) == ["docs", "engine"]
-              and not (ws3 / ".cf" / "config.toml").exists(),
-              "/context-index が、フォルダを選ばせ、確かめてから、設定を持つ索引を作る(ダイアログ)", p.stdout + p.stderr)
-        # 検索するフォルダを変える: することを選び、engine だけを選び直し、確かめに「はい」(初めの値)と答える
-        change = json.dumps([{"action": "検索するフォルダを変える"}, {"folders": ["engine"]}, {}], ensure_ascii=False)
-        p = run([node, work / "drive.mjs", ext, "context-index", ""],
-                env=dict(dlg_env, FAKE_CWD=str(ws3), FAKE_ANSWERS=change), timeout=600)
-        check(p.returncode == 0 and "外す: docs" in p.stdout and "検索するフォルダを替えます(外す: docs" in p.stdout
-              and "索引ができました" in p.stdout and stored_roots(ws3) == ["engine"]
-              and not (ws3 / ".cf" / "config.toml").exists(),
-              "/context-index が、検索するフォルダを選び直させ、索引に持たせた設定の source だけを替えて、索引を作り直す",
-              p.stdout + p.stderr)
-        # 索引の無い作業フォルダで用意をすると、終わりに、続けて索引を作るかを尋ねる(初めの値は「索引を作る」)
-        ws4 = work / "workspace4"
-        ws4.mkdir()
-        shutil.copytree(corpus / "engine", ws4 / "engine")
-        p = run([node, work / "drive.mjs", ext, "context-setup", ""], env=dict(dlg_env, FAKE_CWD=str(ws4)), timeout=600)
-        check(p.returncode == 0 and "用意ができました" in p.stdout and "続けて、この作業フォルダ" in p.stdout
-              and "索引ができました" in p.stdout and (ws4 / ".cf" / "index.db").is_file(),
-              "/context-setup が、終わりに尋ねて、続けて索引を作る(ダイアログ)", p.stdout + p.stderr)
-        # 用意はすでに済んでいるので、確かめるだけで終わる(取得はしない)。ログは利用者ごとの置き場に書く
-        p = run([node, work / "drive.mjs", ext, "context-setup", ""], env=ext_env, timeout=600)
-        log = Path(env["CF_HOME"]) / "context-setup.log"
-        check(p.returncode == 0 and "用意ができました" in p.stdout and "索引があります" in p.stdout and log.is_file()
-              and "Python のパッケージ: 入っています" in log.read_text(encoding="utf-8"),
-              "/context-setup が、済んでいる用意を確かめて終わる(@microsoft の SDK)", p.stdout + p.stderr)
-        # /context-find: 偽の SDK は canvas を描けないホストなので、ブラウザーで開こうとする。CF_NO_BROWSER=1 で
-        # ブラウザーを開けないことにして、開けなかったときにだけ、手で開く URL を 1 回だけ知らせることを見る
-        for args in ("buffer pool", "--browser buffer pool"):
-            p = run([node, work / "drive.mjs", ext, "context-find", args],
-                    env=dict(ext_env, CF_NO_BROWSER="1"), timeout=300)
-            check(p.returncode == 0 and p.stdout.count("http://127.0.0.1:") == 1 and "#q=buffer%20pool" in p.stdout
-                  and "--browser" not in p.stdout.split("#q=", 1)[-1],
-                  f"/context-find {args} が、検索の画面のサーバーを起こし、開けなかった URL を 1 回だけ知らせる"
-                  "(@microsoft の SDK)", p.stdout + p.stderr)
+        # CF_AUTO_INDEX=0: 拡張が起動したときに始める自動の更新(0.5.2 から)を切る(自動の更新は
+        # tests/test_auto_index.py と lib.test.mjs で確かめる)。CF_NO_BROWSER=1: ブラウザーを開けないことにして、
+        # 開けなかったときにだけ、手で開く URL を 1 回だけ知らせることを見る(偽の SDK は canvas を描けないホスト)
+        ext_env = dict(env, CF_AUTO_INDEX="0", CF_NO_BROWSER="1")
+        for sdk_name, folder, args in (("@github/copilot-sdk", ws, "buffer pool"),
+                                       ("@microsoft/copilot-sdk", ws, "--browser buffer pool"),
+                                       ("@microsoft/copilot-sdk", ws3, "buffer pool")):
+            fake_sdk(sdk_name)
+            # 拡張のプロセスの今のフォルダは、空のフォルダにする(作業フォルダを取り違えると、ここにログができる。
+            # 0.7.4 と 0.7.5 は、索引の無い作業フォルダで、設定の場所を空の文字のまま使っていた)
+            here = Path(tempfile.mkdtemp(prefix="cf-ext-cwd-", dir=work))
+            p = run([node, work / "drive.mjs", ext, "context-find", args], env=dict(ext_env, FAKE_CWD=str(folder)),
+                    timeout=300, cwd=here)
+            check(not any(here.iterdir()), "拡張が、自分の今のフォルダに何も書かない(作業フォルダを取り違えない)",
+                  ", ".join(x.name for x in here.iterdir()))
+            check(p.returncode == 0 and "[commands] context-find\n" in p.stdout.replace("\r\n", "\n")
+                  and p.stdout.count("http://127.0.0.1:") == 1 and "#q=buffer%20pool" in p.stdout
+                  and "--browser" not in p.stdout.split("#q=", 1)[-1] and "dialog" not in p.stdout + p.stderr,
+                  f"/context-find {args} が、{'索引の無い作業フォルダでも、' if folder is ws3 else ''}検索の画面の"
+                  f"サーバーを起こし、開けなかった URL を 1 回だけ知らせる(拡張のコマンドはこれだけ。{sdk_name})",
+                  p.stdout + p.stderr)
     else:
-        print("  skipped: /context-index・/context-setup(node か python が PATH に無い)")
+        print("  skipped: /context-find(node か python が PATH に無い)")
 
     shutil.rmtree(work, ignore_errors=True)
     print("ALL OK")

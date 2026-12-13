@@ -29,10 +29,10 @@ import time
 import traceback
 from pathlib import Path
 
-from .indexjob import PKG_PARENT, JobError, _alive, _detached_kwargs, _exit_code, _neutral_cwd, _now, _write
+from .indexjob import PKG_PARENT, JobError, _detached_kwargs, _exit_code, _neutral_cwd, _now, _settled, _write
 
 STATE_NAME = "context-setup.json"
-LOG_NAME = "context-setup.log"            # 拡張の /context-setup と同じ名前
+LOG_NAME = "context-setup.log"            # 0.7 までの拡張の /context-setup と同じ名前
 START_WAIT_SECONDS = 20.0
 MESSAGE_MAX_CHARS = 300
 REQUEST_MAX_AGE_SECONDS = 600             # これより古い頼みは、読まずに捨てる
@@ -151,10 +151,11 @@ def read_job() -> dict | None:
         raw = _read_raw()
         if raw is None or raw.get("state") not in ("running", "done"):
             return None
+        raw, stopped = _settled(raw, _read_raw)
         out = {k: raw[k] for k in ("id", "state", "pid", "started", "finished", "seconds", "result", "code", "message",
                                    "gpu") if raw.get(k) is not None}
         if out["state"] == "running":
-            if not _alive(raw):
+            if stopped:
                 out["state"], out["result"] = "stopped", "stopped"
             else:
                 out["progress"] = read_progress()

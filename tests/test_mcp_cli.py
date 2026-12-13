@@ -851,7 +851,7 @@ def test_initialize_instructions_depend_on_index(indexed_workspace, tmp_path, ou
 
 def test_tools_appear_with_a_notification_when_an_index_is_built(indexed_workspace, tmp_path, outside_any_workspace):
     """索引の無い作業フォルダで起動したサーバーは、索引ができると notifications/tools/list_changed を送り、
-    取り直した一覧に道具を出す(/context-index で作ると、同じセッションのうちに道具が出る)。"""
+    取り直した一覧に道具を出す(検索の画面や `ctxf index` で作ると、同じセッションのうちに道具が出る)。"""
     import shutil
     import threading
     ws = tmp_path / "later"
@@ -1047,7 +1047,8 @@ def test_session_hint_notes_an_index_built_a_week_or_more_ago(tmp_path):
     assert "Note:" not in fresh
     os.utime(db, (time.time() - 10 * 86400,) * 2)
     old = hint(ready)
-    assert old.startswith(fresh) and "built 10 days ago" in old and "/context-index" in old and "grep" in old
+    assert old.startswith(fresh) and "built 10 days ago" in old and "/context-find" in old and "grep" in old
+    assert "/context-index" not in old            # 0.8.0 で無くしたコマンドは勧めない
     assert "built 10 days ago" in hint(ready, mcp=False)
     assert "Note:" not in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="0"))
     assert "Note:" not in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="30"))

@@ -45,6 +45,36 @@ def test_a_running_record_whose_process_is_gone_reads_as_stopped(tmp_path):
     assert indexjob.stop(tmp_path) is False
 
 
+def test_a_job_that_finishes_while_being_read_is_not_taken_for_stopped():
+    """走らせる側は「終わった」と書いてから消える。その間際に読んでも、止まったと見誤らない(読み直す)。"""
+    gone = 2 ** 22 + 4321
+    running = {"id": "a", "pid": gone, "started": indexjob._now(), "state": "running"}
+    done = {**running, "state": "done", "result": "ok", "code": 0}
+    assert indexjob._settled(running, lambda: done) == (done, False)             # 読み直すと、終わっていた
+    assert indexjob._settled(running, lambda: running) == (running, True)        # 本当に止まった
+    assert indexjob._settled(running, lambda: None) == (running, True)
+    assert indexjob._settled(running, lambda: {**done, "id": "b"}) == (running, True)   # 別の仕事の結果は使わない
+    assert indexjob._settled(done, lambda: 1 / 0) == (done, False)               # 終わっていれば、読み直さない
+
+
+def test_writing_the_state_retries_while_a_reader_holds_the_file(tmp_path, monkeypatch):
+    """Windows では、読む側が開いている間は置き換えられない。あきらめずに試し直す(「終わった」を書き落とさない)。"""
+    import os
+    real, calls = os.replace, []
+
+    def busy(src, dst):
+        calls.append(dst)
+        if len(calls) < 4:
+            raise PermissionError(13, "The process cannot access the file")
+        real(src, dst)
+
+    monkeypatch.setattr(indexjob.os, "replace", busy)
+    path = indexjob.state_path(tmp_path)
+    indexjob._write(path, {"id": "a", "state": "done", "result": "ok"})
+    assert len(calls) == 4 and json.loads(path.read_text(encoding="utf-8"))["result"] == "ok"
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]          # 途中の名前のファイルを残さない
+
+
 def test_a_build_runs_detached_and_leaves_its_result(tmp_path, corpus_copy):
     cf = corpus_copy / ".cf"
     job = indexjob.start(cf, "create", [["index", "--workspace", str(corpus_copy), "app"]])

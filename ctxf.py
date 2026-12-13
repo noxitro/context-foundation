@@ -197,9 +197,10 @@ NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the 
 # setup の終わりに出す(setup の文面は日本語。上の NEW_SESSION_NOTE は、エージェント向けの英語の文に入る)
 SETUP_NEW_SESSION_NOTE = ("動いている Copilot のセッションには、setup の後も検索の道具が出ません。新しいセッションを"
                           "始めてください(それまでは、skill context-search が使えます)。")
-# Copilot CLI の拡張の /context-setup(利用者が打つ)。隣の .venv のときは直らないので、そのときは書かない
-SLASH_SETUP_NOTE = ("In Copilot CLI with extensions on, the user can instead type /context-setup, which runs the same "
-                    "setup without the agent.")
+# Copilot CLI の拡張の /context-find(利用者が打つ)。用意がまだでも画面が開き、そこから用意を始められる(0.7.5 から。
+# 0.7 までの /context-setup は、0.8.0 で無くした)。隣の .venv のときは直らないので、そのときは書かない
+PAGE_SETUP_NOTE = ("In Copilot CLI with extensions on, the user can instead type /context-find and start the same "
+                   "setup from the page it opens, without the agent.")
 # 隣の .venv が壊れているときは、控えの skill も同じ python で動くので、勧めない
 LOCAL_VENV_NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the search tool after setup: "
                                "start a new session.")
@@ -209,7 +210,7 @@ def not_ready_message(reason, kind=""):
     return ("context-foundation is " + reason + " on this PC. Search with grep meanwhile. To set it up, ask the user "
             "first (it downloads " + SETUP_SIZE_NOTE + " and takes a few minutes), then run: " + repair_command(kind)
             + "\n"
-            + (LOCAL_VENV_NEW_SESSION_NOTE if kind == LOCAL_VENV else SLASH_SETUP_NOTE + " " + NEW_SESSION_NOTE) + "\n")
+            + (LOCAL_VENV_NEW_SESSION_NOTE if kind == LOCAL_VENV else PAGE_SETUP_NOTE + " " + NEW_SESSION_NOTE) + "\n")
 
 
 SESSION_HINT = (
@@ -285,7 +286,7 @@ def index_age_note(path, now=None):
             return ""
         return (" Note: this index was built %d day%s ago. Files added since then do not appear in search results, "
                 "so for recently added code, grep as well, and tell the user once that rebuilding the index "
-                "(/context-index in Copilot CLI) brings it up to date." % (days, "" if days == 1 else "s"))
+                "(the Settings view of /context-find in Copilot CLI, or `ctxf.py index`) brings it up to date." % (days, "" if days == 1 else "s"))
     except (OSError, ValueError, OverflowError):
         return ""
 
@@ -1139,7 +1140,8 @@ def default_model_name():
 
 
 def setup_status():
-    """今の用意の状態を 1 行の JSON で書く(何も入れない・取得しない。/context-setup が、尋ねる前に読む)。
+    """今の用意の状態を 1 行の JSON で書く(何も入れない・取得しない。手で確かめるためのもの。0.7 までは、拡張の
+    /context-setup が、尋ねる前に読んでいた)。
     ready: 今の依存の一覧で用意が済んでいるか(覚え書きと仮想環境の python で見る。読み込みまでは確かめない)、
     gpu: 前の setup で GPU 用を選んだか(次の setup が引き継ぐ選び方)、gpu_supported: GPU 用を選べる OS か
     (Windows)、model: 埋め込みモデルの有無(setup の終わりに出すものと同じ形)。仮想環境の python があれば、用意が
@@ -1665,7 +1667,7 @@ def _setup_model_info(py):
 
 def model_report(info):
     """setup が出す、埋め込みモデルの行。入っていなければ、入手先と、利用者が自分で取得するコマンドを書く。
-    頭の行(「  埋め込みモデル: 」)と、取得のコマンドの行は、/context-setup の拡張が読む(lib.mjs の modelMissing)。"""
+    頭の行(「  埋め込みモデル: 」)の形は、スモークテスト(.github/scripts/plugin_smoke.py)が読む。"""
     state = info.get("state")
     if state == "installed":
         return "  埋め込みモデル: 入っています(" + info.get("name", "") + "、" + info.get("folder", "") + ")"

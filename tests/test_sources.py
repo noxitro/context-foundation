@@ -1,4 +1,4 @@
-"""`ctxf sources`: 検索するフォルダ(設定の [[source]])を見る・替える。/context-index のダイアログが使う。"""
+"""`ctxf sources`: 検索するフォルダ(設定の [[source]])を見る・替える。検索の画面のフォルダの変更が、--set を使う。"""
 from __future__ import annotations
 
 import json
@@ -187,7 +187,7 @@ def test_a_config_saved_with_a_bom_is_read_and_keeps_its_bom(ws, capsys):
 
 
 def test_folders_whose_names_start_with_a_dash_are_given_with_a_dot_slash(ws, capsys):
-    """- で始まるフォルダは、オプションと読まれないように ./ を付けて渡す(/context-index の拡張は、そうして渡す)。"""
+    """- で始まるフォルダは、オプションと読まれないように ./ を付けて渡す(呼び出し元は、そうして渡す)。"""
     (ws / "-old").mkdir()
     (ws / "-old" / "a.md").write_text("# a\n", encoding="utf-8")
     assert cli_main(["init", "docs", "./-old"]) == 0

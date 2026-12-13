@@ -115,88 +115,73 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     assert (REPO / "skills" / "context-search" / "SKILL.md").is_file()
 
 
-def test_extension_adds_the_index_command_and_its_library_passes_its_tests():
-    # 索引を作るスラッシュコマンド /context-index(モデルを呼ばない拡張)。Agent Plugins 1.0 では
-    # com.github.copilot/extensions/ の下に置くと読まれる(cxxref で確かめた形。docs/copilot.md の「/context-index」)
+def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests():
+    # 検索の画面を開くスラッシュコマンド /context-find(モデルを呼ばない拡張)。Agent Plugins 1.0 では
+    # com.github.copilot/extensions/ の下に置くと読まれる(cxxref で確かめた形)
     folder = REPO / "com.github.copilot" / "extensions" / "context-foundation"
     ext = (folder / "extension.mjs").read_text(encoding="utf-8")
-    assert 'name: "context-index"' in ext and 'name: "context-setup"' in ext
-    # 入口は、プラグインのルートの ctxf.py(skill のフォルダの写しは要らない)。/context-index は init と index だけを
-    # 動かし、setup は /context-setup だけが動かす(利用者が打つコマンド。大きな取得を、索引のコマンドからは始めない)
-    # 3 つ目は、拡張を起動したときの自動の更新(auto-index-start。hook と同じ差分更新で、取得はしない。0.5.2 から)
-    # 4 つ目は /context-find の検索の画面(ctxf.py ui。読み取りだけ)
-    assert ext.count('"ctxf.py")') == 4 and '"init"' in ext and '"index"' in ext
+    lib = (folder / "lib.mjs").read_text(encoding="utf-8")
+    # コマンドは /context-find だけ(0.8.0 から。索引づくりと用意は、画面の設定の表示からする)。
+    # 名前は context-find(skill の context-search と同じ名前だと、アプリが skill だけを候補に出す)
+    assert re.findall(r"^\s+name: ([^,]+),$", ext, re.M) == ["FIND_COMMAND"]
+    assert 'name: "context-search"' not in ext and ext.count("uiArgs(") == 1
+    description = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
+    assert description.endswith("(モデルは呼ばない)") and "設定" in description
+    # ダイアログは出さない(利用者の答えを待って止まる所が無い)。知らせは say だけ
+    for text in (ext, lib):
+        assert "elicitation" not in text and "ui.confirm" not in text and "CF_DISPLAY" not in text
+    assert "tell(" not in ext
+    # 入口は、プラグインのルートの ctxf.py(1 か所で組み立てる)。拡張が動かすのは、検索の画面(ui。uiArgs が組み立てる)と、
+    # 拡張を起動したときの自動の更新(auto-index-start。hook と同じ差分更新で、取得はしない。0.5.2 から)だけ。
+    # 索引づくり・用意・モデルの確かめ・設定の書き換えは、拡張からは動かさない(画面のサーバーが、合言葉と Origin を
+    # 確かめてから始める)
+    assert ext.count('"ctxf.py")') == 1 and ext.count("ctxfPath()") >= 4
     assert ext.count('"auto-index-start"') == 1
-    # 拡張のコマンドは context-find(skill の context-search と同じ名前だと、アプリが skill だけを候補に出す)
-    assert "name: FIND_COMMAND" in ext and 'name: "context-search"' not in ext and ext.count("uiArgs(") == 1
-    assert re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1).endswith("(モデルは呼ばない)")
+    for word in ('"index"', '"init"', '"setup"', '"sources"', '"model"', '"download"', '"--download"', '"--set"',
+                 '"--reconfigure"', '"--full"'):
+        assert word not in ext, word
     # 開くのはシェルを通さないコマンドだけ(shell: true も、.cmd の起動も無い)
     assert "shell: true" not in ext and "exec(" not in ext
     # 子は、どれも消されないフォルダ(家のフォルダ)で、共通の設定(childOptions: cwd と環境)で起こす。プラグインの
     # ルートやセッションの作業フォルダを今のフォルダにしない(長く生きる子がつかむと、更新・アンインストールが
     # 失敗する)。python は名前のままではなく、PATH をたどった絶対パス(pythonExe)で起こす
     spawns = re.findall(r"\bspawn(?:Sync)?\(([^;]*)", ext)
-    assert len(spawns) >= 5 and all("childOptions(" in line for line in spawns), spawns
+    assert len(spawns) == 4 and all("childOptions(" in line for line in spawns), spawns
     assert "cwd: plugin()" not in ext and "cwd: cwd" not in ext
     assert re.search(r"const childOptions = .*cwd: neutralCwd\(\), env: childEnv\(", ext)
     assert all(not re.match(r'\s*"python"', line) and "PYTHON," not in line for line in spawns), spawns
     py = [line for line in spawns if "-I" in line]
-    assert len(py) == 3 and all(line.startswith("pythonExe()") for line in py), py
+    assert len(py) == 2 and all(line.startswith("pythonExe()") for line in py), py
     assert '"rundll32"' not in ext and '"taskkill"' not in ext
     # ログを開けなくても(.cf に書けないなど)、捨てて続ける(的外れな「python を起動できません」にしない)
     assert ext.count("openSync(") == 1 and "return openSync(log, \"w\");" in ext
-    assert ext.count("openLog(") >= 3 and 'fd === null ? "ignore" : fd' in ext
+    assert ext.count("openLog(") == 2 and 'fd === null ? "ignore" : fd' in ext
     # 誤りの文は、合言葉を伏せてから出す
     assert "hideToken(err?.message ?? err)" in ext and "hideToken(canvasDeclineText(" in ext
     assert "hideToken(settingsCanvasDeclineText(" in ext
-    # 子は家のフォルダで動くので、利用者が入れたモデルのフォルダは、渡す前にセッションの作業フォルダから
-    # 数えた絶対パスにする。索引のフォルダは相対のまま渡すが、そのときは必ず --workspace か --config(どちらも
-    # 絶対パス)を添え、ctxf.py に作業フォルダから数えさせる(今のフォルダを見させない)
-    # setup・model use の子は、設定をセッションの作業フォルダから探す(今のフォルダ = 家のフォルダを見ない)
-    assert "CF_START_DIR: resolve(cwd)" in ext
-    lines = ext.splitlines()
-    uses = [i for i, line in enumerate(lines) if "folderArgs(" in line and "import" not in line]
-    assert len(uses) == 3
-    for i in uses:
-        call = lines[i - 1] + lines[i]
-        assert '"--config", config' in call or ('"--workspace", ws' in call and '"--config", cfg' in call), call
-    assert "modelChoice(userPath(base, pickedModelFolder(" in ext and "folder = userPath(base, folder)" in ext
-    # 合言葉つきの URL を、知らせ(say・tell)に直に書かない(searchOpenedText の manual だけが 1 回書く)
+    # 合言葉つきの URL を、知らせ(say)に直に書かない(searchOpenedText の manual だけが 1 回書く)
     for line in ext.splitlines():
-        if re.search(r"\b(say|tell)\(", line):
+        if re.search(r"\bsay\(", line):
             assert "${url}" not in line and "info.url" not in line, line
-    # /context-index は、引数を取らずにダイアログで尋ねる。今の状態を読むもの(sources --json。何も書かない)、
-    # フォルダを変えるときの確かめ(--dry-run。書かない)、書き直し(--set)の 3 つだけが sources を動かす
-    assert ext.count('[ctxf, "sources"') == 3 and ext.count('"--dry-run"') == 1
-    assert "引数は取らず" in re.search(r'name: "context-index",\s*description: "([^"]+)"', ext).group(1)
-    # setup は、状態を読むもの(--status。何も入れない。尋ねる前と、モデルのフォルダを確かめる前)と、用意そのもの
-    assert ext.count('"setup"') == 3 and ext.count('[ctxf, "setup", "--status"]') == 2
-    assert ext.count('[ctxf, "setup", ...setupArgs(plan)]') == 1
-    # /context-setup は、手元に置いたモデルのフォルダを model use で覚えるだけ。モデルを取得するコマンドは動かさない
-    assert ext.count('"model", "use"') == 2 and '"download"' not in ext and '"--download"' not in ext
+    # 無くしたコマンドを、案内の文が勧めない(頭の説明の、無くしたことを書く 1 か所だけに名前が残る)
+    assert ext.count("/context-index") == 1 and ext.count("/context-setup") == 1
+    assert "context-index" not in lib and "context-setup" not in lib
     plugin = json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))
-    assert "/context-index" in plugin["description"] and "/context-setup" in plugin["description"]
-    # skill は、索引が無いとき利用者にこのコマンドを勧める
-    assert "/context-index" in (REPO / "skills" / "context-search" / "SKILL.md").read_text(encoding="utf-8")
+    assert "/context-find" in plugin["description"]
+    assert "/context-index" not in plugin["description"] and "/context-setup" not in plugin["description"]
+    # skill は、索引が無いとき・用意がまだのとき、利用者に検索の画面を勧める(無くしたコマンドは勧めない)
+    for name in ("context-search", "context-search-setup"):
+        skill = (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        assert "/context-find" in skill and "/context-index" not in skill and "/context-setup" not in skill, name
     node = shutil.which("node")
     if not node:
         pytest.skip("node が無い")
     r = subprocess.run([node, "--check", str(folder / "extension.mjs")], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    # SDK に依らない部分(プラグインの場所・作業フォルダ・引数・進み具合・失敗の文)の単体テスト
+    # SDK に依らない部分(プラグインの場所・作業フォルダ・進み具合・失敗の文)の単体テスト
     r = subprocess.run([node, "--test", str(folder / "lib.test.mjs")], capture_output=True, text=True,
                        encoding="utf-8", errors="replace", timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
-
-
-def test_extension_skips_the_same_folder_names_as_ingest():
-    # /context-index のフォルダを選ぶ一覧は、索引に入らない名前(ingest.py の DEFAULT_EXCLUDED_DIRS)を出さない。
-    # 拡張は Python を読み込めないので、同じ一覧を手で写している。ずれたら落とす
-    from context_foundation.ingest import DEFAULT_EXCLUDED_DIRS
-    lib = (REPO / "com.github.copilot" / "extensions" / "context-foundation" / "lib.mjs").read_text(encoding="utf-8")
-    body = re.search(r"export const SKIP_DIRS = new Set\(\[(.*?)\]\);", lib, re.S)
-    assert body, "lib.mjs に SKIP_DIRS が無い"
-    assert set(re.findall(r'"([^"]+)"', body.group(1))) == DEFAULT_EXCLUDED_DIRS
 
 
 def test_launcher_without_a_runtime_says_how_to_set_up(monkeypatch, tmp_path):
@@ -206,6 +191,8 @@ def test_launcher_without_a_runtime_says_how_to_set_up(monkeypatch, tmp_path):
     assert py is None and reason == "not set up"
     msg = ctxf.not_ready_message(reason)
     assert "ask the user" in msg and "ctxf.py\" setup" in msg and "grep" in msg
+    # 利用者が自分で始める道は、検索の画面(/context-find)。0.8.0 で無くした /context-setup は勧めない
+    assert "/context-find" in msg and "/context-setup" not in msg
 
 
 def test_launcher_uses_the_runtime_only_while_its_dependencies_match(monkeypatch, tmp_path):
@@ -351,7 +338,7 @@ def _indexed(cfg) -> set[tuple[str, str]]:
 @pytest.mark.parametrize("given", [".", "external"])
 def test_init_adds_a_source_for_each_linked_folder_inside_the_given_ones(tmp_path, corpus_copy, monkeypatch,
                                                                         capsys, given):
-    """/context-index で作業フォルダ全体や external を選んでも、中のジャンクションの先が入る(0.4.15 から)。"""
+    """索引づくりで作業フォルダ全体や external を選んでも、中のジャンクションの先が入る(0.4.15 から)。"""
     ws = tmp_path / "ws"
     (ws / "src").mkdir(parents=True)
     (ws / "src" / "Main.cpp").write_text("int app_main_entry();\n", encoding="utf-8")
