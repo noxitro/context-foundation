@@ -686,13 +686,23 @@ canvas「コード検索」(id は `context-search`)に開きます。
   送る形にします(次の段)
 - 2 つの canvas を付けた `joinSession` が断られたら、検索の canvas だけで
   つなぎ直し、それも断られたら付けずにつなぎます(今までの形)。設定の
-  canvas だけを宣言できなかったときは、その旨を 1 行で知らせます。
-  実物のホストが 2 つ目の canvas を受けるかは、まだ確かめていません
-  【未確認】。`copilot -p` では確かめられませんでした: 拡張の起動には
-  利用者の承認が要り、`-p` は承認を尋ねられないので、拡張が起きません
-  (Copilot CLI 1.0.125-5、空の設定フォルダ、`--plugin-dir`、
-  `gpt-5.6-luna` で 1 回。記録に
-  `denied-no-approval-rule-and-could-not-request-from-user`)【実測】
+  canvas だけを宣言できなかったときは、その旨を 1 行で知らせます
+- Copilot CLI は、2 つの canvas の宣言を受けました【実測】。確かめ方:
+  空の設定フォルダ(`COPILOT_HOME`)、`--experimental`、`--plugin-dir` で
+  リポジトリを読み込み、`copilot -p` を `gpt-5.6-luna` で動かした
+  (2026-12-13)
+  - `--allow-all-tools` を付けた回(Copilot CLI 1.0.126-3): 拡張は
+    `running`。記録の `session.canvas.registry_changed` に、
+    `context-search`(コード検索)と `context-settings`(コード検索の設定)の
+    2 つが並んだ。断られたときの知らせは出なかった
+  - 付けなかった回(1.0.125-5): 拡張は起きなかった。拡張の起動には
+    利用者の承認が要り、`-p` は承認を尋ねられない(記録に
+    `denied-no-approval-rule-and-could-not-request-from-user`)
+  - どちらの回も、モデルに「開ける canvas」を尋ねると「無い」と答えた。
+    `-p` では、エージェントに canvas を開く道具が渡っていないと読める
+    【推測】。対話のセッションとアプリでどう見えるかは確かめていない
+  - 画面に canvas が実際に開くところ(CLI の別の窓、アプリのパネルと
+    パレットの Canvases)は、この版ではまだ見ていない【未確認】
 - 進み具合の帯は、検索と設定のどちらの表示でも、帯の下に出ます。出すのは、
   セッションの始まりの自動の更新(`.cf/auto-index.json` と
   `.cf/auto-index.log`)と、自動の更新ではない索引づくり(索引の途中の
