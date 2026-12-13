@@ -1094,23 +1094,37 @@ export const searchCanvasDeclaration = () => ({
   inputSchema: { type: "object", properties: { q: { type: "string", description: "Initial search text" } } },
 });
 
+// canvas「コード検索の設定」(0.7.3 から)。検索の画面と同じページの、設定の表示(#view=settings)を開く。
+// 索引の状況・検索するフォルダ・埋め込みモデルと、索引の書き直しの進み具合を見る。actions は宣言しない
+// (actions はエージェントが呼べる。索引づくりや用意を、エージェントが始められる形にしない)
+export const SETTINGS_CANVAS_ID = "context-settings";
+export const settingsCanvasDeclaration = () => ({
+  id: SETTINGS_CANVAS_ID,
+  displayName: "コード検索の設定",
+  description: "Read-only panel showing the code search index, its folders, model and update progress.",
+});
+
 // joinSession の canvases に渡す形。SDK の版で形が違う: 型の定義は { definitions: [...] }(SessionCanvasOptions)、
 // canvas.d.ts の説明は配列。両方の読み方で同じものになるよう、definitions を持たせた配列にする
 // (配列として JSON にすると definitions は落ちる。オブジェクトとして読めば definitions を読む)
-export function canvasOptions(canvas) {
-  return Object.assign([canvas], { definitions: [canvas] });
+export function canvasOptions(...canvases) {
+  return Object.assign([...canvases], { definitions: [...canvases] });
 }
 
 // canvases を付けて joinSession し、断られたら(知らない設定を受けないホストなど)付けずにやり直す。
 // { session, canvases: 宣言できたか, error: 付けたときの誤り(拡張は、これを知らせに出す) }。
-// つなぎ直しも断られたら、その誤りを投げる(cause に、付けたときの誤りを持たせる)
-export async function joinWithCanvas(join, options, canvases) {
+// つなぎ直しも断られたら、その誤りを投げる(cause に、付けたときの誤りを持たせる)。
+// fallbacks は、断られたときに順に試す、少ない組(canvas を 2 つ受けないホストでも、検索の canvas は残す)。
+// 少ない組でつなげたときは canvases: true で、error に初めの誤りが入る
+export async function joinWithCanvas(join, options, canvases, ...fallbacks) {
   if (!canvases) return { session: await join(options), canvases: false, error: null };
   let first;
-  try {
-    return { session: await join({ ...options, canvases }), canvases: true, error: null };
-  } catch (err) {
-    first = err;
+  for (const set of [canvases, ...fallbacks.filter(Boolean)]) {
+    try {
+      return { session: await join({ ...options, canvases: set }), canvases: true, error: first ?? null };
+    } catch (err) {
+      first ??= err;
+    }
   }
   try {
     return { session: await join(options), canvases: false, error: first };
@@ -1126,6 +1140,11 @@ export async function joinWithCanvas(join, options, canvases) {
 export const canvasDeclineText = (err) =>
   `context-foundation: 検索の画面のパネル(canvas)を用意できませんでした(${String(err?.message ?? err).split("\n")[0]})。` +
   `/${FIND_COMMAND} はブラウザーで開きます`;
+
+// 設定の canvas だけを宣言できなかったときの知らせ(検索の canvas は使える。設定は、画面の切り替えから開ける)
+export const settingsCanvasDeclineText = (err) =>
+  `context-foundation: 設定のパネル(canvas)を用意できませんでした(${String(err?.message ?? err).split("\n")[0]})。` +
+  "設定は、検索の画面の右上の「設定」から開けます";
 
 // canvas のパネルに開けるか: canvas を宣言でき、ホストが canvas を描けると言い、開く RPC があるとき
 // (Copilot CLI も canvas を開ける(端末とは別の窓に出す。実測)。どれかが欠けるホストでは、ブラウザーで開く)
@@ -1163,10 +1182,12 @@ export function parseReady(line) {
 
 // 画面の URL に、最初の質問を fragment で付ける(fragment はサーバーに送られない。URL の query には入れない)。
 // 形の違う URL の誤りの文には、URL を入れない(合言葉を知らせに出さない)
-export function searchUrl(url, query = "") {
+export function searchUrl(url, query = "", view = "") {
   if (!UI_URL.test(url ?? "")) throw new Error("検索の画面の URL の形が違います");
   const q = (query ?? "").trim();
-  return q ? `${url}#q=${encodeURIComponent(q)}` : url;
+  // view が settings なら、設定の表示から始める(画面の app.js が #view=settings を読む)
+  const parts = [...(q ? [`q=${encodeURIComponent(q)}`] : []), ...(view === "settings" ? ["view=settings"] : [])];
+  return parts.length ? `${url}#${parts.join("&")}` : url;
 }
 
 // Windows の System32 にある道具の絶対パス(作業フォルダや PATH の同じ名前のものを拾わない)

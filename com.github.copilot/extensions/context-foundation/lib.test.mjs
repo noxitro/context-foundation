@@ -17,6 +17,7 @@ import {
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand, parseReady,
   SEARCH_CANVAS_ID, SEARCH_LIFETIME_TEXT, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId,
   searchOpenedText, searchUrl, system32, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
+  SETTINGS_CANVAS_ID, settingsCanvasDeclaration, settingsCanvasDeclineText,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -1119,6 +1120,26 @@ test("canvas の宣言: id・短い英語の説明・actions なし。canvases �
   assert.equal(JSON.stringify(canvasOptions({ id: "x" })), '[{"id":"x"}]');
 });
 
+test("設定の canvas: 別の id・actions なし(エージェントから索引づくりを始められない)。検索の canvas と並べて渡せる", () => {
+  const d = settingsCanvasDeclaration();
+  assert.equal(d.id, SETTINGS_CANVAS_ID);
+  assert.notEqual(d.id, SEARCH_CANVAS_ID);
+  assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
+  assert.equal(d.actions, undefined);
+  assert.equal(d.inputSchema, undefined);
+  const a = { declaration: searchCanvasDeclaration() };
+  const b = { declaration: d };
+  const opts = canvasOptions(a, b);
+  assert.deepEqual([...opts], [a, b]);
+  assert.deepEqual(opts.definitions, [a, b]);
+});
+
+test("searchUrl: 設定の表示は fragment の view=settings(質問があれば、その後ろ)", () => {
+  assert.equal(searchUrl(UI_READY.url, "", "settings"), `${UI_READY.url}#view=settings`);
+  assert.equal(searchUrl(UI_READY.url, "a b", "settings"), `${UI_READY.url}#q=a%20b&view=settings`);
+  assert.equal(searchUrl(UI_READY.url, "a b", "other"), `${UI_READY.url}#q=a%20b`);
+});
+
 test("joinWithCanvas: canvases を付けてつなぎ、断られたら付けずにつなぎ直す。宣言しないときは付けない", async () => {
   const calls = [];
   const ok = await joinWithCanvas(async (o) => { calls.push(o); return { s: 1 }; }, { commands: [] }, ["c"]);
@@ -1145,6 +1166,30 @@ test("joinWithCanvas: canvases を付けてつなぎ、断られたら付けず�
   const t = canvasDeclineText(new Error("unknown option canvases\nstack..."));
   assert.match(t, /unknown option canvases/);
   assert.ok(!t.includes("stack") && t.includes(`/${FIND_COMMAND}`));
+});
+
+test("joinWithCanvas: 2 つの canvas を断られたら、少ない組(検索の canvas だけ)でつなぎ直す", async () => {
+  const calls = [];
+  const boom = new Error("only one canvas\nstack...");
+  const join = async (o) => {
+    calls.push(o.canvases ?? null);
+    if (o.canvases?.length > 1) throw boom;
+    return { s: 1 };
+  };
+  const got = await joinWithCanvas(join, {}, ["a", "b"], ["a"]);
+  assert.deepEqual(got, { session: { s: 1 }, canvases: true, error: boom });
+  assert.deepEqual(calls, [["a", "b"], ["a"]]);
+  // 少ない組も断られたら、付けずにつなぐ(誤りは初めのもの)。少ない組が無ければ、今までどおり
+  calls.length = 0;
+  const none = await joinWithCanvas(async (o) => {
+    calls.push(o.canvases ?? null);
+    if (o.canvases) throw (o.canvases.length > 1 ? boom : new Error("second"));
+    return { s: 2 };
+  }, {}, ["a", "b"], ["a"], null);
+  assert.deepEqual(none, { session: { s: 2 }, canvases: false, error: boom });
+  assert.deepEqual(calls, [["a", "b"], ["a"], null]);
+  const t = settingsCanvasDeclineText(boom);
+  assert.ok(t.includes("only one canvas") && !t.includes("stack") && t.includes("設定"));
 });
 
 test("canOpenCanvas: 宣言でき、ホストが canvas を描けると言い、開く RPC があるときだけ", () => {

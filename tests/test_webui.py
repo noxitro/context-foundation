@@ -1099,3 +1099,91 @@ def test_cross_site_requests_are_refused_even_with_the_token(ui):
     for path in ("/app.js", "/app.css", "/i18n.js", "/favicon.ico"):
         status, headers, _ = request(ui, "GET", path, headers={"Sec-Fetch-Site": "same-origin"})
         assert status in (200, 204) and headers.get("cross-origin-resource-policy") == "same-origin", path
+
+
+# ---- 設定の表示と、進み具合(0.7.3)
+
+def test_activity_is_quiet_and_light_when_nothing_runs(ui):
+    status, act = api(ui, "/api/activity")
+    assert status == 200
+    assert act["busy"] is False and act["build"] is None
+    assert act["index_stamp"] and act["index_stamp"] == api(ui, "/api/status")[1]["index_stamp"]
+
+
+def test_a_watching_poll_does_not_keep_the_server_alive_unless_something_runs(ui, monkeypatch):
+    ui.server.last_seen = 0.0
+    assert api(ui, "/api/activity?watch=1")[0] == 200
+    assert ui.server.last_seen == 0.0                   # 何も走っていなければ、数え直さない
+    assert request(ui, "GET", "/api/activity?watch=1")[0] == 403      # 合言葉は要る
+    monkeypatch.setattr(ui.state, "activity", lambda: {"busy": True, "auto_update": None, "auto_update_text": None,
+                                                       "build": {"pid": 1}, "index_stamp": ""})
+    assert api(ui, "/api/activity?watch=1")[0] == 200
+    assert ui.server.last_seen > 0.0                    # 走っている間は、見ているだけでも数え直す
+    ui.server.last_seen = 0.0
+    monkeypatch.undo()
+    assert api(ui, "/api/activity")[0] == 200           # watch を付けない問い合わせは、いつも数え直す
+    assert ui.server.last_seen > 0.0
+
+
+def test_status_shows_a_running_auto_update_with_why_and_how_far(ui, indexed_workspace):
+    import os
+    import time
+
+    from context_foundation import autoindex
+    cf = indexed_workspace / ".cf"
+    state, log = cf / autoindex.STATE_NAME, cf / autoindex.LOG_NAME
+    try:
+        state.write_text(json.dumps({"state": "running", "pid": os.getpid(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                     "phase": "updating", "reason": "変わったファイルがあります(engine:a.cpp など)"}),
+                         encoding="utf-8")
+        log.write_text("[00:00:01] 取り込み中: 1,087 ファイル / 15,369 passage(11%、残り 約 95 秒)\n", encoding="utf-8")
+        act = api(ui, "/api/activity")[1]
+        assert act["busy"] is True and act["build"] is None
+        au = act["auto_update"]
+        assert au["phase"] == "updating" and "変わったファイル" in au["reason"]
+        assert au["progress"] == {"phase": "ingest", "files": 1087, "percent": 11, "eta_seconds": 95}
+        assert api(ui, "/api/status")[1]["busy"] is True
+    finally:
+        state.unlink(missing_ok=True)
+        log.unlink(missing_ok=True)
+    assert api(ui, "/api/activity")[1]["busy"] is False
+
+
+def test_a_manual_build_is_reported_apart_from_the_auto_update(ui, indexed_workspace):
+    import os
+
+    from context_foundation import autoindex
+    cf = indexed_workspace / ".cf"
+    cfg = ui.state.cfg
+    # ほかのプロセスの索引づくり(<索引>.tmp-<pid>)。生きている pid として、親のプロセスを使う
+    pid = os.getppid()
+    tmp = cfg.index_path.with_name(cfg.index_path.name + f".tmp-{pid}")
+    log = cf / autoindex.BUILD_LOG_NAME
+    try:
+        tmp.write_bytes(b"")
+        act = api(ui, "/api/activity")[1]
+        assert act["busy"] is True and act["build"] == {"pid": pid}      # ログが無ければ、進み具合は付かない
+        log.write_text("[00:00:02] 埋め込み中: 500 / 2,000 passage(25%、残り 約 30 秒)\n", encoding="utf-8")
+        act = api(ui, "/api/activity")[1]
+        assert act["build"]["progress"] == {"phase": "embed", "done": 500, "total": 2000, "percent": 25, "eta_seconds": 30}
+        # 同じ pid の自動の更新が走っているときは、自動の更新として出す(2 つに数えない)
+        assert autoindex.read_build(cfg, {"state": "running", "pid": pid}) is None
+    finally:
+        tmp.unlink(missing_ok=True)
+        log.unlink(missing_ok=True)
+
+
+def test_settings_lists_the_index_the_folders_and_the_model_without_loading_it(ui, indexed_workspace):
+    status, st = api(ui, "/api/settings")
+    assert status == 200
+    assert st["workspace"]["path"] == str(indexed_workspace)
+    assert st["config_kind"] in ("stored", "toml")
+    assert st["index"]["path"].endswith("index.db") and st["index"]["files"] > 0
+    assert st["sources"] and all(s["in_config"] and s["exists"] and s["files"] is not None for s in st["sources"])
+    assert sum(s["files"] for s in st["sources"]) == st["index"]["files"]
+    emb = st["embedding"]
+    assert emb["enabled"] is True and emb["user_settings"]
+    assert emb["model"]["name"] and isinstance(emb["model"]["installed"], bool)
+    assert emb["model"]["folder_source"] in ("config", "user", "cache")
+    assert st["busy"] is False and st["build"] is None
+    assert request(ui, "GET", "/api/settings")[0] == 403

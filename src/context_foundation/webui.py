@@ -62,7 +62,31 @@ GET /api/status → 200
     "auto_update": null | {"enabled": bool, "state": "running" | "stopped" | ..., "result": ..., "started": ...,
                           "finished": ..., "progress": {...}},   autoindex.read_state のまま
     "auto_update_text": "<日本語の 1〜2 行>" | null,             auto_update を人が読む形にしたもの
-    "editor": {"available": bool, "name": "VS Code" | null}      /api/open が使えるか
+    "editor": {"available": bool, "name": "VS Code" | null},     /api/open が使えるか
+    "build": null | {"pid": N, "progress": {...}},               自動の更新ではない索引づくり(autoindex.read_build)
+    "busy": bool,                                                索引を書き直しているものがあるか
+    "index_stamp": "<大きさ>-<更新の時刻>"                        索引のファイルが替わったかを見る印
+  }
+
+GET /api/activity[?watch=1] → 200(0.7.3 から)
+  {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "index_stamp": ...}(status と同じ項目)
+  索引を開かない軽い問い合わせ。画面は、見えている間、これを数秒おきに引いて、自動の更新や索引づくりが始まった
+  ことを知る。watch=1 を付けた問い合わせは、何も走っていなければ、使われていない時間を数え直さない(開いたままの
+  画面が、サーバーを終わらせなくしない)。走っている間は数え直す(進み具合を見ている間は終わらない)。
+
+GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取りだけで、モデルは読み込まない)
+  {
+    "workspace": {"name", "path"}, "config": "<設定か索引のパス>", "config_kind": "stored" | "toml",
+    "index": status の index に {"path": "<索引のファイル>"} を足したもの,
+    "sources": [{"id", "root", "folder", "exists": bool, "in_config": bool, "files": N | null, "passages": N | null}],
+               今の設定の source と、索引にだけ残っている source(in_config が偽)。files が null は、まだ索引に無い
+    "embedding": {"enabled": bool, "device": "auto" | "cpu" | ..., "provider": "<GPU の実行先>" | "",
+                  "index_model": "<索引を作ったモデル>" | null, "index_provider": "..." | null,
+                  "model": null | {"error": "..."} |
+                           {"name", "revision", "license" | null, "dim" | null, "note" | null, "installed": bool,
+                            "folder": "<置き場>", "folder_source": "config" | "user" | "cache"},
+                  "user_settings": "<利用者ごとの設定のファイル>"},
+    "auto_update": ..., "auto_update_text": ..., "build": ..., "busy": bool     status と同じ
   }
 
 GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(source は繰り返せる)
@@ -421,9 +445,30 @@ class UiState:
         self.start_warm_up()
         return True
 
-    def status(self) -> dict:
-        from .autoindex import read_state
+    def index_stamp(self) -> str:
+        """索引のファイルが替わったかを見る印(大きさと更新の時刻)。読めなければ ""。"""
+        try:
+            st = os.stat(self.keyword_searcher.index_path)
+        except OSError:
+            return ""
+        return f"{st.st_size}-{st.st_mtime_ns}"
+
+    def activity(self) -> dict:
+        """索引を書き直しているものの様子(自動の更新と、手動の索引づくり)。索引は開かない(軽い)。例外は出さない
+        (read_state・read_build が出さない)。"""
+        from .autoindex import read_build, read_state
         from .render import _auto_update_human
+        au = read_state(self.cfg)
+        build = read_build(self.cfg, au)
+        return {
+            "busy": bool(build) or bool(au and au.get("state") == "running"),
+            "auto_update": au,
+            "auto_update_text": "\n".join(line.strip() for line in _auto_update_human(au)) or None,
+            "build": build,
+            "index_stamp": self.index_stamp(),
+        }
+
+    def status(self) -> dict:
         self.retry_warm_up_if_index_changed()
         with self.lock, _index_errors():
             st = self.searcher.status()
@@ -432,8 +477,7 @@ class UiState:
             stats = st.get("stats") or {}
             if not isinstance(stats, dict) or not isinstance(st.get("sources", []), list):
                 raise ValueError("索引の meta の stats・sources の形が違います")
-        au = read_state(self.cfg)
-        au_text = "\n".join(line.strip() for line in _auto_update_human(au)) or None
+        act = self.activity()
         emb = st.get("embedding") or {}
         return {
             "version": __version__,
@@ -443,6 +487,7 @@ class UiState:
             "index": {"created_at": st.get("created_at"), "files": stats.get("files", 0),
                       "passages": stats.get("chunks", 0), "bytes": st.get("index_bytes", 0),
                       "tool_version": st.get("tool_version"), "embedding_model": emb.get("model"),
+                      "embedding_provider": emb.get("provider"),
                       "revision": info.get("revision", ""), "snapshot": bool(st.get("snapshot")),
                       "sources": [{"id": s["id"], "root": s.get("root"), "folder": s.get("folder"),
                                    "files": s.get("files", 0), "passages": s.get("chunks", 0)}
@@ -452,9 +497,63 @@ class UiState:
             "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K},
             "max_query_bytes": _max_query_bytes(),
             "embedding": {"state": embedding, "reason": reason},
-            "auto_update": au,
-            "auto_update_text": au_text,
+            "auto_update": act["auto_update"],
+            "auto_update_text": act["auto_update_text"],
             "editor": {"available": bool(self.editor), "name": "VS Code" if self.editor else None},
+            "build": act["build"],
+            "busy": act["busy"],
+            "index_stamp": act["index_stamp"],
+        }
+
+    def settings(self) -> dict:
+        """設定の表示の中身(読み取りだけ)。索引・検索するフォルダ・埋め込みモデル・自動の更新。
+        モデルは読み込まない(ファイルの有無だけを見る)。索引が読めなければ、status と同じ 503。"""
+        from .config import source_root
+        from .embed import (MODEL_PRESETS, ModelUnavailable, gpu_provider, model_files, model_folder, resolve_model,
+                            user_settings_path)
+        st = self.status()
+        cfg = self.cfg
+        counted = {s["id"]: s for s in st["index"]["sources"]}
+        sources = []
+        for s in cfg.sources:
+            c = counted.pop(s.id, None) or {}
+            sources.append({"id": s.id, "root": str(s.root), "folder": source_root(s.root, cfg.workspace),
+                            "exists": s.root.is_dir(), "in_config": True,
+                            "files": c.get("files"), "passages": c.get("passages")})
+        for sid, c in counted.items():           # 設定からは外したが、索引にはまだ残っているもの
+            sources.append({"id": sid, "root": c.get("root"), "folder": c.get("folder"),
+                            "exists": bool(c.get("root")) and os.path.isdir(c["root"]), "in_config": False,
+                            "files": c.get("files"), "passages": c.get("passages")})
+        ecfg = cfg.embedding
+        model, provider = None, ""
+        if ecfg.enabled:
+            try:
+                spec = resolve_model(ecfg)
+                preset = MODEL_PRESETS.get(spec.name)
+                model = {"name": spec.name, "revision": spec.revision[:12], "license": spec.license or None,
+                         "dim": spec.dim or None, "note": preset.note if preset else None, "installed": True,
+                         "folder": str(model_folder(spec)), "folder_source": spec.model_dir_source or "cache"}
+                try:
+                    model_files(spec)
+                except ModelUnavailable:
+                    model["installed"] = False
+            except ModelUnavailable as e:
+                model = {"error": (str(e).splitlines() or [""])[0][:300]}
+            provider = (gpu_provider() or "") if ecfg.device != "cpu" else ""
+        return {
+            "workspace": st["workspace"],
+            "config": st["config"],
+            "config_kind": "toml" if cfg.config_path.suffix.lower() == ".toml" else "stored",
+            "index": dict(st["index"], path=str(self.keyword_searcher.index_path)),
+            "sources": sources,
+            "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
+                          "index_model": st["index"]["embedding_model"],
+                          "index_provider": st["index"]["embedding_provider"],
+                          "model": model, "user_settings": str(user_settings_path())},
+            "auto_update": st["auto_update"],
+            "auto_update_text": st["auto_update_text"],
+            "build": st["build"],
+            "busy": st["busy"],
         }
 
     def search(self, params: dict[str, list[str]]) -> dict:
@@ -664,9 +763,10 @@ class Handler(BaseHTTPRequestHandler):
         # 使われていない時間は、token が合った要求でだけ数え直す(外からの要求で、終わるのを引き延ばさない)
         self.server.last_seen = time.monotonic()
 
-    def _api_token_ok(self) -> bool:
+    def _api_token_ok(self, seen: bool = True) -> bool:
         if self.server.token_ok(self.headers.get(TOKEN_HEADER)):
-            self._seen()
+            if seen:
+                self._seen()
             return True
         self._error(ApiError(403, "forbidden", "合言葉(X-CF-Token)が無いか、違います。画面を開き直してください"))
         return False
@@ -701,11 +801,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, b"", "image/x-icon", cache="no-cache", extra=CORP)
             return
         if url.path.startswith("/api/"):
-            if not self._api_token_ok():
+            # 見ているだけの問い合わせ(/api/activity?watch=1)は、何も走っていなければ、使われていない時間を
+            # 数え直さない(開いたままの画面が、サーバーを終わらせなくしない)
+            watching = url.path == "/api/activity" and parse_qs(url.query).get("watch") == ["1"]
+            if not self._api_token_ok(seen=not watching):
                 return
             try:
                 if url.path == "/api/status":
                     self._json(200, self.server.state.status())
+                elif url.path == "/api/activity":
+                    act = self.server.state.activity()
+                    if watching and act["busy"]:
+                        self._seen()
+                    self._json(200, act)
+                elif url.path == "/api/settings":
+                    self._json(200, self.server.state.settings())
                 elif url.path == "/api/search":
                     self._json(200, self.server.state.search(parse_qs(url.query, keep_blank_values=True)))
                 else:

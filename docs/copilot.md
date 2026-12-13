@@ -667,6 +667,62 @@ canvas「コード検索」(id は `context-search`)に開きます。
 - Copilot を使わないときは、`search-ui.bat`(ダブルクリック)か `ctxf ui`
   で、ブラウザーに開きます
 
+#### 設定の表示と、進み具合の帯(0.7.3 から)
+
+索引づくりと用意を、コマンドのダイアログではなく canvas の画面でできる
+ようにする作業の 1 段目です(この段は読み取りだけ)。
+
+- 帯の右の「検索 | 設定」で、同じページの設定の表示に切り替わります
+  (URL の fragment は `#view=settings`)。索引・検索するフォルダ・
+  埋め込みモデルの状況を出します(`GET /api/settings`。モデルは読み込まず、
+  ファイルの有無だけを見ます)
+- 拡張は、canvas をもう 1 つ宣言します(id は `context-settings`、名前は
+  「コード検索の設定」)。開くと、同じサーバーの同じページを
+  `#view=settings` で開きます。`actions` は宣言しません。canvas の
+  `actions` は、エージェントが `invoke_canvas_action` で呼べる操作です
+  (SDK の型定義 `canvas.d.ts` で確かめた。Copilot CLI 1.0.125 とアプリに
+  同梱のもの)。索引づくりや用意をここに載せると、エージェントが自分で
+  始められてしまうので、画面のボタンは、ページから手元のサーバーへ直接
+  送る形にします(次の段)
+- 2 つの canvas を付けた `joinSession` が断られたら、検索の canvas だけで
+  つなぎ直し、それも断られたら付けずにつなぎます(今までの形)。設定の
+  canvas だけを宣言できなかったときは、その旨を 1 行で知らせます
+- Copilot CLI は、2 つの canvas の宣言を受けました【実測】。確かめ方:
+  空の設定フォルダ(`COPILOT_HOME`)、`--experimental`、`--plugin-dir` で
+  リポジトリを読み込み、`copilot -p` を `gpt-5.6-luna` で動かした
+  (2026-12-13)
+  - `--allow-all-tools` を付けた回(Copilot CLI 1.0.126-3): 拡張は
+    `running`。記録の `session.canvas.registry_changed` に、
+    `context-search`(コード検索)と `context-settings`(コード検索の設定)の
+    2 つが並んだ。断られたときの知らせは出なかった
+  - 付けなかった回(1.0.125-5): 拡張は起きなかった。拡張の起動には
+    利用者の承認が要り、`-p` は承認を尋ねられない(記録に
+    `denied-no-approval-rule-and-could-not-request-from-user`)
+  - どちらの回も、モデルに「開ける canvas」を尋ねると「無い」と答えた。
+    `-p` では、エージェントに canvas を開く道具が渡っていないと読める
+    【推測】。対話のセッションとアプリでどう見えるかは確かめていない
+  - 画面に canvas が実際に開くところ(CLI の別の窓、アプリのパネルと
+    パレットの Canvases)は、この版ではまだ見ていない【未確認】
+- 進み具合の帯は、検索と設定のどちらの表示でも、帯の下に出ます。出すのは、
+  セッションの始まりの自動の更新(`.cf/auto-index.json` と
+  `.cf/auto-index.log`)と、自動の更新ではない索引づくり(索引の途中の
+  ファイル `<索引>.tmp-<pid>` のプロセスが生きている間。進み具合は
+  `.cf/context-index.log` が今のものなら読む)です。ターミナルから始めた
+  `ctxf index` は、ログがここに無いので、動いていることだけを出します
+- 画面は、見えている間、5 秒おきに `GET /api/activity?watch=1` を引いて、
+  書き直しが始まったかを確かめます(索引は開かない軽い問い合わせ)。
+  `watch=1` の問い合わせは、何も走っていなければ、サーバーの「使われて
+  いない時間」を数え直しません。走っている間は、今までどおり 2 秒おきに
+  `GET /api/status` を引きます(こちらは数え直すので、進み具合を見ている
+  間は、サーバーは終わりません)
+- 初めての索引づくり(索引がまだ無い作業フォルダ)では、サーバーが
+  起きないので、画面には出ません。次の段で、索引が無くても開けるように
+  します
+- 開いている canvas の一覧(`session.rpc.canvas.listOpen`)には URL が
+  入ります(型定義で確かめた)。合言葉つきの URL が、エージェントの道具の
+  結果に出るかは確かめていません【未確認】。書き込みの API を足す前に
+  確かめます
+
 確かめたこと(これ以外は断定しません):
 
 - Copilot CLI(1.0.118、`--experimental` つき): `/context-find 質問` で、
@@ -1805,7 +1861,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.7.2"
+  "version": "0.7.3"
 }
 ```
 

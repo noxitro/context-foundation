@@ -10,6 +10,8 @@
   const MODES = ["hybrid", "keyword", "semantic"];
   const PALETTE = 8;            // 枠の色の数(app.css の .c0〜.c7)
   const POLL_MS = 2000;
+  const WATCH_MS = 5000;        // 何も走っていない間、索引の書き直しが始まったかを見に行く間隔
+  const DONE_MS = 8000;         // 終わった知らせを、進み具合の帯に出しておく時間
   const NARROW = "(max-width: 759.98px)";
   const RECENT_KEY = "cf.recent";
   const RECENT_MAX = 8;
@@ -34,7 +36,12 @@
     memRecent: [],
     dead: null,                 // "gone"(サーバーが終わった) | "forbidden"(合言葉が合わない)
     pollTimer: 0,
-    wasUpdating: false,
+    view: "search",             // "search" | "settings"
+    settings: null,             // /api/settings の中身
+    settingsErr: null,
+    setSeq: 0,
+    done: null,                 // 終わった書き直しの知らせ { kind: "ok" | "info" | "warn", text }
+    doneTimer: 0,
     offer: null,                // "ready"(意味の検索が使えるようになった) | "updated"(索引を更新した)
     err: null,
     wide: true,
@@ -234,37 +241,117 @@
       S.mode = usable.includes(st.default_mode) ? st.default_mode : (usable.includes("hybrid") ? "hybrid" : "keyword");
       if (S.modePicked && !usable.includes(S.mode)) S.modePicked = false;
     }
-    const updating = isUpdating(st);
+    const was = prev ? runOf(prev) : null;
+    const run = runOf(st);
+    // 索引のファイルが替わった(更新・作り直しが済んだ)。確かめだけで済んだ自動の更新では替わらない
+    const replaced = !!(prev && prev.index_stamp && st.index_stamp && prev.index_stamp !== st.index_stamp);
     if (prev && !first) {
       const becameReady = prev.embedding.state !== "ready" && st.embedding.state === "ready";
-      if (S.wasUpdating && !updating && S.resp) S.offer = "updated";
+      if (replaced && S.resp) S.offer = "updated";
       if (becameReady && S.resp && S.resp.mode !== S.mode) S.offer = "ready";    // 方法が替わるほうを先に知らせる
+      if (!was && run) announce(t("prog_" + run.kind));
+      if (was && !run) finishRun(was, st, replaced);
     }
-    S.wasUpdating = updating;
     renderBand();
     renderModes();
     if (first && !S.resp) renderResults();
     renderNotes();
     if (S.resp) renderListFoot();
     // つなぎ直せたら(押した「つなぎ直す」は消えている)、検索欄に戻す
-    if (wasDead && focusLost()) focusQuery();
+    if (wasDead && focusLost() && S.view === "search") focusQuery();
+    if (S.view === "settings") {
+      // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
+      if (first || replaced || (was && !run) || !S.settings) loadSettings();
+      else renderSetNow();
+    }
     schedulePoll();
     return true;
   }
 
-  function isUpdating(st) {
-    return !!(st && st.auto_update && st.auto_update.state === "running");
+  // 索引を書き直しているもの。{ kind: "check"(自動の更新の確かめ)| "update"(自動の更新の書き直し)|
+  // "build"(手動の索引づくり), progress, reason }。無ければ null
+  function runOf(st) {
+    if (!st) return null;
+    const au = st.auto_update;
+    if (au && au.state === "running") {
+      return { kind: au.phase === "updating" ? "update" : "check", progress: au.progress || null, reason: au.reason || "" };
+    }
+    if (st.build) return { kind: "build", progress: st.build.progress || null, reason: "" };
+    return null;
   }
 
-  // 埋め込みの読み込み中と、索引の更新中だけ、静かに見に行く(落ち着いたら止める。止めないと、使われない時間で
-  // サーバーが終わらなくなる)
+  function isUpdating(st) {
+    return !!runOf(st);
+  }
+
+  // 埋め込みの読み込み中と、索引の書き直し中は、状態を 2 秒おきに読み直す。落ち着いている間は、画面が見えている
+  // ときだけ、軽い問い合わせ(/api/activity?watch=1)で、書き直しが始まったかを見に行く(この問い合わせは、
+  // 何も走っていなければ、サーバーの「使われていない時間」を数え直さない)
   function schedulePoll() {
     clearTimeout(S.pollTimer);
     const st = S.status;
     if (S.dead || !st) return;
     if (st.embedding.state === "loading" || isUpdating(st)) {
       S.pollTimer = setTimeout(() => loadStatus(false), POLL_MS);
+    } else if (document.visibilityState !== "hidden") {
+      S.pollTimer = setTimeout(watch, WATCH_MS);
     }
+  }
+
+  async function watch() {
+    let act;
+    try {
+      act = await api("/api/activity?watch=1");
+    } catch (e) {
+      // 見に行っただけのときは、focus を動かさずに、閉じた状態にする(読んでいる途中の結果はそのまま残る)
+      if (e.code === "network") goDead("gone", true);
+      else if (e.status === 403) goDead("forbidden", true);
+      else schedulePoll();
+      return;
+    }
+    if (S.dead) return;
+    if (act.busy || (S.status && act.index_stamp !== S.status.index_stamp)) {
+      loadStatus(false);
+      return;
+    }
+    schedulePoll();
+  }
+
+  // 書き直しが終わったことを、進み具合の帯に少しの間 出す
+  function finishRun(was, st, replaced) {
+    let kind = "ok";
+    let text = "";
+    if (was.kind === "build") {
+      kind = replaced ? "ok" : "info";
+      text = t(replaced ? "doneBuilt" : "doneBuildSame");
+    } else {
+      const au = st.auto_update || {};
+      const result = au.state === "stopped" ? "stopped" : au.result;
+      // 日本語の画面では、サーバーの詳しい文(確かめたファイルの数・失敗のわけ)を使う
+      const detail = LANG === "ja" && au.message ? String(au.message) : "";
+      if (result === "off") return;
+      if (result === "updated") {
+        text = t("doneUpdated", { sec: au.seconds !== undefined && au.seconds !== null ? au.seconds : "?" });
+      } else if (result === "skipped") {
+        text = detail || t("doneSkipped");
+      } else if (result === "busy") {
+        kind = "info";
+        text = detail || t("doneBusy");
+      } else if (result === "stopped") {
+        kind = "warn";
+        text = t("doneStopped");
+      } else {
+        kind = "warn";
+        text = t("doneFailed") + (detail ? ": " + detail : "");
+      }
+    }
+    S.done = { kind, text };
+    clearTimeout(S.doneTimer);
+    S.doneTimer = setTimeout(() => {
+      S.done = null;
+      renderProg();
+    }, DONE_MS);
+    announce(text);
   }
 
   function setupSources(st) {
@@ -311,15 +398,341 @@
       emb.append(el("span", "emb-k", t("embLabel")), el("b", null, t("emb_" + state)));
       emb.title = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
     }
-    const upd = $("upd");
-    if (isUpdating(st) && !S.dead) {
-      upd.hidden = false;
-      const line = LANG === "ja" && st.auto_update_text ? st.auto_update_text.split("\n")[0] : t("updating");
-      upd.replaceChildren(icon("info"), el("span", null, line));
+    renderProg();
+  }
+
+  // ---- 進み具合の帯(帯の下の段。検索と設定のどちらの表示でも見える)
+
+  function phaseText(p) {
+    if (!p) return "";
+    if (p.phase === "ingest") return t("progIngest", { files: NF.format(p.files || 0) });
+    if (p.phase === "embed") return t("progEmbed", { done: NF.format(p.done || 0), total: NF.format(p.total || 0) });
+    if (p.phase === "ingested") return t("progIngested");
+    if (p.phase === "embedded") return t("progEmbedded");
+    return "";
+  }
+
+  function etaText(sec) {
+    if (typeof sec !== "number") return "";
+    return sec < 60 ? t("etaSec", { n: sec }) : t("etaMin", { n: Math.round(sec / 60) });
+  }
+
+  function renderProg() {
+    const box = $("prog");
+    const what = $("prog-what");
+    const bar = $("prog-bar");
+    const num = $("prog-num");
+    const run = S.dead ? null : runOf(S.status);
+    if (run) {
+      box.hidden = false;
+      box.className = "prog is-run";
+      what.replaceChildren(el("b", null, t("prog_" + run.kind)));
+      const phase = phaseText(run.progress);
+      if (phase) what.append(el("span", "prog-phase", phase));
+      // 何 % かが分からない間(確かめ・段の切れ目・ターミナルから始めた索引づくり)は、値を持たせない
+      const pct = run.progress && typeof run.progress.percent === "number" ? run.progress.percent : null;
+      bar.hidden = false;
+      if (pct === null) bar.removeAttribute("value");
+      else bar.value = pct;
+      num.replaceChildren();
+      if (pct !== null) num.append(el("span", "num", pct + "%"));
+      const eta = etaText(run.progress ? run.progress.eta_seconds : null);
+      if (eta) num.append(el("span", "prog-eta", eta));
+    } else if (S.done && !S.dead) {
+      box.hidden = false;
+      box.className = "prog is-done is-" + S.done.kind;
+      what.replaceChildren(icon(S.done.kind === "ok" ? "check" : "info"), el("span", null, S.done.text));
+      bar.hidden = true;
+      num.replaceChildren();
     } else {
-      upd.hidden = true;
-      upd.replaceChildren();
+      box.hidden = true;
     }
+  }
+
+  // ---- 表示の切り替え(検索 | 設定)
+
+  // silent: URL の # を書き直さない(開いたときの #q= を、検索が済む前に消さない)。focus: 切り替えた先へ focus を移す
+  function setView(view, opts) {
+    const o = opts || {};
+    S.view = view === "settings" ? "settings" : "search";
+    const settings = S.view === "settings";
+    document.body.classList.toggle("is-settings", settings);
+    $("bar").hidden = settings;
+    $("work").hidden = settings;
+    $("foot").hidden = settings;
+    $("setv").hidden = !settings;
+    for (const b of $("views").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.view === S.view));
+    document.title = t(settings ? "titleSettings" : "title");
+    if (!o.silent) writeHash();
+    if (settings) {
+      renderSettings();
+      if (!S.dead) loadSettings();
+      if (o.focus) $("setv").focus({ preventScroll: true });
+    } else if (o.focus) {
+      focusQuery();
+    }
+    schedulePoll();
+  }
+
+  // ---- 設定の表示(索引・検索するフォルダ・埋め込みモデル。読み取りだけ)
+
+  async function loadSettings() {
+    const seq = ++S.setSeq;
+    let d;
+    try {
+      d = await api("/api/settings");
+    } catch (e) {
+      if (seq !== S.setSeq) return;
+      if (e.code === "network") return goDead("gone");
+      if (e.status === 403) return goDead("forbidden");
+      S.settingsErr = errorText(e);
+      renderSettings();
+      announce(S.settingsErr);
+      return;
+    }
+    if (seq !== S.setSeq) return;
+    S.settings = d;
+    S.settingsErr = null;
+    renderSettings();
+  }
+
+  function hasText(key) {
+    return Object.prototype.hasOwnProperty.call(TEXT, key);
+  }
+
+  // 大きさ。数は、その言語の書き方で(小数点と桁の区切り)。数と単位の間は、行を分けない空白
+  function sizeText(bytes) {
+    const n = Number(bytes) || 0;
+    const num = (v, digits) => new Intl.NumberFormat(LANG === "ja" ? "ja-JP" : "en-US",
+      { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+    if (n >= 1e9) return num(n / 1e9, 2) + "\u00a0GB";
+    return num(n / 1e6, n >= 1e7 ? 0 : 1) + "\u00a0MB";
+  }
+
+  // コマンドの名前(訳させない)
+  function cmdCode(text) {
+    const c = el("code", null, text);
+    c.setAttribute("translate", "no");
+    return c;
+  }
+
+  // 実行先の名前(onnxruntime の DmlExecutionProvider など)を、短い呼び名にする
+  function providerName(p) {
+    const s = String(p || "").replace(/ExecutionProvider$/, "");
+    return s === "Dml" ? "DirectML" : s;
+  }
+
+  function para(cls, text) {
+    const n = el("p", cls, text);
+    if (cls === "led-path" || cls === "led-mono") n.setAttribute("translate", "no");
+    return n;
+  }
+
+  function flagLine(kind, iconName, text) {
+    const n = el("p", "led-flag is-" + kind);
+    n.append(icon(iconName), el("span", null, text));
+    return n;
+  }
+
+  // 台帳の 1 行(項目の名前 | 値)。値は、文字か要素を並べる
+  function ledRow(key, nodes) {
+    const r = el("div", "led-r");
+    const dd = el("dd");
+    for (const n of nodes) {
+      if (n) dd.append(typeof n === "string" ? el("p", null, n) : n);
+    }
+    r.append(el("dt", null, t(key)), dd);
+    return r;
+  }
+
+  function section(id, titleKey) {
+    const s = el("section", "set");
+    const h = el("h2", "set-h", t(titleKey));
+    h.id = "set-h-" + id;
+    s.setAttribute("aria-labelledby", h.id);
+    s.append(h);
+    return s;
+  }
+
+  // 「いま」の行: 書き直しているものと、そのわけ(走っている間、2 秒おきに描き直すのは、この行だけ)
+  function setNowNodes() {
+    const run = S.dead ? null : runOf(S.status);
+    if (!run) return [el("p", null, t("setStateIdle"))];
+    const out = [el("p", "led-strong", t("prog_" + run.kind))];
+    const phase = phaseText(run.progress);
+    if (phase) out.push(el("p", "led-sub", phase));
+    if (run.reason && LANG === "ja") out.push(el("p", "led-sub", t("setWhy", { reason: run.reason })));
+    return out;
+  }
+
+  // 「いま」と「自動の更新」の行は、状態(/api/status)から描く(設定の中身を読み直さなくても、今の様子になる)
+  function renderSetNow() {
+    const now = $("set-now");
+    if (now) now.replaceChildren(...setNowNodes());
+    const auto = $("set-auto");
+    if (auto) auto.replaceChildren(...autoNodes(liveAuto()));
+  }
+
+  function liveAuto() {
+    return S.status ? S.status.auto_update : (S.settings ? S.settings.auto_update : null);
+  }
+
+  function autoNodes(au) {
+    const on = !au || au.enabled !== false;
+    const out = [el("p", null, t(on ? "setAutoOn" : "setAutoOff"))];
+    if (!on || (au && au.state === "running")) return out;
+    if (!au || !au.state) {
+      out.push(el("p", "led-sub", t("setAutoNever")));
+      return out;
+    }
+    const result = au.state === "stopped" ? "stopped" : au.result;
+    const key = "autoResult_" + result;
+    out.push(fill(el("p", "led-sub"), "setAutoLast", {
+      when: el("span", "num", formatTime(au.finished || au.started)),
+      result: hasText(key) ? t(key) : String(result || t("unknown")),
+    }));
+    if (LANG === "ja" && au.message) out.push(el("p", "led-sub", au.message));
+    return out;
+  }
+
+  function indexSection(d) {
+    const s = section("index", "setIndexH");
+    const idx = d.index || {};
+    const st = S.status;
+    const dl = el("dl", "led");
+    const now = ledRow("setState", setNowNodes());
+    now.lastChild.id = "set-now";
+    const auto = ledRow("setAuto", autoNodes(liveAuto()));
+    auto.lastChild.id = "set-auto";
+    const ver = idx.tool_version || t("unknown");
+    const old = !!(st && idx.tool_version && idx.tool_version !== st.version);
+    dl.append(
+      now,
+      ledRow("setBuilt", [
+        para("num", formatTime(idx.created_at)),
+        old ? flagLine("warn", "stale", t("setToolVersionOld", { v: ver, now: st.version }))
+          : para("led-sub", t("setToolVersion", { v: ver })),
+      ]),
+      ledRow("setContents", [
+        fill(el("p"), "setContentsLine", {
+          files: idx.files || 0,
+          passages: idx.passages || 0,
+          size: el("span", "num", sizeText(idx.bytes)),
+        }),
+        idx.snapshot ? flagLine("warn", "info", t("setSnapshot")) : null,
+      ]),
+      auto,
+      ledRow("setPlace", [para("led-path", idx.path || "")]),
+      ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),
+    );
+    s.append(dl, fill(el("p", "set-foot"), "setIndexHow", { cmd: cmdCode("/context-index") }));
+    return s;
+  }
+
+  function sourcesSection(d) {
+    const s = section("sources", "setSourcesH");
+    const table = el("table", "srcs");
+    const head = el("tr");
+    head.append(el("th", null, t("colFolder")), el("th", "n", t("colFiles")), el("th", "n", t("colPassages")));
+    for (const th of head.children) th.scope = "col";
+    const thead = el("thead");
+    thead.append(head);
+    const body = el("tbody");
+    for (const src of d.sources || []) {
+      const tr = el("tr");
+      const name = el("th", "src");
+      name.scope = "row";
+      const line = el("div", "src-name " + colourClass(src.id));
+      const label = el("span", "src-id", src.id);
+      label.setAttribute("translate", "no");
+      line.append(el("span", "sw"), label);
+      // 場所は、作業フォルダからの相対(外にあるフォルダは絶対パス)。名前と同じなら、くり返さない
+      const place = src.folder || src.root || "";
+      name.append(line);
+      if (place && place !== src.id) name.append(para("led-path", place));
+      if (!src.exists) name.append(flagLine("err", "missing", t("srcMissing")));
+      if (!src.in_config) name.append(flagLine("warn", "stale", t("srcRemoved")));
+      else if (src.files === null || src.files === undefined) name.append(flagLine("warn", "info", t("srcNotIndexed")));
+      const num = (v) => el("td", "n", v === null || v === undefined ? "—" : NF.format(v));
+      tr.append(name, num(src.files), num(src.passages));
+      body.append(tr);
+    }
+    table.append(thead, body);
+    s.append(table);
+    return s;
+  }
+
+  function modelSection(d) {
+    const s = section("model", "setModelH");
+    const e = d.embedding || {};
+    const st = S.status;
+    const dl = el("dl", "led");
+    if (st) {
+      const state = st.embedding.state;
+      const why = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
+      dl.append(ledRow("setSemantic", [el("p", "led-strong", t("emb_" + state)), why ? para("led-sub", why) : null]));
+    }
+    const m = e.model;
+    if (!e.enabled) {
+      dl.append(ledRow("setModel", [t("setEmbOff")]));
+    } else if (!m || m.error) {
+      dl.append(ledRow("setModel", [
+        flagLine("err", "error", t("setModelError")),
+        m && m.error && LANG === "ja" ? para("led-sub", m.error) : null,
+      ]));
+    } else {
+      const folderKey = "modelFolder_" + m.folder_source;
+      dl.append(
+        ledRow("setModel", [
+          para("led-mono", m.name),
+          para("led-sub", t("setModelMeta", {
+            rev: m.revision || t("unknown"),
+            license: m.license || t("unknown"),
+            dim: m.dim ? NF.format(m.dim) : t("unknown"),
+          })),
+        ]),
+        ledRow("setModelFiles", [m.installed ? t("setModelHere") : flagLine("warn", "stale", t("setModelAway"))]),
+        ledRow("setModelFolder", [
+          para("led-path", m.folder || ""),
+          hasText(folderKey) ? para("led-sub", t(folderKey)) : null,
+        ]),
+        ledRow("setCompute", [
+          e.provider ? t("setComputeGpu", { provider: providerName(e.provider) })
+            : t(e.device === "cpu" ? "setComputeCpuForced" : "setComputeCpu"),
+        ]),
+      );
+    }
+    const differs = !!(e.enabled && m && m.name && e.index_model && e.index_model !== m.name);
+    dl.append(ledRow("setIndexModel", [
+      e.index_model ? para("led-mono", e.index_model) : t("setIndexModelNone"),
+      differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
+    ]));
+    s.append(dl, fill(el("p", "set-foot"), "setModelHow", { cmd: cmdCode("/context-setup") }));
+    return s;
+  }
+
+  function renderSettings() {
+    const box = $("setv");
+    keepFocus(box, () => drawSettings(box));
+  }
+
+  function drawSettings(box) {
+    const inner = el("div", "setv-in");
+    box.replaceChildren(inner);
+    if (S.dead) inner.append(closedPanel());
+    if (S.settingsErr && !S.dead) inner.append(note("error", "error", S.settingsErr));
+    const d = S.settings;
+    if (!d) {
+      if (!S.dead && !S.settingsErr) inner.append(el("p", "set-wait", t("setLoading")));
+      return;
+    }
+    const left = el("div", "set-col");
+    const right = el("div", "set-col");
+    left.append(indexSection(d), sourcesSection(d));
+    right.append(modelSection(d));
+    const grid = el("div", "set-grid");
+    grid.append(left, right);
+    inner.append(grid);
   }
 
   function formatTime(iso) {
@@ -502,7 +915,7 @@
     S.offer = null;
     if ($("q").value.trim() !== q) $("q").value = q;
     remember(q);
-    setHash(q);
+    writeHash();
     renderAll();
     if (S.items.length) {
       const p = S.items[0];
@@ -552,13 +965,18 @@
     }
   }
 
-  function setHash(q) {
+  function writeHash() {
     try {
       // 選んだ方法と、絞り込んだフォルダも残す(読み込み直したとき、同じ形で引けるように)。既定のままなら
-      // #q= だけ(拡張が開く URL と同じ形)
-      const mode = S.modePicked ? "&mode=" + encodeURIComponent(S.mode) : "";
-      const src = filtered() ? Array.from(S.active).map((id) => "&source=" + encodeURIComponent(id)).join("") : "";
-      history.replaceState(null, "", location.pathname + location.search + "#q=" + encodeURIComponent(q) + mode + src);
+      // #q= だけ(拡張が開く URL と同じ形)。設定の表示を開いているときは、view=settings を足す
+      const parts = [];
+      if (S.resp && S.q) {
+        parts.push("q=" + encodeURIComponent(S.q));
+        if (S.modePicked) parts.push("mode=" + encodeURIComponent(S.mode));
+        if (filtered()) for (const id of S.active) parts.push("source=" + encodeURIComponent(id));
+      }
+      if (S.view === "settings") parts.push("view=settings");
+      history.replaceState(null, "", location.pathname + location.search + (parts.length ? "#" + parts.join("&") : ""));
     } catch (e) {
       // iframe などで履歴を書けないときは、URL を替えない(検索は続ける)
     }
@@ -1376,9 +1794,12 @@
 
   // ---- 閉じた状態
 
-  function goDead(kind) {
+  // quiet: 見に行っただけで分かったとき。focus を動かさず、読み上げもしない
+  function goDead(kind, quiet) {
     S.dead = kind;
     clearTimeout(S.pollTimer);
+    clearTimeout(S.doneTimer);
+    S.done = null;
     setBusy(false);
     document.body.classList.add("is-dead");
     $("q").disabled = true;
@@ -1396,8 +1817,10 @@
       $("results").replaceChildren();
       renderPreview();
     }
+    if (S.view === "settings") renderSettings();
+    if (quiet) return;
     // 押せるものは閉じたので、focus を「つなぎ直す」に移す(body に落とさない)
-    const retry = $("notes").querySelector('[data-act="retry"]');
+    const retry = $(S.view === "settings" ? "setv" : "notes").querySelector('[data-act="retry"]');
     if (retry) {
       $("list-body").scrollTop = 0;
       retry.focus();
@@ -1427,6 +1850,7 @@
     const b = target.closest("button");
     if (!b || b.disabled) return;
     const act = b.dataset.act;
+    if (b.dataset.view) return setView(b.dataset.view);
     if (b.dataset.mode && !act) return pickMode(b.dataset.mode);
     if (b.dataset.source) return toggleSource(b.dataset.source);
     if (b.dataset.all) return allSources();
@@ -1487,7 +1911,8 @@
     }
     if (e.key === "/") {
       e.preventDefault();
-      focusQuery();
+      if (S.view === "settings") setView("search", { focus: true });
+      else focusQuery();
       return;
     }
     if (!S.items.length) return;
@@ -1552,7 +1977,15 @@
     });
     $("recent").addEventListener("scroll", recentEdge, { passive: true });
     window.addEventListener("resize", recentEdge, { passive: true });
+    document.addEventListener("visibilitychange", () => {
+      // 見えるようになったら、すぐに見に行く(隠れている間は、見に行かない)
+      if (document.visibilityState === "hidden" || S.dead || !S.status) return;
+      clearTimeout(S.pollTimer);
+      watch();
+    });
     window.addEventListener("hashchange", () => {
+      const view = hashParam("view") === "settings" ? "settings" : "search";
+      if (view !== S.view) setView(view, { silent: true });
       const q = hashQuery();
       const before = S.mode;
       applyHashMode();
@@ -1566,8 +1999,10 @@
       goDead("forbidden");
       return;
     }
+    // #view=settings で開いたら、設定の表示から始める(拡張の canvas「設定」が、この形で開く)
+    if (hashParam("view") === "settings") setView("settings", { silent: true });
     try {
-      $("q").focus();
+      if (S.view === "search") $("q").focus();
     } catch (e) {
       // iframe で focus を許されないときは、そのまま
     }
