@@ -2,7 +2,7 @@
 // tests/test_plugin.py が node --test で流す)。出し方(makeNotifier など)は cxxref の拡張と同じ作り。
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve, win32 } from "node:path";
 
 // プラグインのルート(plugin.json と ctxf.py のあるフォルダ)。start から親へさかのぼる
 export function pluginRoot(start) {
@@ -23,6 +23,20 @@ export function lastCwd(events) {
   }
   return cwd;
 }
+
+// 作業フォルダとして使えるもの(絶対パスの文字列)のうち、最初のもの。無ければ ""。
+// 分からないときに、拡張のプロセスの今のフォルダ(家のフォルダやプラグインの置き場のことがある)で代えない:
+// 0.8.0 までは代えていて、関係のないフォルダを作業フォルダとして画面を開き、そこに .cf を作ることがあった。
+// 相対パスも使わない(拡張の今のフォルダから数えることになる)
+export function sessionFolder(...candidates) {
+  for (const c of candidates) {
+    if (typeof c === "string" && c && isAbsolute(c)) return c;
+  }
+  return "";
+}
+
+export const NO_SESSION_FOLDER_TEXT = "このセッションの作業フォルダが分からないので、検索の画面を開けませんでした。" +
+  "作業フォルダを開いたセッションで、もう一度試してください";
 
 // 設定の場所のパス。無ければ ""。設定は、索引(.cf\index.db。設定を索引に持つ)か、従来の設定ファイル(config.toml)。
 // ctxf.py の find_config と同じ探し方で、MCP サーバーや検索と同じものを選ぶ: 環境変数 CF_CONFIG があればそれ
@@ -105,7 +119,7 @@ function isDir(p) {
 
 // ctxf.py が「この PC の用意ができていない」ときに出す文(英語。エージェント向け)から、直すコマンドを取り出す。無ければ ""
 export function repairCommand(out) {
-  const m = (out ?? "").match(/then run: (.+)$/m) ?? (out ?? "").match(/ask the user to run (.+?); after that/);
+  const m = (out ?? "").match(/then run: (.+)$/m);
   return m ? m[1].trim() : "";
 }
 
@@ -468,11 +482,14 @@ export function parseReady(line) {
   return { url: v.url, port: v.port, pid: v.pid };
 }
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 // 画面の URL に、最初の質問を fragment で付ける(fragment はサーバーに送られない。URL の query には入れない)。
 // 形の違う URL の誤りの文には、URL を入れない(合言葉を知らせに出さない)
 export function searchUrl(url, query = "", view = "") {
   if (!UI_URL.test(url ?? "")) throw new Error("検索の画面の URL の形が違います");
-  const q = (query ?? "").trim();
+  // 片割れのサロゲート(貼り付けた文字の切れ端)は、encodeURIComponent が投げるので、置き換える
+  const q = (query ?? "").trim().replace(LONE_SURROGATE, "\uFFFD");
   // view が settings なら、設定の表示から始める(画面の app.js が #view=settings を読む)
   const parts = [...(q ? [`q=${encodeURIComponent(q)}`] : []), ...(view === "settings" ? ["view=settings"] : [])];
   return parts.length ? `${url}#${parts.join("&")}` : url;
@@ -656,8 +673,8 @@ export function searchOpenedText(how, url) {
   return `context-foundation: 検索の画面を開けませんでした。次の URL をブラウザーで開いてください(${SEARCH_LIFETIME_TEXT}): ${url}`;
 }
 
-// ctxf.py ui が用意の前に終わったときの文。code は終了コード、out は標準出力、log はログのパス、setup は用意のコマンド、
-// rebuild は索引を作り直すコマンド(分からなければ "")。
+// ctxf.py ui が用意の前に終わったときの文。code は終了コード、out は標準出力、log はログのパス(ログを作れなかった
+// ときは ""。無いファイルを指さない)、setup は用意のコマンド、rebuild は索引を作り直すコマンド(分からなければ "")。
 // 用意(setup)がまだのときは、入口が用意の前の画面を出すので、ここには来ない(0.7.5 から)。4 で終わるのは、隣の
 // .venv が壊れているとき(リポジトリを取得した人)と、用意の前の画面を動かせる python が無いときだけ
 export function searchFailureMessage(code, out, log, setup, rebuild = "") {
@@ -666,12 +683,18 @@ export function searchFailureMessage(code, out, log, setup, rebuild = "") {
       `ターミナルで次を実行してから、もう一度 /${FIND_COMMAND} を打ってください:\n${repairCommand(out) || setup}`;
   }
   if (code === 3) {
-    return `索引を読めなかったので、検索の画面を開けませんでした。わけはログにあります: ${log}` +
-      (rebuild ? `\nターミナルで次を実行して索引を作り直すと、直ることがあります:\n${rebuild}` : "");
+    return "索引を読めなかったので、検索の画面を開けませんでした。" + (log ? `わけはログにあります: ${log}` : "") +
+      (rebuild ? `\nターミナルで次を実行して索引を作り直すと、直ることがあります:\n${rebuild}` : "") +
+      `\nそれでも読めないときは、.cf フォルダの index.db を別の名前に変えてから /${FIND_COMMAND} を打つと、画面の「設定」から作り直せます`;
   }
   const tail = hideToken(logTail(out));
-  return `検索の画面のサーバーを起動できませんでした(終了コード ${code})。ログ: ${log}${tail ? `\n${tail}` : ""}`;
+  return `検索の画面のサーバーを起動できませんでした(終了コード ${code})。${log ? `ログ: ${log}` : ""}${tail ? `\n${tail}` : ""}`;
 }
+
+// 案内するコマンドに、そのまま書けるパスか(ctxf.py の _HINT_COMMAND_SAFE_RE と同じ決め方)。$ ` " ' ; & | % ! などを
+// 含むパスは、シェルが別の意味に読むので、コマンドの形では書かない
+const COMMAND_SAFE = /^[A-Za-z0-9 \\/:._\-()+,~\u0080-\u2017\u2020-\u{10ffff}]+$/u;
+export const commandSafe = (path) => COMMAND_SAFE.test(path ?? "");
 
 // 検索の画面のサーバー(ctxf.py ui)を、設定(索引)ごとに 1 つだけ動かす。起こし方と止め方は渡す(テストで差し替える)。
 //   start(config) → 子のプロセス(stdout が読める。exitCode・signalCode・pid を持つ)。起こせなければ投げてよい
@@ -679,16 +702,28 @@ export function searchFailureMessage(code, out, log, setup, rebuild = "") {
 //   texts: { timeout(config), exit(code, out, config), error(err) } 利用者に見せる文
 // ensure(config) は、用意ができた { url, port, pid } の Promise。動いていれば同じものを返す(使い回す)。
 // 用意の前に終わった・打ち切った・起こせなかったときは、texts の文の Error で断る(そのときは子を止める)。
-// stopAll() は、動いているものをすべて止める(拡張が終わるとき)
-export function uiServerPool({ start, killTree, texts, readyMs = SEARCH_READY_MS, timers = { setTimeout, clearTimeout } }) {
+// stopAll() は、動いているものをすべて止める(拡張が終わるとき)。
+// keyOf(config) は、同じ設定かを見分ける鍵(Windows では pathKey を渡す: 大文字と小文字・区切りの違いで、同じ
+// 索引のサーバーを 2 つ起こさない)
+export function uiServerPool({ start, killTree, texts, readyMs = SEARCH_READY_MS, timers = { setTimeout, clearTimeout },
+  keyOf = (config) => config }) {
   const servers = new Map();
   const alive = (e) => Boolean(e && !e.closed && e.child.exitCode === null && e.child.signalCode === null);
-  const forget = (config, entry) => {
-    if (servers.get(config) === entry) servers.delete(config);
+  const forget = (key, entry) => {
+    if (servers.get(key) === entry) servers.delete(key);
+  };
+  // 文を作る関数が投げても、決着はつける(close のリスナーから例外を漏らさない)
+  const text = (make, fallback) => {
+    try {
+      return make();
+    } catch (err) {
+      return `${fallback}(${String(err?.message ?? err).split("\n")[0]})`;
+    }
   };
 
   function ensure(config) {
-    const have = servers.get(config);
+    const key = keyOf(config);
+    const have = servers.get(key);
     if (alive(have)) return have.ready;
     let child;
     try {
@@ -705,7 +740,7 @@ export function uiServerPool({ start, killTree, texts, readyMs = SEARCH_READY_MS
         settled = true;
         timers.clearTimeout(timer);
         if (err) {
-          forget(config, entry);
+          forget(key, entry);
           // 止められなくても(taskkill が投げても)、断りの決着は必ずつける(本体は --parent-pid で終わる)
           if (alive(entry)) {
             try {
@@ -745,18 +780,18 @@ export function uiServerPool({ start, killTree, texts, readyMs = SEARCH_READY_MS
       // 終わったことは close で見る(exit の後も、標準出力に残りが届くことがある)
       child.on("close", (code) => {
         entry.closed = true;
-        forget(config, entry);
-        finish(new Error(texts.exit(code, out, config)));
+        forget(key, entry);
+        finish(new Error(text(() => texts.exit(code, out, config), `検索の画面のサーバーが終わりました(終了コード ${code})`)));
       });
     });
     entry.ready.catch(() => { });
-    servers.set(config, entry);
+    servers.set(key, entry);
     return entry.ready;
   }
 
   function stopAll() {
-    for (const [config, entry] of [...servers]) {
-      forget(config, entry);
+    for (const [key, entry] of [...servers]) {
+      forget(key, entry);
       // 入口のプロセスがもう終わっていれば、何もしない(pid が別のプロセスに使い回されているかもしれない。
       // 残った本体は --parent-pid で終わる)
       if (alive(entry)) {
@@ -843,9 +878,10 @@ export function makeNotifier(getSession, env) {
 // スラッシュコマンドのハンドラー。fn(ctx) は仕事の全体(失敗は onError で知らせる)。
 // waits が真(GitHub Copilot app)なら、仕事が終わるまでコマンドを終えない(0.7 までと同じ。アプリは、canvas を開く
 // 呼び出しを、コマンドの中から受ける形で確かめてある)。偽(Copilot CLI)なら、待たずに戻り、仕事は裏で続ける
+// 知らせること(onError)も失敗したときは、黙って終える(待たない側で、拾われない reject にして拡張を落とさない)
 export function commandHandler(fn, waits, onError) {
   return async (ctx) => {
-    const work = Promise.resolve().then(() => fn(ctx)).catch((err) => onError(err));
-    if (waits) await work.catch(() => { });
+    const work = Promise.resolve().then(() => fn(ctx)).catch((err) => onError(err)).catch(() => { });
+    if (waits) await work;
   };
 }

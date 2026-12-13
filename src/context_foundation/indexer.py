@@ -38,7 +38,7 @@ from .embed import (CPU_PROVIDER, EmbedPool, Embedder, EmbedRunError, HashEmbedd
                     make_embedder)
 from .ingest import IngestStats, SourceFile, iter_candidates, iter_source_files, shown_path
 from .store import IndexError_, IndexWriter, load_vectors, open_readonly, read_meta, unpack_text
-from .sysinfo import peak_memory_bytes, pid_alive
+from .sysinfo import file_writer_alive, peak_memory_bytes
 from .textproc import fts_text
 
 EMBED_TASK = 128       # 1 つの仕事として埋め込む passage の数(DB から読む単位でもある)
@@ -283,7 +283,7 @@ def _remove_dead_tmp(dest: Path, log) -> None:
         # 末尾は、この道具が書く ASCII の数字だけ(「²」なども isdigit だが int にできない)
         if not (pid.isascii() and pid.isdigit()) or len(pid) > 10:
             continue
-        if int(pid) == os.getpid() or pid_alive(int(pid)) is not False:
+        if int(pid) == os.getpid() or file_writer_alive(p, int(pid)) is not False:
             continue
         try:
             p.unlink()

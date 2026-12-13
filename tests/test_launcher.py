@@ -316,7 +316,7 @@ def test_setup_done_says_a_new_session_is_needed(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ctxf, "_healthy", lambda py, check: True)
     assert ctxf._setup(["--no-model"]) == 0
     out = capsys.readouterr().out
-    assert "用意ができました" in out and "新しいセッション" in out and 'ctxf.py" init <フォルダ>' in out
+    assert "用意ができました" in out and "新しいセッション" in out and 'ctxf.py" index <フォルダ>' in out
     assert "new session" in ctxf.not_ready_message("not set up")
 
 
@@ -1259,3 +1259,43 @@ def test_before_setup_the_launcher_brings_up_a_page_that_says_so(tmp_path, outsi
         p.wait()
         p.stdout.close()
         p.stderr.close()
+
+
+def test_ui_sweeps_the_handover_files_left_by_killed_watchers(monkeypatch, tmp_path):
+    """拡張は、終わるときに見張り役をプロセスごと止めるので、見張り役は自分の引き継ぎのファイルを消せない。
+    次に開いたときに、見張り役がもういないものだけを消す。"""
+    import os
+    import time
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    gone = folder / f"cf-ui-{2 ** 22 + 4321}-abc123_x.json"            # 見張り役がもういない
+    mine = folder / f"cf-ui-{os.getpid()}-abc123_y.json"                # 自分のもの
+    legacy_new = folder / "cf-ui-abcd1234.json"                         # 0.8.0 までの名前(pid が無い)。新しければ残す
+    legacy_old = folder / "cf-ui-wxyz5678.json"
+    other = folder / "cf-ui-notes.txt"                                  # 形の違うものには触れない
+    odd = folder / f"cf-ui-{2 ** 22 + 4321}-a b.json"
+    for f in (gone, mine, legacy_new, legacy_old, other, odd):
+        f.write_text("{}", encoding="utf-8")
+    old = time.time() - 40 * 86400
+    os.utime(legacy_old, (old, old))
+    launcher._ui_sweep_handovers(str(folder))
+    assert sorted(p.name for p in folder.iterdir()) == sorted(p.name for p in (mine, legacy_new, other, odd))
+    launcher._ui_sweep_handovers(str(folder / "missing"))               # 無いフォルダでも、何も起きない
+
+
+def test_ui_names_its_handover_file_after_itself(monkeypatch, tmp_path):
+    import os
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [("venv-python", "runtime", "")], [0])
+    assert launcher.ui(["ui", "--json", "--no-open"]) == 0
+    name = Path(seen[0][1]["CF_UI_HANDOVER"]).name
+    assert name.startswith(f"cf-ui-{os.getpid()}-") and name.endswith(".json")
+
+
+def test_a_stamp_of_the_wrong_shape_reads_as_not_set_up(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    stamp = tmp_path / "home" / "runtime" / "deps.json"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    for text in ('["a list"]', '"text"', "3", "null", "{ broken"):
+        stamp.write_text(text, encoding="utf-8")
+        assert ctxf._read_stamp() == {}

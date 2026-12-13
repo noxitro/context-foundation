@@ -445,7 +445,7 @@ setup and the first index worked from inside one session with no model
 calls. Version 0.4.4 lets the first `/context-index` without folders show a
 checklist of the workspace's folders to pick from. Version 0.4.7 stops the
 MCP server from offering its tools in workspaces without an index. Neither
-command has been tried in the app yet. Version 0.4.9 adds the related-code
+command was tried in the app. Version 0.4.9 adds the related-code
 change described above. Versions 0.4.19 and 0.4.21 turn `/context-setup` and
 `/context-index` into dialogs that take no arguments (tried in Copilot CLI
 1.0.115 on Windows). Version 0.8.0 removes both commands: the search page
@@ -461,7 +461,7 @@ How to run it in production (setup, configuration, operation, limits) is in
 | --- | --- | --- |
 | OS | Windows; the Python part also runs on Linux (the `.bat` files are for Windows) | Windows 11 by hand; Windows and Ubuntu in CI |
 | Python | 3.11 to 3.14 (onnxruntime has no build for 3.15 yet) | 3.13 by hand; 3.11, 3.12, 3.13 and 3.14 in CI |
-| Agent host | GitHub Copilot CLI and the Copilot app | Copilot CLI 1.0.112 (up to version 0.3); the app has not been tried |
+| Agent host | GitHub Copilot CLI and the Copilot app | Copilot CLI 1.0.112 (up to version 0.3); the search page in Copilot CLI 1.0.118 and the app 1.6.2 (in its 0.7 form, see above; the 0.8 form has not been tried in either yet) |
 
 The plugin starts its MCP server and hook with a command named `python`,
 which must be on `PATH`. Systems that only have `python3` need a `python`

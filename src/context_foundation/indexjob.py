@@ -40,6 +40,10 @@ class JobError(Exception):
     """索引づくりを始められなかった(わけの文)。"""
 
 
+class JobBusy(JobError):
+    """ほかの仕事(別の画面から始めたもの)が、もう走っている。"""
+
+
 def state_path(cf_dir: Path) -> Path:
     return Path(cf_dir) / STATE_NAME
 
@@ -51,12 +55,9 @@ def _now() -> str:
 WRITE_RETRY_SECONDS = 5.0       # 様子のファイルを置き換えられないとき(読む側が開いている)、試し直す時間
 
 
-def _write(path: Path, state: dict) -> None:
-    """様子を書く(別の名前に書いてから置き換える)。Windows では、読む側(画面のサーバー)がちょうど開いている間は
-    置き換えられない(PermissionError)。少しの間 試し直す: ここであきらめると、「終わった」が書かれないまま
-    プロセスが消え、成功した仕事が「止まった」と読まれる(0.7.4 と 0.7.5 で、まれに起きていた)。"""
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+def _replace(tmp: Path, path: Path) -> None:
+    """tmp を path に置き換える。Windows では、読む側(画面のサーバー)がちょうど開いている間は置き換えられない
+    (PermissionError)。少しの間 試し直す。"""
     deadline = time.monotonic() + WRITE_RETRY_SECONDS
     while True:
         try:
@@ -68,6 +69,14 @@ def _write(path: Path, state: dict) -> None:
             time.sleep(0.02)
 
 
+def _write(path: Path, state: dict) -> None:
+    """様子を書く(別の名前に書いてから置き換える)。置き換えは試し直す: あきらめると、「終わった」が書かれないまま
+    プロセスが消え、成功した仕事が「止まった」と読まれる(0.7.4 と 0.7.5 で、まれに起きていた)。"""
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    _replace(tmp, path)
+
+
 def _read_raw(cf_dir: Path) -> dict | None:
     try:
         raw = json.loads(state_path(cf_dir).read_text(encoding="utf-8"))
@@ -77,17 +86,25 @@ def _read_raw(cf_dir: Path) -> dict | None:
 
 
 def _alive(raw: dict) -> bool:
-    """状態に書かれた pid のプロセスが、書いたときと同じものとして動いているか。分からなければ、動いているとみなす。"""
+    """状態に書かれた pid のプロセスが、書いたときと同じものとして動いているか。
+
+    状態に起動の識別子(start_id)があるのに、いまの pid から読めないときは、別のプロセスとみなす: 自分が起こした
+    プロセスの識別子は読める。読めないのは、pid が、システムやほかの利用者のプロセスに使い回されたとき(0.8.0 まで
+    は、動いているとみなし、電源断などで残った「走っている」が、いつまでも消えないことがあった)。
+    識別子を書けない OS(macOS)では、pid が生きているかだけで決める。"""
     from .sysinfo import pid_alive, process_start_id
     pid = raw.get("pid")
-    if not isinstance(pid, int) or pid_alive(pid) is False:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or pid_alive(pid) is False:
         return False
     want = raw.get("start_id")
     if isinstance(want, str) and want:
-        now = process_start_id(pid)
-        if now is not None and now != want:        # pid が、別のプロセスに使い回された
-            return False
+        return process_start_id(pid) == want       # 違えば、pid が別のプロセスに使い回された
     return True
+
+
+def _other_running(raw: dict | None, job_id: str) -> bool:
+    """様子のファイルにあるのが、ほかの仕事で、いまも走っているか(2 つの画面から、同時に始めたとき)。"""
+    return bool(raw and raw.get("id") != job_id and raw.get("state") == "running" and _alive(raw))
 
 
 def _settled(raw: dict, read) -> tuple[dict, bool]:
@@ -146,13 +163,28 @@ def _child_argv(mode: str, state: Path, job_id: str, action: str, commands_json:
     return [sys.executable, "-I", "-X", "utf8", "-c", BOOT, PKG_PARENT, mode, str(state), job_id, action, commands_json]
 
 
-def _log_tail(cf_dir: Path, lines: int = 3) -> str:
+def _log_tail(log: Path, lines: int = 3) -> str:
+    """ログの最後の、空でない行(失敗のわけとして添える)。setupjob.py も使う。"""
     try:
-        text = (Path(cf_dir) / LOG_NAME).read_bytes()[-4096:].decode("utf-8", errors="replace")
+        text = Path(log).read_bytes()[-4096:].decode("utf-8", errors="replace")
     except OSError:
         return ""
     keep = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return " / ".join(keep[-lines:])[:MESSAGE_MAX_CHARS]
+
+
+def _await_start(read, job_id: str, wait_seconds: float) -> bool:
+    """走らせる側が「始めた」と書くまで待つ(read は、様子のファイルを読む関数)。書かれたら True、待ちきれなければ
+    False。ほかの仕事が走っていて、こちらが身を引いたとき(_run)は JobBusy。setupjob.py も使う。"""
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        raw = read()
+        if raw and raw.get("id") == job_id:
+            return True
+        if _other_running(raw, job_id):
+            raise JobBusy("ほかの画面から始めたものが、もう走っています")
+        time.sleep(0.1)
+    return False
 
 
 def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds: float = START_WAIT_SECONDS) -> dict:
@@ -180,26 +212,48 @@ def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds:
     if done.returncode != 0:
         detail = (done.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
         raise JobError("索引づくりを起こせませんでした" + (f": {detail[-1][:200]}" if detail else ""))
-    deadline = time.monotonic() + wait_seconds
-    while time.monotonic() < deadline:
-        raw = _read_raw(cf_dir)
-        if raw and raw.get("id") == job_id:
-            return read_job(cf_dir) or {"id": job_id, "state": "running", "action": action}
-        time.sleep(0.1)
-    tail = _log_tail(cf_dir)
+    if _await_start(lambda: _read_raw(cf_dir), job_id, wait_seconds):
+        return read_job(cf_dir) or {"id": job_id, "state": "running", "action": action}
+    tail = _log_tail(cf_dir / LOG_NAME)
     raise JobError("索引づくりが始まりませんでした" + (f": {tail}" if tail else ""))
 
 
-def stop(cf_dir: Path) -> bool:
-    """画面から始めた索引づくりを止める(走っていれば True)。途中のファイル(<索引>.tmp-<pid>)は残り、次の
-    索引づくりが片づける。前の索引は、そのまま使える。
-    止めるのは、状態に書かれた pid のプロセスが、書いたときと同じものとして動いているときだけ。"""
+STOP_WAIT_SECONDS = 3.0         # 止めたプロセスが消えるのを待つ時間(途中のファイルを消すため)
+
+
+def _remove_tmp(index_path: Path, pid: int) -> None:
+    """止めた索引づくりの途中のファイル(<索引>.tmp-<pid>)を消す。残すと、その pid が別のプロセスに使い回された
+    ときに、「索引づくりが走っている」と見誤る(autoindex.running_index_build は、名前の pid しか見られない)。
+    プロセスが消えるのを少し待ってから消す。消せなければ残す(次の索引づくりが片づける)。計算済みの埋め込み
+    (<索引>.partial)は残す(次の索引づくりが、続きから始める)。"""
+    from .sysinfo import pid_alive
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    while pid_alive(pid) is not False and time.monotonic() < deadline:
+        time.sleep(0.05)
+    base = index_path.with_name(index_path.name + f".tmp-{pid}")
+    for q in (base, *(base.with_name(base.name + tail) for tail in ("-wal", "-shm", "-journal"))):
+        try:
+            q.unlink()
+        except OSError:
+            pass
+
+
+def stop(cf_dir: Path, index_path: Path | None = None) -> bool:
+    """画面から始めた索引づくりを止める(走っていれば True)。途中のファイル(<索引>.tmp-<pid>)は消す(index_path は
+    索引の場所。渡さなければ .cf/index.db)。前の索引は、そのまま使える。
+    止めるのは、状態に書かれた pid のプロセスが、書いたときと同じものとして動いているときだけ。起動の識別子を
+    書ける OS なのに、状態に識別子が無いときは、止めない(この道具が書いた状態ではない。pid だけを信じて、
+    関係のないプロセスを止めない)。"""
+    from .sysinfo import process_start_id
     cf_dir = Path(cf_dir)
     raw = _read_raw(cf_dir)
     if not raw or raw.get("state") != "running" or not _alive(raw):
         return False
+    if not raw.get("start_id") and process_start_id(os.getpid()) is not None:
+        return False
+    pid = raw["pid"]
     try:
-        os.kill(raw["pid"], signal.SIGTERM)        # Windows では TerminateProcess
+        os.kill(pid, signal.SIGTERM)               # Windows では TerminateProcess
     except OSError:
         return False
     out = {k: raw[k] for k in ("id", "action", "pid", "start_id", "started") if raw.get(k) is not None}
@@ -207,16 +261,16 @@ def stop(cf_dir: Path) -> bool:
         _write(state_path(cf_dir), {**out, "state": "done", "result": "stopped", "finished": _now()})
     except OSError:
         pass
+    _remove_tmp(Path(index_path) if index_path else cf_dir / "index.db", pid)
     return True
 
 
 # ---- 子の側(取り次ぎと、走らせる側)
 
-def _launch(state: Path, job_id: str, action: str, commands_json: str) -> int:
-    """取り次ぎ: 走らせる側を切り離して起こし、すぐ終わる。出力は .cf/context-index.log(書き直す)。"""
-    argv = _child_argv("run", state, job_id, action, commands_json)
+def _spawn_detached(argv: list[str], log_path: Path) -> int:
+    """argv を切り離して起こす。出力は log_path(書き直す)。起こせたら 0。setupjob.py も使う。"""
     last: Exception | None = None
-    with open(state.parent / LOG_NAME, "wb") as log:
+    with open(log_path, "wb") as log:
         for extra in _detached_kwargs():
             try:
                 subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True,
@@ -228,6 +282,24 @@ def _launch(state: Path, job_id: str, action: str, commands_json: str) -> int:
     return 1
 
 
+def _launch(state: Path, job_id: str, action: str, commands_json: str) -> int:
+    """取り次ぎ: 走らせる側を切り離して起こし、すぐ終わる。出力は .cf/context-index.log(書き直す)。
+    ほかの仕事が走っていれば、起こさない(その仕事のログを書き直さない)。"""
+    if _other_running(_read_raw(state.parent), job_id):
+        return 0
+    return _spawn_detached(_child_argv("run", state, job_id, action, commands_json), state.parent / LOG_NAME)
+
+
+def _write_final(state: Path, read, job_id: str, final: dict) -> None:
+    """結果を書く。ほかの仕事が走っていれば、書かない(その仕事の様子を、こちらの結果で上書きしない)。"""
+    if _other_running(read(), job_id):
+        return
+    try:
+        _write(state, final)
+    except OSError:
+        pass
+
+
 def _exit_code(value) -> int:
     if value is None:
         return 0
@@ -235,8 +307,13 @@ def _exit_code(value) -> int:
 
 
 def _run(state: Path, job_id: str, action: str, commands_json: str) -> int:
-    """走らせる側: 始めたと書き、CLI のコマンドを順に流し(0 でないものがあれば、そこで止める)、結果を書く。"""
+    """走らせる側: 始めたと書き、CLI のコマンドを順に流し(0 でないものがあれば、そこで止める)、結果を書く。
+    ほかの仕事(別の画面から始めた索引づくり)が走っていれば、何も書かずに身を引く(2 つの画面で同時に押すと、
+    0.8.0 までは、後から来たほうがロックで失敗し、その「失敗」で、動いている仕事の様子を上書きしていた)。"""
     from .sysinfo import process_start_id
+    read = lambda: _read_raw(state.parent)                 # noqa: E731
+    if _other_running(read(), job_id):
+        return 3
     started, t0 = _now(), time.monotonic()
     base = {"id": job_id, "action": action, "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
             "started": started}
@@ -267,11 +344,8 @@ def _run(state: Path, job_id: str, action: str, commands_json: str) -> int:
         final = {**base, "state": "done", "result": "ok" if code == 0 else "failed", "code": code,
                  "finished": _now(), "seconds": round(time.monotonic() - t0, 1)}
         if code:
-            final["message"] = _log_tail(state.parent, lines=2)
-        try:
-            _write(state, final)
-        except OSError:
-            pass
+            final["message"] = _log_tail(state.parent / LOG_NAME, lines=2)
+        _write_final(state, read, job_id, final)
     return code
 
 

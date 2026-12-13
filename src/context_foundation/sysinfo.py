@@ -88,6 +88,42 @@ def pid_alive(pid: int) -> bool | None:
         return None
 
 
+FILE_WRITER_SLACK_SECONDS = 2.0      # 時計とファイルの時刻の粗さの分
+
+
+def process_started_at(pid: int) -> float | None:
+    """そのプロセスが始まった時刻(1970 年からの秒)。分からなければ None(macOS など)。"""
+    ident = process_start_id(pid)
+    try:
+        if ident and ident.startswith("windows:"):
+            # FILETIME(1601 年からの 100 ナノ秒)
+            return (int(ident[len("windows:"):], 16) - 116444736000000000) / 1e7
+        if ident and ident.startswith("linux:"):
+            with open("/proc/stat", encoding="ascii") as f:
+                boot = next(int(line.split()[1]) for line in f if line.startswith("btime "))
+            return boot + int(ident.rsplit(":", 1)[1]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, StopIteration, AttributeError):
+        pass
+    return None
+
+
+def file_writer_alive(path, pid: int) -> bool | None:
+    """path を書いている(名前に pid を入れた途中のファイルの)プロセスが、まだ動いているか。分からなければ None。
+    pid が生きていても、そのプロセスが、ファイルが最後に書かれた後に始まっていれば、別のプロセス(pid の
+    使い回し)なので False。"""
+    alive = pid_alive(pid)
+    if alive is False:
+        return False
+    started = process_started_at(pid)
+    if started is not None:
+        try:
+            if started > os.stat(path).st_mtime + FILE_WRITER_SLACK_SECONDS:
+                return False
+        except OSError:
+            pass
+    return alive
+
+
 def process_start_id(pid: int) -> str | None:
     """PID が同じ別プロセスかを見分ける識別子。取得できない OS・権限では None。"""
     if pid <= 0:

@@ -113,7 +113,7 @@ CLI 1.0.113 で読み込まれなかったのを直しました。Windows の Co
 | --- | --- | --- |
 | OS | Windows。Linux でも Python の部分は動く(`.bat` は Windows 用) | Windows 11(手元)。Windows と Ubuntu(CI のテスト) |
 | Python | 3.11 から 3.14 | 3.13(手元)。3.11・3.12・3.13・3.14(CI のテスト) |
-| Copilot から使うとき | GitHub Copilot CLI と、そのデスクトップアプリ | CLI 1.0.112(0.3 まで)。拡張のコマンドは CLI 1.0.112〜1.0.114。アプリは未確認 |
+| Copilot から使うとき | GitHub Copilot CLI と、そのデスクトップアプリ | CLI 1.0.112(0.3 まで)。拡張のコマンドは CLI 1.0.112〜1.0.114。検索の画面は CLI 1.0.118 とアプリ 1.6.2(下の「検索の画面」。0.7 の形で見た。0.8 の形は、どちらもまだ見ていない) |
 
 - Copilot から使うときは、`python` という名前のコマンドで Python が起動
   できることも要ります(MCP サーバーと hook は `python` で起動します)。
@@ -450,6 +450,7 @@ VS Code でその行を開くための画面です。中身は小さな HTTP サ
 | `index [フォルダ...]` | 索引を作る。初回は省くと作業フォルダ全体、指定するとそのフォルダだけを対象にする。設定は索引内に保存。`--workspace <フォルダ>` で索引の置き場を指定。以後はフォルダ引数なしで更新。`--reconfigure` と `--include` / `--exclude` / `--model-dir` / `--no-auto-update` で設定を変更。`--set SECTION.KEY=VALUE` で他の設定も変更。`--full` ですべて埋め込み直す、`--no-embed` で keyword だけ、`--download` でモデルを先に取得、`--revision <版>` で版を記録、`--snapshot` で保存用索引を作る、`--replace-snapshot` で保存用索引を置き換える |
 | `migrate` | 既存の `.cf\config.toml` の設定を索引に保存し、設定ファイルを `.migrated` に退避する。以前の索引は保持する |
 | `init <フォルダ>...` | 以前の手順との互換用に `.cf\config.toml` を作る。新規作成には `index` を使う |
+| `sources` | 検索するフォルダを見る。`--set <フォルダ>...` で替える(設定ファイル `.cf\config.toml` の `[[source]]` だけを書き直す。`--dry-run` で、書かずに何が変わるかを出す)。設定を索引に持たせているときは `index --reconfigure` を使う |
 | `search "<質問>"` | 検索する。`--mode`、`--top-k`、`--source <id>`、`--format agent\|human\|json`、`--max-bytes`、`--line-numbers` |
 | `status` | 索引の版・件数・作成日時・作成にかかった時間、source ごとのフォルダ、除いたファイルの数(理由ごと)、構文で分けられなかった割合と、その多いファイル。`--check` で、索引の後に変わった・増えた・消えたファイルを数える(フォルダを歩くので時間がかかる) |
 | `references <親フォルダ> [質問...]` | 親フォルダの直下のフォルダの索引を並べ、質問があれば keyword のヒントを出す(ベクトルは読まない)。`--offset`、`--limit`、`--format agent\|json`。0.6.0 から CLI だけ(下の「手元にソースの無いリポジトリ(Perforce など)から使う」) |

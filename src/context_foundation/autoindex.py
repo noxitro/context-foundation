@@ -189,8 +189,10 @@ def _release_lock(path: Path, from_hook: bool) -> None:
 
 
 def running_index_build(dest: Path) -> int | None:
-    """手動の索引づくり(<索引>.tmp-<pid> のプロセスが生きている)があれば、その pid。"""
-    from .sysinfo import pid_alive
+    """手動の索引づくり(<索引>.tmp-<pid> のプロセスが生きている)があれば、その pid。
+    止められた索引づくりの残したファイルの pid が、別のプロセスに使い回されているときは、数えない(0.8.0 までは、
+    画面が、いつまでも「索引を書き直している」と出すことがあった)。"""
+    from .sysinfo import file_writer_alive
 
     head = dest.name + ".tmp-"
     try:
@@ -201,7 +203,8 @@ def running_index_build(dest: Path) -> int | None:
         pid = _lock_pid(name[len(head):])
         if pid is None or pid == os.getpid():
             continue
-        if pid_alive(pid) is not False:        # 分からないときも、動いているとみなす(_remove_dead_tmp と同じ)
+        # 分からないときも、動いているとみなす(indexer._remove_dead_tmp と同じ)
+        if file_writer_alive(dest.parent / name, pid) is not False:
             return pid
     return None
 
@@ -316,11 +319,20 @@ def _read_state(cfg: Config) -> dict | None:
     from .sysinfo import pid_alive
 
     enabled = bool(cfg.index.auto_update)
-    try:
-        raw = json.loads(state_path(cfg).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = None
-    if not isinstance(raw, dict):
+
+    def read():
+        try:
+            raw = json.loads(state_path(cfg).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    raw = read()
+    if raw and raw.get("state") == "running" and (not isinstance(raw.get("pid"), int) or pid_alive(raw["pid"]) is False):
+        # 走らせる側は「終わった」と書いてから消える。その間際に読むと、消えたほうだけを見て「止まった」と
+        # 見誤るので、もう一度読む(indexjob._settled と同じ)
+        raw = read() or raw
+    if raw is None:
         return None if enabled else {"enabled": False}
     out = {"enabled": enabled}
     for k in ("state", "result", "message", "started", "finished", "seconds", "pid"):
@@ -344,7 +356,7 @@ def _read_state(cfg: Config) -> dict | None:
 
 # ---- 手動の索引づくりの様子(検索の画面の進み具合の帯に出す。0.7.3 から) ----
 
-BUILD_LOG_NAME = "context-index.log"     # 拡張と検索の画面から始めた索引づくりのログ(毎回書き直す)
+BUILD_LOG_NAME = "context-index.log"     # 検索の画面から始めた索引づくりのログ(毎回書き直す)
 BUILD_LOG_FRESH_SECONDS = 120            # ログが、これより前に書かれたままなら、今の索引づくりのものとはみなさない
 
 

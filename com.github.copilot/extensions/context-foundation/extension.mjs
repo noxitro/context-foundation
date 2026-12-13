@@ -25,10 +25,11 @@
 // SDK は、ホストの版で名前が違う(lib.mjs の SDK_NAMES)ので、静的な import にせず、名前を順に試して読む。
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  commandHandler, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, pluginRoot, searchTarget, workspaceOf,
+  commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT, pathKey,
+  pluginRoot, searchTarget, sessionFolder, workspaceOf,
   AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand,
   SEARCH_CANVAS_ID, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId, searchOpenedText,
@@ -46,8 +47,11 @@ const { joinSession } = sdk;
 // 長く生きる子(検索の画面のサーバー・索引づくり)がつかんで、その間はプラグインの更新・アンインストールが失敗する
 let sessionDir = "";      // 最後に見たセッションの作業フォルダ(python を探すとき、その下のものを使わない)
 
-async function sessionCwd() {
-  const cwd = lastCwd(await session.getEvents()) || process.cwd();
+// セッションの作業フォルダ。first は、ホストが知らせたもの(canvas を開くとき)。無ければ、セッションの出来事から読む。
+// 分からなければ投げる(拡張の今のフォルダでは代えない。lib.mjs の sessionFolder)
+async function sessionCwd(...first) {
+  const cwd = sessionFolder(...first, lastCwd(await session.getEvents().catch(() => [])));
+  if (!cwd) throw new Error(NO_SESSION_FOLDER_TEXT);
   sessionDir = cwd;
   return cwd;
 }
@@ -58,8 +62,8 @@ function pythonExe() {
   return exe;
 }
 
-// 子を起こすときの共通の設定(今のフォルダと環境)。env を渡せば、それをもとにする
-const childOptions = (env, extra = {}) => ({ windowsHide: true, cwd: neutralCwd(), env: childEnv(env ?? process.env), ...extra });
+// 子を起こすときの共通の設定(今のフォルダと環境)
+const childOptions = (extra = {}) => ({ windowsHide: true, cwd: neutralCwd(), env: childEnv(process.env), ...extra });
 
 // ログのファイルを開く。開けなければ(.cf に書けないなど)null(ログは捨てて続ける。的外れな文で止めない)
 function openLog(log) {
@@ -70,12 +74,12 @@ function openLog(log) {
   }
 }
 
-// 子を動かして、出力を受け取る(ctxf.py はパイプにも UTF-8 で出す)。env を渡せば、子の環境変数をそれにする
-function runText(args, env) {
+// 子を動かして、出力を受け取る(ctxf.py はパイプにも UTF-8 で出す)
+function runText(args) {
   return new Promise((done) => {
     let p;
     try {
-      p = spawn(pythonExe(), ["-I", ...args], childOptions(env, { stdio: ["ignore", "pipe", "pipe"] }));
+      p = spawn(pythonExe(), ["-I", ...args], childOptions({ stdio: ["ignore", "pipe", "pipe"] }));
     } catch (err) {
       done({ code: null, error: err, out: "" });
       return;
@@ -119,12 +123,16 @@ const ctxfPath = () => join(plugin(), "ctxf.py");
 // ctxf.py ui を起こす。標準エラーは .cf\context-search.log。POSIX では、子をプロセスのグループの頭にする(止めるときに
 // グループごと止める)。Windows はグループにせず、止めるときに taskkill /T で子のプロセスごと止める
 // 索引がまだ無ければ、作業フォルダを渡して開く(画面の設定の表示から、索引を作れる。0.7.4 から)
+const logPath = (config) => join(dirname(config), "context-search.log");
+// 文に書くログの場所。作れなかったとき(.cf がまだ無い作業フォルダなど)は ""(無いファイルを指さない)
+const logShown = (config) => (existsSync(logPath(config)) ? logPath(config) : "");
+
 function startUiServer(config) {
-  const fd = openLog(join(dirname(config), "context-search.log"));
+  const fd = openLog(logPath(config));
   const workspace = existsSync(indexFile(config)) ? "" : workspaceOf(config);
   try {
     return spawn(pythonExe(), ["-I", ...uiArgs(ctxfPath(), config, process.pid, workspace)],
-      childOptions(undefined, { stdio: ["ignore", "pipe", fd === null ? "ignore" : fd], detached: process.platform !== "win32" }));
+      childOptions({ stdio: ["ignore", "pipe", fd === null ? "ignore" : fd], detached: process.platform !== "win32" }));
   } finally {
     if (fd !== null) closeSync(fd);
   }
@@ -135,7 +143,7 @@ function killUiTree(child) {
   if (!child?.pid) return;
   const k = killTreeCommand(child.pid);
   if (k) {
-    spawnSync(k.cmd, k.args, childOptions(undefined, { stdio: "ignore", timeout: 10000 }));
+    spawnSync(k.cmd, k.args, childOptions({ stdio: "ignore", timeout: 10000 }));
   } else {
     try {
       process.kill(-child.pid, "SIGTERM");
@@ -149,15 +157,19 @@ const uiPool = uiServerPool({
   start: startUiServer,
   killTree: killUiTree,
   texts: {
-    timeout: (config) => `検索の画面のサーバーが ${SEARCH_READY_MS / 1000} 秒のうちに用意できませんでした。ログ: ${join(dirname(config), "context-search.log")}`,
-    exit: (code, out, config) => searchFailureMessage(code, out, join(dirname(config), "context-search.log"),
+    timeout: (config) => `検索の画面のサーバーが ${SEARCH_READY_MS / 1000} 秒のうちに用意できませんでした。` +
+      (logShown(config) ? `ログ: ${logShown(config)}` : ""),
+    exit: (code, out, config) => searchFailureMessage(code, out, logShown(config),
       `python -I "${ctxfPath()}" setup`, rebuildCommand(config)),
     error: (err) => cannotStart({ error: err }),
   },
+  keyOf: process.platform === "win32" ? pathKey : undefined,
 });
 const ensureUiServer = (config) => uiPool.ensure(config);
 // 索引を読めなかったときに勧める、ターミナルでの作り直し(画面を開けないので、画面からは直せない)
+// シェルが別の意味に読む文字($ や % など)を含むパスは、コマンドの形では書かない(lib.mjs の commandSafe)
 function rebuildCommand(config) {
+  if (!commandSafe(ctxfPath()) || !commandSafe(config)) return "";
   return `python -I "${ctxfPath()}" index --config "${config}"`;
 }
 
@@ -172,7 +184,7 @@ function openBrowser(url) {
   return new Promise((done) => {
     let p;
     try {
-      p = spawn(c.cmd, c.args, childOptions(undefined, { stdio: "ignore", detached: true }));
+      p = spawn(c.cmd, c.args, childOptions({ stdio: "ignore", detached: true }));
     } catch {
       done(false);
       return;
@@ -194,9 +206,7 @@ let canvasDeclared = false;
 // 作業フォルダはホストが知らせるもの(無ければセッションの出来事から)。input の q は最初の質問。
 // view が settings なら、同じページの設定の表示(索引の状況と、書き直しの進み具合)を開く
 async function openCanvas(ctx, view = "") {
-  const cwd = ctx?.workingDirectory || ctx?.session?.workingDirectory
-    || lastCwd(await session.getEvents().catch(() => [])) || process.cwd();
-  sessionDir = cwd;
+  const cwd = await sessionCwd(ctx?.workingDirectory, ctx?.session?.workingDirectory);
   const found = searchConfig(cwd);
   if (found.message) throw new Error(found.message);
   const info = await ensureUiServer(found.config);
@@ -297,7 +307,7 @@ async function watchAutoIndex() {
       const events = await session.getEvents().catch(() => []);
       anchor = autoAnchor(events);
       if (!cf) {
-        const cwd = lastCwd(events);
+        const cwd = sessionFolder(lastCwd(events));
         if (!cwd) {
           if (anchor !== null && now - anchor > AUTO_WAIT_MS) return;
           continue;
@@ -305,6 +315,7 @@ async function watchAutoIndex() {
         cf = autoIndexDir(cwd);
         if (!cf) return;               // 索引が無い作業フォルダでは、hook も何も始めない
         const t0 = Date.now();
+        sessionDir = cwd;                // python を探すとき、作業フォルダの下のものを使わない(コマンドより先に動く)
         const r = await runText([ctxfPath(), "auto-index-start", cwd]);
         started = !r.error && autoStarted(r.out);
         // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)

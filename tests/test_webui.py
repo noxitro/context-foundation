@@ -1443,3 +1443,159 @@ def test_ui_workspace_uses_the_index_when_there_is_one(indexed_workspace, tmp_pa
         if p.poll() is None:
             p.kill()
         p.communicate()
+
+
+def _capture_jobs(monkeypatch):
+    """索引づくりを始めるところを差し替えて、渡されたコマンドを集める。"""
+    from context_foundation import indexjob
+    seen: list = []
+
+    def fake_start(cf_dir, action, commands):
+        seen.append((action, commands))
+        return {"id": "j", "state": "running", "action": action}
+
+    monkeypatch.setattr(indexjob, "start", fake_start)
+    return seen
+
+
+def test_a_folder_named_tilde_is_the_folder_in_the_workspace_not_the_home_folder(tmp_path, monkeypatch):
+    """索引づくりの CLI と設定は、~ で始まるフォルダを家のフォルダに読み替える。画面は、作業フォルダの直下の名前を
+    出して確かめるので、~ で始まる名前は、読み替えられない形(./~…)で出し、欄に打たれた ~ は、作業フォルダの中の
+    場所として(絶対パスで)渡す。"""
+    ws = tmp_path / "ws"
+    for name in ("~", "~backup", "src"):
+        (ws / name).mkdir(parents=True)
+    seen = _capture_jobs(monkeypatch)
+    server = start_empty(ws)
+    try:
+        assert [i["path"] for i in api(server, "/api/settings")[1]["folders"]["items"]] == ["src", "./~", "./~backup"]
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["./~", "./~backup", "src"]})
+        assert status == 200 and body["started"] is True
+        assert seen == [("create", [["index", "--workspace", str(ws), "./~", "./~backup", "src"]])]
+        # 欄に ~ と打ったものも、作業フォルダの中の場所(家のフォルダではない)
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["~", "src"]})
+        assert status == 200 and seen[-1] == ("create", [["index", "--workspace", str(ws), str(ws / "~"), "src"]])
+        assert [a["root"] for a in body["plan"]["add"]] == ["~", "src"]          # 画面には、打った名前のまま
+        # 作業フォルダに無い ~ の名前は、家のフォルダに読み替えずに断る
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["~/nowhere"]})
+        assert status == 400 and body["error"]["code"] == "bad_folder"
+    finally:
+        stop(server)
+
+
+def test_a_tilde_folder_stays_in_the_workspace_through_the_stored_settings(tmp_path):
+    """~ という名前のフォルダを source にした設定は、索引に保存して読み直しても、作業フォルダの中を指す
+    (0.8.0 までは、相対パス ~ と書き、読むときに家のフォルダに読み替えていた)。"""
+    from context_foundation.config import _config_from_data, config_data, new_config, source_root, typed_path
+    ws = tmp_path / "ws"
+    for name in ("~", "~old", "src"):
+        (ws / name).mkdir(parents=True)
+    for given in (["./~", "./~old", "src"], [str(ws / "~"), str(ws / "~old"), "src"]):
+        cfg = new_config(ws, given)
+        assert [s.root for s in cfg.sources] == [ws.resolve() / "~", ws.resolve() / "~old", ws.resolve() / "src"]
+        stored = config_data(cfg)
+        assert [s["root"] for s in stored["source"]] == ["./~", "./~old", "src"]
+        again = _config_from_data(stored, cfg.config_path)
+        assert [s.root for s in again.sources] == [s.root for s in cfg.sources]
+    assert source_root(ws / "~", ws) == "./~" and source_root(ws / "src", ws) == "src"
+    # ~ から書いたものは、今までどおり家のフォルダ
+    assert typed_path("~") == Path.home() and typed_path("~/x") == Path.home() / "x"
+    assert typed_path("./~") == Path("~") and not typed_path("./~").is_absolute()
+
+
+def test_index_requests_with_an_odd_dry_run_or_folder_name_are_refused_not_started(ui, indexed_workspace, monkeypatch):
+    seen = _capture_jobs(monkeypatch)
+    for dry in ("yes", 1, None, [True]):                  # 真偽でない dry_run を、偽として読んで始めない
+        status, body = post_json(ui, "/api/index", {"action": "update", "dry_run": dry})
+        assert status == 400 and body["error"]["code"] == "bad_request", dry
+    for name in ("src::$DATA", "a\x7fb", "con:"):          # パスとして読めない名前でも、500 にしない
+        status, body = post_json(ui, "/api/index", {"action": "folders", "folders": [name], "dry_run": True})
+        assert status == 400 and body["error"]["code"] in ("bad_folder", "bad_request"), (name, status, body)
+    assert seen == []
+
+
+def test_rebuilding_is_allowed_when_the_index_cannot_be_read(ui, monkeypatch):
+    """索引を読めないとき、画面は「すべて作り直す」を案内する。その操作は断らない(ほかの操作は、読めないと断る)。"""
+    from context_foundation.webui import ApiError
+    seen = _capture_jobs(monkeypatch)
+
+    def broken():
+        raise ApiError(503, "no_index", "索引を読めません")
+
+    monkeypatch.setattr(ui.state, "status", broken)
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 503 and body["error"]["code"] == "no_index" and seen == []
+    status, body = post_json(ui, "/api/index", {"action": "rebuild"})
+    assert status == 200 and body["started"] is True
+    assert [a for a, _ in seen] == ["rebuild"] and seen[0][1][0][-1] == "--full"
+
+
+def test_a_job_started_from_another_page_is_busy_and_reasons_hide_paths(ui, monkeypatch):
+    from context_foundation import indexjob
+
+    def busy(*a, **k):
+        raise indexjob.JobBusy("ほかの画面から始めたものが、もう走っています")
+
+    monkeypatch.setattr(indexjob, "start", busy)
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 409 and body["error"]["code"] == "busy"
+    # 始めた答えに入る失敗のわけからも、絶対パスを伏せる
+    failed = {"id": "j", "state": "done", "result": "failed", "message": r"cannot read D:\work\secret-project\.cf\index.db"}
+    monkeypatch.setattr(indexjob, "start", lambda *a, **k: dict(failed))
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 200 and "secret-project" not in json.dumps(body) and "<path>" in body["job"]["message"]
+
+
+def test_the_editor_is_not_given_the_secrets_of_this_page(monkeypatch):
+    import subprocess as sp
+
+    from context_foundation import webui
+    seen: dict = {}
+    monkeypatch.setattr(sp, "Popen", lambda argv, **kw: seen.update(kw))
+    for name in ("CF_UI_TOKEN", "CF_UI_HANDOVER", "CF_UI_RESTARTED", "CF_UI_KIND", "cf_ui_bare"):
+        monkeypatch.setenv(name, "secret-value")
+    monkeypatch.setenv("CF_HOME", "kept")
+    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
+    webui.launch_detached(["code", "--goto", "a.py:1"])
+    env = seen["env"]
+    assert not [k for k in env if k.upper().startswith("CF_UI_")] and "ELECTRON_RUN_AS_NODE" not in env
+    assert env["CF_HOME"] == "kept" and "secret-value" not in env.values()
+
+
+def test_a_page_restarted_after_setup_keeps_its_folder_when_there_is_no_index(tmp_path):
+    """用意の前の画面を、索引の無いフォルダで開いていた。用意が済んで起こし直されても、同じフォルダで続ける
+    (0.8.0 までは、索引が無いと言って 3 で終わり、開いていた画面が閉じた)。"""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    handover = tmp_path / "handover.json"
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open"], cwd=ws, env=ENV,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 3 and r.stdout == ""            # 起こし直しでなければ、今までどおり
+    env = dict(ENV, CF_UI_RESTARTED="1", CF_UI_HANDOVER=str(handover), CF_UI_TOKEN="t" * 43)
+    p = subprocess.Popen([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", "--idle-minutes", "0"],
+                         cwd=ws, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 60
+        while not handover.exists() and time.monotonic() < deadline and p.poll() is None:
+            time.sleep(0.1)
+        port = json.loads(handover.read_text(encoding="utf-8"))["port"]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", "/api/status", headers={"X-CF-Token": "t" * 43})
+        st = json.loads(conn.getresponse().read())
+        conn.close()
+        assert st["no_index"] is True and Path(st["workspace"]["path"]) == ws.resolve()
+        assert not (ws / ".cf").exists()                   # 開いただけでは、何も作らない
+    finally:
+        p.kill()
+        p.communicate()
+
+
+def test_ui_with_an_index_whose_settings_cannot_be_read_exits_like_a_missing_index(tmp_path):
+    """索引に持たせた設定を読めない(索引が壊れている)ときは、索引を読めないときの 3(拡張が、作り直しを案内する)。"""
+    ws = tmp_path / "ws"
+    (ws / ".cf").mkdir(parents=True)
+    (ws / ".cf" / "index.db").write_bytes(b"this is not an index")
+    for args in ((), ("--workspace", str(ws))):
+        r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", *args], cwd=ws,
+                           env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert r.returncode == 3 and r.stdout == "" and "Traceback" not in r.stderr, (args, r.stderr)
