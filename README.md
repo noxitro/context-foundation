@@ -192,9 +192,17 @@ stopped with "止める" (Stop); the previous index stays usable. The page also
 opens in a workspace that has no index yet and starts on "索引を作る" (Build
 the index) with the top-level folders ticked. The build runs in its own
 process, so it continues if you close the page or quit Copilot.
-`/context-index` still does the same from the command line. Setup and the
-model folder are still `/context-setup` (moving them to this page is in
-progress).
+`/context-index` still does the same from the command line.
+
+Setup and the model folder from the page (since 0.7.5): the page opens even
+before this PC is set up. It then shows only "この PC の用意" (Setup on
+this PC): choose CPU or GPU (Windows) and press "用意を始める" (Start setup).
+Progress shows in the strip, and when setup is done the same URL turns into
+the normal page. After that, the settings view shows the state of the setup
+and can swap the CPU and GPU packages, and "モデルのフォルダを指定する"
+(Set the model folder) checks a model folder you already have on this PC
+and remembers it for every workspace. The page never downloads a model.
+`/context-setup` still does the same.
 
 What was checked by hand (other behaviour is not claimed):
 

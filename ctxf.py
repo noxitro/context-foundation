@@ -1752,6 +1752,7 @@ LAUNCHER_HELP = """context-foundation launcher. Its own commands:
   session-hint [--mcp]                 used by the Copilot sessionStart hook (also starts a background index update)
   path-hint [--mcp]                    used by the Copilot postToolUse hook: notes another folder's own index
   auto-index-start [<folder>]          used by the Copilot CLI extension: starts the same background index update
+  ui ...                               the search page. Before setup it opens a page that can run setup (0.7.5)
 Every other command goes to the tool:"""
 # Windows の仮想環境の python.exe が、仮想環境を作った python を見つけられないときの終了コード
 VENV_LAUNCHER_LOST = 103
@@ -1761,6 +1762,7 @@ def run_inner(argv):
     """仮想環境の python で動いているとき: 隣の src からパッケージを読み、CLI を動かす。
     .bat から直接 --run で呼ばれたときは、文面が案内するコマンドを、この python とこの入口の形にする。"""
     os.environ.setdefault("CF_ENTRY", '"' + sys.executable + '" -I "' + os.path.abspath(__file__) + '" --run')
+    os.environ.setdefault("CF_LAUNCHER", os.path.abspath(__file__))
     sys.path.insert(0, SRC)
     try:
         from context_foundation.cli import main as cli_main
@@ -1790,6 +1792,159 @@ def _import_failed(e):
     sys.stderr.flush()
     return VENV_IMPORT_FAILED
 
+
+
+# ---- 検索の画面(ui)の見張り役(0.7.5 から)
+#
+# ui は、この入口が見張りながら動かす。用意(setup)が済んでいれば、今までどおり仮想環境の python で動かす。
+# 済んでいなければ、標準ライブラリだけで動く「用意の前の画面」を、この入口と同じ python で動かす(画面から用意を
+# 始められる)。子が UI_RESTART で終わったら、用意の様子を見直して、同じ番号・同じ合言葉で起こし直す(開いている
+# 画面の URL は、そのまま使える)。
+#   - 合言葉は、ここで作って環境変数で子に渡す(コマンド行には出さない)
+#   - 子は、待ち受けた番号を UI_HANDOVER_ENV のファイルに書く。起こし直すときは、その番号を --port で渡す
+#   - 用意が済んでいる画面から用意をやり直すとき(GPU と CPU の入れ替えなど)は、画面のサーバーが頼みのファイル
+#     (ui_setup_request_path)を書いて UI_RESTART で終わる。仮想環境の python が動いたままでは、その仮想環境を
+#     書き直せないため。用意の前の画面が、そのファイルを読んで用意を始める。頼みには、合言葉のハッシュを印として
+#     付け、頼んだ画面の見張り役だけが拾う
+UI_RESTART = 75
+UI_BARE_ENV = "CF_UI_BARE"                 # 値は、用意の前の画面で動かすわけ(下の UI_BARE_REASONS)
+UI_KIND_ENV = "CF_UI_KIND"                 # 仮想環境の python が、どこのものか(runtime・local_venv・custom)
+UI_TOKEN_ENV = "CF_UI_TOKEN"
+UI_HANDOVER_ENV = "CF_UI_HANDOVER"
+UI_RESTARTED_ENV = "CF_UI_RESTARTED"       # 起こし直した子(用意ができた知らせを、もう一度は出さない)
+UI_SETUP_REQUEST = "ui-setup-request.json"
+UI_RESTART_LIMIT = 5                       # すぐ終わる起こし直しが続いたら、やめる回数
+UI_RESTART_QUICK_SECONDS = 3.0
+
+
+def ui_setup_request_path():
+    return os.path.join(runtime_dir(), UI_SETUP_REQUEST)
+
+
+def ui_requested(token):
+    """この見張り役が見ている画面から、用意のやり直しを頼まれているか(頼みのファイルの印が、この合言葉のもの)。"""
+    try:
+        with open(ui_setup_request_path(), encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and raw.get("session") == hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def ui_bare_reason(reason):
+    """find_python の理由(英語の文)を、画面に渡す短い名前にする。"""
+    if reason == PYTHON_LOST:
+        return "python_lost"
+    if reason == PACKAGES_LOST:
+        return "packages_lost"
+    if reason.startswith("not set up completely"):
+        return "unfinished"
+    if reason.startswith("set up for an older version"):
+        return "outdated"
+    return "not_set_up"
+
+
+def ui_bare_python():
+    """用意の前の画面を動かす python(標準ライブラリだけで動く。tomllib が要るので 3.11 から)。無ければ None。"""
+    if tuple(sys.version_info[:2]) >= MIN_PYTHON:
+        return sys.executable
+    found = find_supported_python()
+    return found[0] if found else None
+
+
+def ui_with_port(argv, port):
+    """ui の引数の --port を、port に置き換える(無ければ足す)。"""
+    out, skip = [], False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a == "--port":
+            skip = True
+            continue
+        if a.startswith("--port="):
+            continue
+        out.append(a)
+    return out + ["--port", str(port)]
+
+
+def _ui_handover_port(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            port = json.load(f).get("port")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return port if isinstance(port, int) and 0 < port < 65536 else None
+
+
+def ui(argv):
+    """検索の画面を、見張りながら動かす(上の説明)。終了コードは、最後の子のもの。隣の .venv が壊れているときと、
+    用意の前の画面を動かせる python が無いときは、今までどおり 4。"""
+    import secrets
+    import tempfile
+    me = os.path.abspath(__file__)
+    fd, handover = tempfile.mkstemp(prefix="cf-ui-", suffix=".json")
+    os.close(fd)
+    env = dict(os.environ)
+    env[UI_TOKEN_ENV] = secrets.token_urlsafe(32)
+    env[UI_HANDOVER_ENV] = handover
+    env.pop(UI_BARE_ENV, None)
+    hold = ""                    # 用意が済んでいるように見えても、用意の前の画面で動かすわけ
+    quick = 0
+    try:
+        while True:
+            py, kind, reason = find_python()
+            requested = ui_requested(env[UI_TOKEN_ENV])
+            t0 = time.monotonic()
+            if py is not None and not hold and not (requested and kind == "runtime"):
+                name = {"runtime": "runtime", LOCAL_VENV: "local_venv"}.get(kind, "custom")
+                try:
+                    rc = _run_child([py, "-I", me, "--run"] + argv, env=dict(env, **{UI_KIND_ENV: name}))
+                except OSError as e:
+                    sys.stdout.write("context-foundation could not start (" + str(e) + "). Search with grep meanwhile.\n")
+                    return 4
+                lost = None
+                if rc == VENV_LAUNCHER_LOST and os.name == "nt":
+                    lost = PYTHON_LOST
+                elif rc == VENV_IMPORT_FAILED:
+                    lost = PACKAGES_LOST
+                if lost and kind == "runtime":
+                    hold = ui_bare_reason(lost)      # 用意をやり直せば直る。用意の前の画面を出す
+                    continue
+                if lost and kind != "CF_PYTHON":
+                    sys.stdout.write(not_ready_message(lost, kind))
+                    return 4
+            else:
+                bare = None if kind == LOCAL_VENV else ui_bare_python()
+                if bare is None:
+                    if requested:                    # 読む画面を起こせない。頼みを残さない
+                        try:
+                            os.remove(ui_setup_request_path())
+                        except OSError:
+                            pass
+                    sys.stdout.write(not_ready_message(reason or hold or "not set up", kind))
+                    return 4
+                why = hold or ("requested" if py is not None else ui_bare_reason(reason))
+                try:
+                    rc = _run_child([bare, "-I", me, "--run"] + argv, env=dict(env, **{UI_BARE_ENV: why}))
+                except OSError as e:
+                    sys.stdout.write("context-foundation could not start (" + str(e) + ").\n")
+                    return 4
+                hold = ""
+            if rc != UI_RESTART:
+                return rc
+            quick = quick + 1 if time.monotonic() - t0 < UI_RESTART_QUICK_SECONDS else 0
+            port = _ui_handover_port(handover)
+            if port is None or quick >= UI_RESTART_LIMIT:
+                sys.stderr.write("context-foundation: the search page could not be restarted.\n")
+                return 1
+            argv = ui_with_port(argv, port)
+            env[UI_RESTARTED_ENV] = "1"
+    finally:
+        try:
+            os.remove(handover)
+        except OSError:
+            pass
 
 
 def _wait(child):
@@ -1828,6 +1983,7 @@ def main():
     if argv[:1] == ["--run"]:
         return run_inner(argv[1:])
     os.environ["CF_ENTRY"] = entry_command()     # 子が出す文面は、この入口の呼び方でコマンドを案内する
+    os.environ["CF_LAUNCHER"] = os.path.abspath(__file__)     # 画面のサーバーが、用意の様子を読み、用意を起こす
     if argv[:1] == ["session-hint"]:
         return session_hint(mcp="--mcp" in argv[1:])
     if argv[:1] == ["path-hint"]:
@@ -1838,6 +1994,8 @@ def main():
         return setup(argv[1:])
     if argv[:1] == ["where"]:
         return where()
+    if argv[:1] == ["ui"] and not any(a in ("-h", "--help") for a in argv[1:]):
+        return ui(argv)
     if not argv or argv[0] in ("-h", "--help"):
         _say(LAUNCHER_HELP)
         argv = ["--help"]

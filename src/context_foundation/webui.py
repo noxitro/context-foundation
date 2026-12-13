@@ -9,6 +9,14 @@
   - 終わるとき(終了コード 0): --idle-minutes(既定 30。0 で終わらない。小数も可)の間 要求が無い、
     --parent-pid のプロセスが終わった、Ctrl+C
   - 設定の探し方は search・serve と同じ(--config、CF_CONFIG、作業フォルダから親へ)。索引が無ければ 3 で終わる
+  - 入口(ctxf.py ui)から起こしたときは、入口が見張り役になる(0.7.5 から)。合言葉は入口が作って環境変数
+    CF_UI_TOKEN で渡し、サーバーは待ち受けた番号を CF_UI_HANDOVER のファイルに書く。サーバーが終了コード 75
+    (UI_RESTART)で終わると、入口は用意の様子を見直して、同じ番号・同じ合言葉で起こし直す(開いている画面の
+    URL は、そのまま使える)。起こし直した側(CF_UI_RESTARTED=1)は、用意ができた知らせを出さない
+  - 用意の前の画面(0.7.5 から): この PC の用意(setup)が済んでいないとき、入口は、標準ライブラリだけで動く
+    サーバーを、入口と同じ python で起こす(環境変数 CF_UI_BARE に、わけの名前)。出すのは同じ画面で、status と
+    settings は "runtime": false で答え、用意を始める POST /api/setup だけを受ける(search・open・index・model は
+    409 not_set_up)。用意が済むと 75 で終わり、入口が本来のサーバーに替える
 
 API の約束(画面を作る人は、これだけを見て作れるように書く)
 =========================================================
@@ -74,12 +82,26 @@ GET /api/status → 200
                                                                  この画面から始めた、いちばん新しい索引づくり
                                                                  (indexjob.read_job。message はログの終わりの行)
     "no_index": bool,                                            索引がまだ無い(0.7.4 から)
-    "index_stamp": "<大きさ>-<更新の時刻>"                        索引のファイルが替わったかを見る印
+    "index_stamp": "<大きさ>-<更新の時刻>",                       索引のファイルが替わったかを見る印
+    "runtime": bool,                                             偽は、用意の前の画面(0.7.5 から)
+    "setup": null | {"ready": bool, "reason": null | "not_set_up" | "unfinished" | "outdated" | "python_lost"
+                                              | "packages_lost" | "requested",
+                     "kind": "runtime" | "local_venv" | "custom",   仮想環境が、どこのものか
+                     "managed": bool,          画面から用意をやり直せるか(利用者ごとの置き場の仮想環境だけ)
+                     "gpu": bool, "gpu_supported": bool, "home": "<利用者ごとの置き場>",
+                     "python": "<用意に使った Python の版>" | null, "log": "<用意のログ>",
+                     "job": null | {"id", "state": "running" | "done" | "stopped", "pid", "started", "finished",
+                                    "seconds", "gpu": bool | null, "result": "ok" | "failed" | "stopped", "code",
+                                    "message", "progress": {"phase": "start" | "venv" | "packages" | "packaged"
+                                                                     | "done"}}}
+                                                                 この PC の用意の様子(0.7.5 から。setupjob.info。
+                                                                 入口のスクリプトが見つからなければ null)
   }
 
 GET /api/activity[?watch=1] → 200(0.7.3 から)
-  {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "job": ..., "index_stamp": ...}
-  (status と同じ項目)
+  {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "job": ..., "index_stamp": ...,
+   "runtime": bool, "setup": ...}
+  (status と同じ項目。busy は、用意が走っている間も真)
   索引を開かない軽い問い合わせ。画面は、見えている間、これを数秒おきに引いて、自動の更新や索引づくりが始まった
   ことを知る。watch=1 を付けた問い合わせは、何も走っていなければ、使われていない時間を数え直さない(開いたままの
   画面が、サーバーを終わらせなくしない)。走っている間は数え直す(進み具合を見ている間は終わらない)。
@@ -95,7 +117,10 @@ GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取り
                   "model": null | {"error": "..."} |
                            {"name", "revision", "license" | null, "dim" | null, "note" | null, "installed": bool,
                             "folder": "<置き場>", "folder_source": "config" | "user" | "cache"},
-                  "user_settings": "<利用者ごとの設定のファイル>"},
+                  "user_settings": "<利用者ごとの設定のファイル>",
+                  "models": [{"name", "license", "note", "size_mb": N, "default": bool, "url"}],
+                             選べるモデルの候補(0.7.5 から。default は、いま既定のもの)
+                  "remembered": {"<モデルの名前>": "<覚えたフォルダ>"}},   利用者ごとの設定で覚えたフォルダ
     "folders": {"items": [{"path": "<作業フォルダからの相対か絶対>", "checked": bool, "exists": bool,
                            "listed": bool}], "whole": bool, "omitted": N},
                フォルダ選びの候補(0.7.4 から)。作業フォルダの直下のフォルダ(道具のフォルダと . で始まるものを
@@ -105,8 +130,10 @@ GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取り
     "index_place": "<索引ができる場所>", "preset": null | {"config": "<設定ファイル>", "error": "..." | null,
                "sources": [{"id", "root", "folder", "exists"}]}
                索引がまだ無いときだけ。preset は、設定ファイル(.cf/config.toml)が先にあるときの、その中身
-    "auto_update": ..., "auto_update_text": ..., "build": ..., "busy": bool, "job": ...     status と同じ
+    "auto_update": ..., "auto_update_text": ..., "build": ..., "busy": bool, "job": ...,
+    "runtime": bool, "setup": ...                                                           status と同じ
   }
+  用意の前の画面では、workspace・runtime・setup と、空の項目だけを返す
 
 GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(source は繰り返せる)
   q は必須(空・空白だけ → 400 empty_query。UTF-8 にできない文字(孤立したサロゲート)→ 400 bad_request。UTF-8 で 8,192 バイトを超える → 400 query_too_long)。
@@ -171,6 +198,32 @@ POST /api/index/stop  (本文は {}。受ける条件は /api/index と同じ。
   この画面から始めた索引づくりを止める。200 {"stopped": bool}(走っていなければ false)。途中のファイルは、次の
   索引づくりが片づける。前の索引は、そのまま使える
 
+POST /api/setup  (本文は {} か {"gpu": true | false}。受ける条件は /api/index と同じ。0.7.5 から)
+  この PC の用意(仮想環境と Python のパッケージ。`ctxf.py setup --no-model` と同じ)を始める。gpu を省くと、
+  前の選び方のまま(初めては CPU 用)。モデルは取得しない。用意は、切り離したプロセスで動く(setupjob.py。
+  様子は <利用者ごとの置き場>/context-setup.json、出力は context-setup.log)。止める操作は無い。
+  200 {"started": true, "job": {...}}             用意の前の画面で頼んだとき
+      {"started": false, "restarting": true}     用意が済んでいる画面で頼んだとき(入れ替え)。動いている仮想環境は
+                                                 書き直せないので、頼みをファイルに書いて 75 で終わる。入口が
+                                                 用意の前の画面を起こし、その画面が頼みを読んで用意を始める
+                                                 (頼みは、頼んだ画面の見張り役だけが拾う。10 分で捨てる)
+  400 bad_request(gpu の形、GPU 用が使えない OS)、
+  409 busy(用意か索引づくりが走っている)・not_managed(隣の .venv や CF_PYTHON の環境。入口の見張りが無い)、
+  500 job_failed(始められなかった)
+
+POST /api/model  (本文は 32 KB まで。受ける条件は /api/index と同じ。0.7.5 から)
+  埋め込みモデルのフォルダを、確かめて覚える・外す(CLI の `model use`・`model forget` と同じ。取得はしない)。
+  覚える先は利用者ごとの設定で、この PC のどの作業フォルダにも効く。
+  本文 {"action": "use", "folder": "<フォルダ>", "model"?: "<候補の名前>", "yes"?: true}
+       {"action": "forget", "model"?: "<候補の名前>"}
+  use は、モデルを読み込んで文を 1 つ埋め込んでみる(数秒)。folder が相対なら、作業フォルダから数える。
+  200 {"saved": true, "name", "folder", "dim", "notes": [...], "default_changed": bool}
+      {"saved": false, "result": "warnings", "name", "notes": [...]}   気になる点がある。yes を付けると覚える
+      {"forgotten": bool, "name"}
+  400 bad_request(本文の形・知らない model)・model_error(フォルダにモデルが無い・読み込めない。message に、
+      何が足りないか。利用者が入れたフォルダのことなので、パスは伏せない)、
+  409 busy・model_error(設定を書けない)・not_set_up(用意の前の画面)
+
 CSP: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
      connect-src 'self'; base-uri 'none'; form-action 'none'
   インラインのスクリプトとスタイル(style 属性を含む)は動かない。すべて ui フォルダのファイルに置く。
@@ -215,6 +268,17 @@ TRACE = os.environ.get("CF_UI_TRACE") == "1"     # 調べるとき用。要求�
 DEFAULT_TOP_K, MAX_TOP_K = 20, 50
 MAX_OPEN_BODY = 4096
 MAX_INDEX_BODY = 32 * 1024  # /api/index の本文の上限
+MAX_MODEL_FOLDER_CHARS = 2000   # /api/model の folder の字数の上限
+# 入口(ctxf.py の ui)との取り決め。値は ctxf.py の UI_* と同じ(tests/test_webui.py が比べる)
+UI_RESTART = 75                 # 「用意の様子を見直して、起こし直して」と頼む終了コード
+UI_BARE_ENV = "CF_UI_BARE"      # 用意の前の画面として動かす(値は、わけ)
+UI_KIND_ENV = "CF_UI_KIND"      # このサーバーを動かしている python の出どころ(runtime・local_venv・custom)
+UI_TOKEN_ENV = "CF_UI_TOKEN"    # 入口が決めた合言葉(起こし直しても、同じ URL で開ける)
+UI_HANDOVER_ENV = "CF_UI_HANDOVER"      # 待ち受けた番号を書くファイル
+UI_RESTARTED_ENV = "CF_UI_RESTARTED"    # 起こし直された(用意ができた知らせは、もう出さない)
+BARE_HOLD = frozenset(("requested", "packages_lost", "python_lost"))   # 用意が終わるまで、起こし直さないわけ
+BIND_RETRY_SECONDS = 10.0       # 起こし直したとき、前のサーバーが番号を手放すのを待つ時間
+DEFAULT_MAX_QUERY_BYTES = 8192  # mcp_server.MAX_QUERY_BYTES と同じ(用意の前は、そちらを読めない)
 MAX_FOLDERS = 64            # /api/index の folders の数の上限
 MAX_FOLDER_CHARS = 8000     # folders の字数の合計の上限(子に引数で渡すので、コマンド行の長さの内に収める)
 MAX_FOLDER_CHOICES = 40     # 設定の表示に並べる、作業フォルダの直下のフォルダの数(拡張の lib.mjs と同じ)
@@ -243,6 +307,31 @@ def _path_of(raw: str) -> str:
 def _max_query_bytes() -> int:
     from .mcp_server import MAX_QUERY_BYTES
     return MAX_QUERY_BYTES
+
+
+def _setup_info(kind: str) -> dict | None:
+    """用意の様子(setupjob.info)。失敗のわけの文からは、絶対パスを伏せる。"""
+    from .setupjob import info
+    out = info(kind)
+    job = out.get("job") if out else None
+    if job and job.get("message"):
+        out["job"] = dict(job, message=_hide_paths(str(job["message"])))
+    return out
+
+
+def _setup_gpu(body: object, info: dict | None) -> bool | None:
+    """POST /api/setup の本文を確かめて、gpu(真・偽・指定なし)を返す。受けられなければ ApiError。"""
+    if not isinstance(body, dict) or not isinstance(body.get("gpu", None), (bool, type(None))):
+        raise ApiError(400, "bad_request", "本文は {\"gpu\": true | false} の JSON です(gpu は省ける)")
+    if info is None or not info.get("managed"):
+        raise ApiError(409, "not_managed", "この起動の形では、画面から用意はできません。ターミナルで用意をしてください")
+    gpu = body.get("gpu")
+    if gpu is True and not info.get("gpu_supported"):
+        raise ApiError(400, "bad_request", "GPU 用のパッケージ(onnxruntime-directml)は、Windows にしかありません")
+    job = info.get("job")
+    if job and job.get("state") == "running":
+        raise ApiError(409, "busy", "いま、用意が動いています。終わってから始めてください")
+    return gpu
 
 
 def static_files(folder: Path = UI_DIR) -> dict[str, Path]:
@@ -421,6 +510,8 @@ class UiState:
             raise ValueError("cfg か workspace が要ります")
         self.lock = threading.Lock()
         self.job_lock = threading.Lock()            # 索引づくりを、同時に 2 つ始めない
+        self.restart = threading.Event()            # 用意をやり直すので、入口に起こし直してもらう
+        self.kind = os.environ.get(UI_KIND_ENV) or "custom"
         self.cfg: Config | None = None
         self.workspace = Path(cfg.workspace if cfg is not None else workspace)
         self.cf_dir = Path(cfg.cf_dir) if cfg is not None else self.workspace / CONFIG_DIR_NAME
@@ -631,8 +722,12 @@ class UiState:
             build = read_build(where, au)
         if job and job.get("message"):
             job = dict(job, message=_hide_paths(str(job["message"])))
+        setup = _setup_info(self.kind)
         return {
-            "busy": bool(build) or bool(au and au.get("state") == "running"),
+            "runtime": True,
+            "setup": setup,
+            "busy": bool(build) or bool(au and au.get("state") == "running") or bool(
+                setup and (setup.get("job") or {}).get("state") == "running"),
             "auto_update": au,
             "auto_update_text": ("\n".join(line.strip() for line in _auto_update_human(au)) or None) if au else None,
             "build": build,
@@ -651,6 +746,8 @@ class UiState:
             "config": None,
             "index": None,
             "no_index": True,
+            "runtime": True,
+            "setup": act["setup"],
             "modes": [],
             "default_mode": "hybrid",
             "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K},
@@ -685,6 +782,8 @@ class UiState:
             "workspace": self._workspace_info(),
             "config": str(self.cfg.config_path),
             "no_index": False,
+            "runtime": True,
+            "setup": act["setup"],
             "index": {"created_at": st.get("created_at"), "files": stats.get("files", 0),
                       "passages": stats.get("chunks", 0), "bytes": st.get("index_bytes", 0),
                       "tool_version": st.get("tool_version"), "embedding_model": emb.get("model"),
@@ -764,10 +863,23 @@ class UiState:
             provider = (gpu_provider() or "") if ecfg.device != "cpu" else ""
         return model, provider
 
+    @staticmethod
+    def _model_choices() -> tuple[list[dict], dict]:
+        """モデルの候補(既定の候補の一覧)と、`model use` で覚えたフォルダ(モデルの名前 → フォルダ)。"""
+        from .embed import DEFAULT_MODEL, MODEL_PRESETS, user_model_dirs
+        models = []
+        for name, p in MODEL_PRESETS.items():
+            size = sum(p.files[n][0] for n in (p.onnx_file, p.tokenizer_file) if n in p.files)
+            models.append({"name": name, "license": p.license or None, "note": p.note or None,
+                           "size_mb": round(size / 1e6), "default": name == DEFAULT_MODEL,
+                           "url": "https://huggingface.co/" + p.repo})
+        return models, user_model_dirs()
+
     def _settings_without_index(self) -> dict:
         from .config import EmbeddingConfig, source_root
         from .embed import user_settings_path
         act = self.activity()
+        models, remembered = self._model_choices()
         cfg, error = self.preset()
         ecfg = cfg.embedding if cfg is not None else EmbeddingConfig()
         model, provider = self._embedding_info(ecfg)
@@ -781,6 +893,8 @@ class UiState:
             "config": None,
             "config_kind": None,
             "no_index": True,
+            "runtime": True,
+            "setup": act["setup"],
             "index": None,
             "index_place": str(self._index_path()),
             "preset": preset,
@@ -788,7 +902,8 @@ class UiState:
             "folders": self.folder_choices(None),
             "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
                           "index_model": None, "index_provider": None,
-                          "model": model, "user_settings": str(user_settings_path())},
+                          "model": model, "user_settings": str(user_settings_path()),
+                          "models": models, "remembered": remembered},
             "auto_update": None,
             "auto_update_text": None,
             "build": act["build"],
@@ -818,18 +933,22 @@ class UiState:
                             "files": c.get("files"), "passages": c.get("passages")})
         ecfg = cfg.embedding
         model, provider = self._embedding_info(ecfg)
+        models, remembered = self._model_choices()
         return {
             "workspace": st["workspace"],
             "config": st["config"],
             "config_kind": "toml" if cfg.config_path.suffix.lower() == ".toml" else "stored",
             "no_index": False,
+            "runtime": True,
+            "setup": st["setup"],
             "index": dict(st["index"], path=str(self._index_path())),
             "sources": sources,
             "folders": self.folder_choices(cfg),
             "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
                           "index_model": st["index"]["embedding_model"],
                           "index_provider": st["index"]["embedding_provider"],
-                          "model": model, "user_settings": str(user_settings_path())},
+                          "model": model, "user_settings": str(user_settings_path()),
+                          "models": models, "remembered": remembered},
             "auto_update": st["auto_update"],
             "auto_update_text": st["auto_update_text"],
             "build": st["build"],
@@ -950,6 +1069,112 @@ class UiState:
         with self.job_lock:
             return {"stopped": stop(self.cf_dir)}
 
+    # ---- 用意(setup)とモデル(画面のボタンから。0.7.5 から)
+    def start_setup(self, body: object) -> dict:
+        """用意をやり直す(GPU と CPU の入れ替えなど)。本文は {"gpu"?: true | false}。
+        このサーバーは、用意が作る仮想環境の python で動いているので、自分では流さない。頼みのファイルを書いて、
+        入口に起こし直してもらう(用意の前の画面が、頼みを読んで用意を始める)。{"started": false, "restarting": true}。"""
+        from .setupjob import write_request
+        with self.job_lock:
+            act = self.activity()
+            gpu = _setup_gpu(body, act["setup"])
+            if not os.environ.get(UI_HANDOVER_ENV):
+                raise ApiError(409, "not_managed", "この起動の形では、画面から用意はできません。ターミナルで用意をしてください")
+            if act["busy"]:
+                raise ApiError(409, "busy", "いま、索引を書き直しているものがあります。終わってから始めてください")
+            try:
+                write_request(gpu)
+            except OSError as e:
+                raise ApiError(500, "job_failed", f"用意を頼めませんでした: {type(e).__name__}") from None
+        self.restart.set()
+        return {"started": False, "restarting": True}
+
+    def _embedding_config(self):
+        from .config import EmbeddingConfig
+        cfg = self.cfg if self.cfg is not None else self.preset()[0]
+        return cfg.embedding if cfg is not None else EmbeddingConfig()
+
+    def reload_model(self) -> None:
+        """使うモデルが替わったので、設定を読み直して、埋め込みを読み込み直す(索引と合わなければ、そう出る)。"""
+        if self.cfg is None:
+            return
+        from .config import load_config
+        with self.lock:
+            try:
+                fresh = load_config(self.cfg.config_path)
+            except Exception:           # 読めなければ、前の設定のまま読み込み直す
+                fresh = self.cfg
+            self._use(fresh)
+        self.start_warm_up()
+
+    def model(self, body: object) -> dict:
+        """埋め込みモデルのフォルダを、確かめて覚える・外す(CLI の `model use`・`model forget` と同じ。取得はしない)。
+        覚えるのは利用者ごとの設定で、この PC のどの作業フォルダにも効く。
+        本文 {"action": "use", "folder": "<フォルダ>", "model"?: "<候補の名前>", "yes"?: true}
+             {"action": "forget", "model"?: "<候補の名前>"}
+        use は、モデルを読み込んで文を 1 つ埋め込んでみる(数秒)。気になる点があれば、覚えずに
+        {"saved": false, "result": "warnings", "notes": [...]} を返す(yes を付けて頼み直すと覚える)。"""
+        from dataclasses import replace
+
+        from .config import EmbeddingConfig
+        from .embed import MODEL_PRESETS, ModelUnavailable, probe_model_folder, resolve_model, save_user_model_dir
+        if not isinstance(body, dict) or body.get("action") not in ("use", "forget"):
+            raise ApiError(400, "bad_request", "本文は {\"action\": \"use\" | \"forget\", ...} の JSON です")
+        name = body.get("model") or ""
+        if not isinstance(name, str) or (name and name not in MODEL_PRESETS):
+            raise ApiError(400, "bad_request", "model は、候補のモデルの名前です")
+        # わけの文は、利用者が入れたフォルダのことなので、パスを伏せない(伏せると、何が足りないかが読めなくなる)
+        why = lambda e: (str(e).splitlines() or [""])[0][:400]     # noqa: E731
+        ecfg = self._embedding_config()
+        with self.job_lock:
+            if self.activity()["busy"]:
+                raise ApiError(409, "busy", "いま、索引を書き直しているものがあります。終わってから替えてください")
+            if body["action"] == "forget":
+                try:
+                    spec = resolve_model(replace(ecfg, model=name or ecfg.model, model_dir="", onnx_file=""))
+                    written = save_user_model_dir(spec.name, None) if spec.model_dir_source == "user" else None
+                except ModelUnavailable as e:
+                    raise ApiError(409, "model_error", why(e)) from None
+                self.reload_model()
+                return {"forgotten": written is not None, "name": spec.name}
+            folder = body.get("folder")
+            if (not isinstance(folder, str) or not folder.strip() or len(folder) > MAX_MODEL_FOLDER_CHARS
+                    or any(ord(ch) < 32 for ch in folder)):
+                raise ApiError(400, "bad_request", "folder は、モデルのフォルダのパスです")
+            _check_text(folder, "フォルダ")
+            given = Path(folder.strip().strip('"').strip("'")).expanduser()
+            if not given.is_absolute():
+                given = self.workspace / given          # 相対のパスは、作業フォルダから数える
+            try:
+                spec, located, onnx, dim, notes = probe_model_folder(ecfg, str(given), model=name)
+            except ModelUnavailable as e:
+                raise ApiError(400, "model_error", why(e)) from None
+            except Exception as e:      # 読み込みの思わぬ誤り(壊れたファイルなど)も、わけを返す
+                raise ApiError(400, "model_error", f"モデルを読み込めませんでした: {type(e).__name__}") from None
+            notes = [str(n)[:400] for n in notes]
+            if notes and body.get("yes") is not True:
+                return {"saved": False, "result": "warnings", "name": spec.name, "notes": notes}
+            try:
+                before = resolve_model(EmbeddingConfig()).name
+            except ModelUnavailable:
+                before = ""
+            try:
+                save_user_model_dir(spec.name, str(located.folder), onnx)
+            except ModelUnavailable as e:
+                raise ApiError(409, "model_error", why(e)) from None
+            try:
+                after = resolve_model(EmbeddingConfig()).name
+            except ModelUnavailable:
+                after = before
+            if ecfg.model_dir:
+                notes.append("この作業フォルダの設定ファイルの [embedding] model_dir が、先に使われます。"
+                             "このフォルダをここで使うときは、その行を消してください")
+            if ecfg.model and ecfg.model != spec.name:
+                notes.append(f"この作業フォルダの設定の [embedding] model は {ecfg.model} です。ここでは、そちらを使います")
+            self.reload_model()
+            return {"saved": True, "name": spec.name, "folder": str(located.folder), "dim": dim or None,
+                    "notes": notes, "default_changed": bool(before and after != before)}
+
     def search(self, params: dict[str, list[str]]) -> dict:
         from .search import UnknownSourceError
         self.adopt()
@@ -1052,13 +1277,114 @@ class UiState:
         return {"ok": True}
 
 
+class BareState:
+    """用意(setup)が済んでいない PC での、画面の API の中身(0.7.5 から)。索引は開かず、標準ライブラリだけで動く。
+    できるのは、用意の様子を出すことと、用意を始めること(setupjob)。用意が済んだら、poll が真を返し、サーバーは
+    UI_RESTART で終わる(入口が、仮想環境の python で起こし直す。画面は開いたままでよい)。"""
+
+    def __init__(self, workspace: Path, reason: str):
+        self.workspace = Path(workspace)
+        self.reason = reason or "not_set_up"
+        self.job_lock = threading.Lock()
+        self.restart = threading.Event()
+        # 用意が済んでいるように見えても、用意が終わるまでは起こし直さない(やり直しを頼まれた・入れたものを読めない)
+        self.hold = self.reason in BARE_HOLD
+        self.watching: str | None = None            # この画面が見ている用意の id
+
+    def begin(self) -> None:
+        """起動のとき: 用意のやり直しを頼まれていれば(頼みのファイル)、すぐ始める。"""
+        from .indexjob import JobError
+        from .setupjob import start, take_request, write_failed
+        want = take_request()
+        if want is None:
+            if self.reason == "requested":
+                self.hold = False                   # 頼みが読めなかった。そのまま、元のサーバーに戻る
+            return
+        try:
+            self.watching = start(want["gpu"]).get("id")
+        except JobError as e:
+            sys.stderr.write(f"検索の画面のサーバー: {e}\n")
+            write_failed(want["gpu"], str(e))
+            self.hold = False
+
+    def poll(self) -> bool:
+        """起こし直してよいか(用意が済んでいて、動いている用意が無い)。"""
+        from .setupjob import read_job, ready
+        job = read_job()
+        if job and job.get("state") == "running":
+            self.watching = job.get("id")
+            return False
+        if self.hold:
+            if self.watching is None:
+                return False
+            self.hold = False
+        return ready()
+
+    def _setup(self) -> dict | None:
+        info = _setup_info("runtime")
+        if info is not None:
+            if info["ready"]:                       # 済んでいるように見えるが、まだ使えない(self.reason のわけ)
+                info["reason"] = self.reason
+            info["ready"] = False
+        return info
+
+    def _workspace_info(self) -> dict:
+        return {"name": self.workspace.name or str(self.workspace), "path": str(self.workspace)}
+
+    def activity(self) -> dict:
+        setup = self._setup()
+        return {"busy": bool(setup and (setup.get("job") or {}).get("state") == "running"), "setup": setup,
+                "runtime": False, "auto_update": None, "auto_update_text": None, "build": None, "job": None, "index_stamp": ""}
+
+    def status(self) -> dict:
+        act = self.activity()
+        return {
+            "version": __version__, "workspace": self._workspace_info(), "config": None, "index": None,
+            "no_index": True, "runtime": False, "setup": act["setup"], "modes": [], "default_mode": "hybrid",
+            "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K}, "max_query_bytes": DEFAULT_MAX_QUERY_BYTES,
+            "embedding": {"state": "unavailable", "reason": None}, "auto_update": None, "auto_update_text": None,
+            "editor": {"available": False, "name": None}, "build": None, "busy": act["busy"], "job": None,
+            "index_stamp": "",
+        }
+
+    def settings(self) -> dict:
+        act = self.activity()
+        return {"workspace": self._workspace_info(), "config": None, "config_kind": None, "no_index": True,
+                "runtime": False, "setup": act["setup"], "index": None, "sources": [], "embedding": None,
+                "auto_update": None, "auto_update_text": None, "build": None, "busy": act["busy"], "job": None}
+
+    def start_setup(self, body: object) -> dict:
+        """用意を始める。本文は {"gpu"?: true | false}。{"started": true, "job": {...}}。"""
+        from .indexjob import JobError
+        from .setupjob import start
+        with self.job_lock:
+            gpu = _setup_gpu(body, self._setup())
+            try:
+                job = start(gpu)
+            except JobError as e:
+                sys.stderr.write(f"検索の画面のサーバー: {e}\n")
+                raise ApiError(500, "job_failed", _hide_paths(str(e))[:300]) from None
+            self.watching = job.get("id")
+        return {"started": True, "job": job}
+
+    def _not_set_up(self, *_args):
+        raise ApiError(409, "not_set_up", "この PC の用意(setup)が済んでいません。設定の表示で用意をしてください")
+
+    search = open_in_editor = start_index = stop_index = model = _not_set_up
+
+
 # ---- HTTP
 
 class UiServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
-    def __init__(self, state: UiState, port: int = 0, ui_dir: Path = UI_DIR, token: str | None = None):
+    def __init__(self, state: UiState | BareState, port: int = 0, ui_dir: Path = UI_DIR, token: str | None = None,
+                 reuse: bool = False):
+        # reuse: 起こし直したとき(前のサーバーの番号を使う)。POSIX では、前のつながりが残っていても待ち受ける。
+        # Windows では付けない(付けると、ほかのプロセスが同じ番号を横取りできる)
+        if reuse and os.name != "nt":
+            self.allow_reuse_address = True
         self.state = state
         self.token = token or secrets.token_urlsafe(32)
         self.ui_dir = ui_dir
@@ -1269,13 +1595,15 @@ class Handler(BaseHTTPRequestHandler):
         state = self.server.state
         routes = {"/api/open": (MAX_OPEN_BODY, state.open_in_editor),
                   "/api/index": (MAX_INDEX_BODY, state.start_index),
-                  "/api/index/stop": (MAX_OPEN_BODY, lambda _body: state.stop_index())}
+                  "/api/index/stop": (MAX_OPEN_BODY, lambda _body: state.stop_index()),
+                  "/api/setup": (MAX_OPEN_BODY, state.start_setup),
+                  "/api/model": (MAX_INDEX_BODY, state.model)}
         if url.path not in routes:
             self._error(ApiError(404, "not_found", "知らない API です"))
             return
         limit, handle = routes[url.path]
-        # 索引を書き直す要求は、この画面の中から来たものだけを受ける(Origin か Sec-Fetch-Site が要る。
-        # 合言葉だけでは受けない)
+        # 索引・用意・モデルの設定を書き換える要求は、この画面の中から来たものだけを受ける(Origin か
+        # Sec-Fetch-Site が要る。合言葉だけでは受けない)
         if url.path != "/api/open" and not self._from_this_page():
             self._error(ApiError(403, "not_from_page", "この画面の中からの要求だけを受けます"))
             return
@@ -1327,24 +1655,65 @@ def parent_gone(pid: int, started: str | None, alive: Callable[[int], bool | Non
     return False
 
 
+def _given_token() -> str | None:
+    """入口が環境変数で渡した合言葉(形が合うものだけ)。無ければ None(自分で作る)。"""
+    token = os.environ.get(UI_TOKEN_ENV) or ""
+    return token if re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token) else None
+
+
+def _bind(state, port: int, token: str | None, restarted: bool) -> UiServer:
+    """待ち受ける。起こし直されたときは、前のサーバーが番号を手放すまで、少しの間 試し直す。"""
+    deadline = time.monotonic() + (BIND_RETRY_SECONDS if restarted and port else 0)
+    while True:
+        try:
+            return UiServer(state, port=port, token=token, reuse=restarted)
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.2)
+
+
+def _write_handover(port: int) -> None:
+    """待ち受けた番号を、入口に知らせる(起こし直すときに、同じ番号を渡してもらう)。"""
+    path = os.environ.get(UI_HANDOVER_ENV)
+    if not path:
+        return
+    try:
+        Path(path).write_text(json.dumps({"port": port}), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def run(cfg: Config | None, *, port: int = 0, as_json: bool = False, open_browser: bool = True,
         idle_minutes: float = IDLE_MINUTES, parent_pid: int | None = None, out=None,
-        poll_seconds: float = POLL_SECONDS, workspace: Path | None = None) -> int:
+        poll_seconds: float = POLL_SECONDS, workspace: Path | None = None, bare: str | None = None) -> int:
     """サーバーを動かし、終わる条件(使われない時間・親のプロセス・Ctrl+C)まで待つ。終わったら 0。
-    cfg が None なら、索引がまだ無い作業フォルダ(workspace)で開く。"""
+    cfg が None なら、索引がまだ無い作業フォルダ(workspace)で開く。
+    bare(わけの名前)があれば、用意の前の画面として動かす(BareState)。用意が済んだら UI_RESTART で終わる。
+    用意が済んでいる画面から用意をやり直すとき(UiState.start_setup)も、UI_RESTART で終わる。"""
     from .sysinfo import pid_alive, process_start_id
     out = out or sys.stdout
     # 親の pid が、親が終わった後に別のプロセスに使い回されても取り違えないように、起動の識別子も合わせて見る
     parent_started = process_start_id(parent_pid) if parent_pid is not None else None
-    state = UiState(cfg, workspace=workspace)
-    state.check_index()
-    server = UiServer(state, port=port)
-    if cfg is not None:
+    restarted = os.environ.get(UI_RESTARTED_ENV) == "1"
+    if bare:
+        state: UiState | BareState = BareState(workspace or Path.cwd(), bare)
+    else:
+        state = UiState(cfg, workspace=workspace)
+        state.check_index()
+    server = _bind(state, port, _given_token(), restarted)
+    _write_handover(server.port)
+    if bare:
+        state.begin()
+    elif cfg is not None:
         state.start_warm_up()
     th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, name="cf-ui-http", daemon=True)
     th.start()
+    code = 0
     try:
-        if as_json:
+        if restarted:
+            pass                # 同じ URL で起こし直した。用意ができた知らせは、前のサーバーが出している
+        elif as_json:
             out.write(json.dumps({"url": server.url, "port": server.port, "pid": os.getpid()}) + "\n")
             out.flush()
         else:
@@ -1358,7 +1727,13 @@ def run(cfg: Config | None, *, port: int = 0, as_json: bool = False, open_browse
                 webbrowser.open(server.url)
         idle = idle_minutes * 60
         while True:
-            time.sleep(min(poll_seconds, idle) if idle > 0 else poll_seconds)
+            if state.restart.wait(min(poll_seconds, idle) if idle > 0 else poll_seconds):
+                time.sleep(0.3)             # 頼みへの答えを、送り終えてから終わる
+                code = UI_RESTART
+                break
+            if bare and state.poll():
+                code = UI_RESTART
+                break
             if idle > 0 and time.monotonic() - server.last_seen >= idle:
                 break
             if parent_pid is not None and parent_gone(parent_pid, parent_started, pid_alive, process_start_id):
@@ -1368,4 +1743,4 @@ def run(cfg: Config | None, *, port: int = 0, as_json: bool = False, open_browse
     finally:
         server.shutdown()
         server.server_close()
-    return 0
+    return code

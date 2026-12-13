@@ -676,8 +676,7 @@ def _model_folder_command(args, ecfg, config_path) -> int:
     from dataclasses import replace
 
     from .config import EmbeddingConfig
-    from .embed import (DEFAULT_MODEL, ModelUnavailable, check_model, locate_model_folder, resolve_model,
-                        save_user_model_dir, size_notes, user_model)
+    from .embed import DEFAULT_MODEL, ModelUnavailable, probe_model_folder, resolve_model, save_user_model_dir
 
     if args.action == "forget":
         if args.folder:
@@ -701,22 +700,10 @@ def _model_folder_command(args, ecfg, config_path) -> int:
         return EXIT_USAGE
     # 覚えるのは、名指ししたモデル(無ければ作業フォルダの設定のモデル、前に `model use` で選んだモデル、既定の
     # モデルの順)。--model を付けずに渡し直すと、今のモデルのフォルダを置き換える
-    name = args.model or ecfg.model or user_model() or DEFAULT_MODEL
     try:
-        # フォルダは、渡されたものを仮に入れて決める(既定の候補でないモデルは、フォルダか ONNX が無いと決まらない)
-        spec = resolve_model(replace(ecfg, model=name, model_dir=args.folder, onnx_file=args.onnx_file or ""),
-                             user_settings=False)
-        spec = replace(spec, model_dir="", model_dir_source="")
-        located = locate_model_folder(args.folder, spec)
-        onnx_file = located.onnx_file or (args.onnx_file or "")
-        found = replace(spec, model_dir=str(located.folder), model_dir_source="user",
-                        onnx_file=onnx_file or spec.onnx_file)
-        if args.no_check:
-            dim, notes = 0, size_notes(found)
-        else:
-            print(f"モデルを読み込んで確かめます: {located.folder}" + (f"(ONNX: {onnx_file})" if onnx_file else ""),
-                  flush=True)
-            dim, notes = check_model(found)
+        spec, located, onnx_file, dim, notes = probe_model_folder(
+            ecfg, args.folder, model=args.model or "", onnx_file=args.onnx_file or "", check=not args.no_check,
+            log=lambda line: print(line, flush=True))
     except ModelUnavailable as e:
         sys.stderr.write(f"{e}\n")
         print("result: not saved (error)")
@@ -779,10 +766,28 @@ def cmd_serve(args) -> int:
     return serve(config=args.config)
 
 
+def _bare_workspace(args) -> Path:
+    """用意の前の画面に出す作業フォルダ。--workspace、設定(索引)のあるフォルダ、今のフォルダの順。索引は開かない。"""
+    if args.workspace:
+        return Path(args.workspace).resolve()
+    try:
+        path = find_config(args.config)
+    except ConfigError:
+        path = None
+    if path is None:
+        return Path(os.environ.get("CF_START_DIR") or ".").resolve()
+    try:
+        return Path(load_config(path).workspace)
+    except Exception:              # 読めない設定。置き場から決める(.cf の親)
+        folder = Path(path).resolve().parent
+        return folder.parent if folder.name == ".cf" else folder
+
+
 def cmd_ui(args) -> int:
-    """人が使う検索の画面(webui.py)。索引が無ければ、search と同じく 3 で終わる。"""
-    from .store import IndexError_
-    from .webui import run
+    """人が使う検索の画面(webui.py)。索引が無ければ、search と同じく 3 で終わる。
+    入口(ctxf.py)が、用意(setup)の前の画面として起こしたとき(環境変数 CF_UI_BARE)は、索引を開かずに、
+    標準ライブラリだけで動く画面を出す(画面から用意を始められる。0.7.5 から)。"""
+    from .webui import UI_BARE_ENV, run
 
     if args.port < 0 or args.port > 65535:
         sys.stderr.write("--port は 0〜65535 です(0 なら空いている番号)\n")
@@ -790,6 +795,16 @@ def cmd_ui(args) -> int:
     if args.idle_minutes < 0:
         sys.stderr.write("--idle-minutes は 0 以上です(0 なら使わなくても終わらない)\n")
         return EXIT_USAGE
+    bare = os.environ.get(UI_BARE_ENV)
+    if bare:
+        try:
+            return run(None, port=args.port, as_json=args.json, open_browser=not args.no_open,
+                       idle_minutes=args.idle_minutes, parent_pid=args.parent_pid,
+                       workspace=_bare_workspace(args), bare=bare)
+        except OSError as e:
+            sys.stderr.write(f"検索の画面のサーバーを起動できませんでした: {e}\n")
+            return 1
+    from .store import IndexError_
     cfg, workspace = None, None
     if args.workspace:
         # 索引がまだ無くても開く(設定の表示から索引を作れる)。あれば、その索引で開く

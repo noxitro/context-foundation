@@ -1089,3 +1089,173 @@ def test_ci_runs_weekly_and_at_the_lowest_declared_versions():
     ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "lowest_constraints.py" in ci and "-c " in ci
     assert "package-ecosystem: github-actions" in (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+
+
+# ---- 検索の画面(ui)の見張り役
+
+def test_the_ui_names_agree_between_the_launcher_and_the_server(monkeypatch, tmp_path):
+    from context_foundation import setupjob, webui
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    for name in ("UI_RESTART", "UI_BARE_ENV", "UI_KIND_ENV", "UI_TOKEN_ENV", "UI_HANDOVER_ENV", "UI_RESTARTED_ENV"):
+        assert getattr(launcher, name) == getattr(webui, name), name
+    assert Path(launcher.ui_setup_request_path()).parent == Path(launcher.runtime_dir())
+    # 用意の前の画面に渡すわけは、画面に文のあるものだけ
+    i18n = (REPO / "src" / "context_foundation" / "ui" / "i18n.js").read_text(encoding="utf-8")
+    reasons = {launcher.ui_bare_reason(r) for r in (launcher.PYTHON_LOST, launcher.PACKAGES_LOST, "not set up",
+                                                    "not set up completely (x)", "set up for an older version (x)")}
+    assert reasons == {"python_lost", "packages_lost", "not_set_up", "unfinished", "outdated"}
+    for reason in reasons | {"requested"}:
+        assert f'"setupWhy_{reason}"' in i18n, reason
+    assert setupjob.STATE_NAME and launcher.UI_RESTART not in (0, 1, 2, 3, 4, 130)
+
+
+def test_ui_with_port_replaces_or_adds_the_port(monkeypatch, tmp_path):
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    assert launcher.ui_with_port(["ui", "--json"], 5000) == ["ui", "--json", "--port", "5000"]
+    assert launcher.ui_with_port(["ui", "--port", "0", "--json"], 5000) == ["ui", "--json", "--port", "5000"]
+    assert launcher.ui_with_port(["ui", "--port=0", "--no-open"], 5000) == ["ui", "--no-open", "--port", "5000"]
+
+
+def _watch_ui(monkeypatch, tmp_path, pythons, children):
+    """ui() を、find_python と子の起動を差し替えて回す。pythons は find_python が順に返すもの、children は子が順に
+    返す終了コード(関数なら、起こした子の (cmd, env) を受け取って返す)。起こした子の (cmd, env) の並びを返す。"""
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    seen: list = []
+    answers = list(pythons)
+    monkeypatch.setattr(launcher, "find_python", lambda: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(launcher, "ui_bare_python", lambda: "bare-python")
+    results = list(children)
+
+    def run_child(cmd, env=None):
+        seen.append((cmd, env))
+        r = results.pop(0)
+        return r(cmd, env) if callable(r) else r
+
+    monkeypatch.setattr(launcher, "_run_child", run_child)
+    return launcher, seen
+
+
+def _hand_over(port, code):
+    def child(cmd, env):
+        Path(env["CF_UI_HANDOVER"]).write_text(json.dumps({"port": port}), encoding="utf-8")
+        return code
+    return child
+
+
+def test_ui_before_setup_runs_the_bare_page_and_restarts_on_the_same_port_and_token(monkeypatch, tmp_path, capsys):
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [(None, "", "not set up"), ("venv-python", "runtime", "")],
+                               [_hand_over(54321, 75), 0])
+    assert launcher.ui(["ui", "--json", "--no-open"]) == 0
+    (bare_cmd, bare_env), (cmd, env) = seen
+    assert bare_cmd[0] == "bare-python" and bare_cmd[-3:] == ["ui", "--json", "--no-open"]
+    assert bare_env["CF_UI_BARE"] == "not_set_up" and "CF_UI_RESTARTED" not in bare_env
+    assert cmd[0] == "venv-python" and cmd[-2:] == ["--port", "54321"]
+    assert env["CF_UI_KIND"] == "runtime" and env["CF_UI_RESTARTED"] == "1" and "CF_UI_BARE" not in env
+    assert env["CF_UI_TOKEN"] == bare_env["CF_UI_TOKEN"] and len(env["CF_UI_TOKEN"]) >= 43
+    assert env["CF_UI_TOKEN"] not in " ".join(cmd + bare_cmd)             # 合言葉は、コマンド行に出さない
+    assert not Path(env["CF_UI_HANDOVER"]).exists()                       # 受け渡しのファイルは、片づける
+    assert capsys.readouterr().out == ""
+
+
+def test_ui_shows_the_bare_page_when_the_runtime_packages_cannot_be_loaded(monkeypatch, tmp_path):
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [("venv-python", "runtime", "")], [None, 0])
+    seen_codes = [launcher.VENV_IMPORT_FAILED]
+    monkeypatch.setattr(launcher, "_run_child",
+                        lambda cmd, env=None: seen.append((cmd, env)) or (seen_codes.pop(0) if seen_codes else 0))
+    assert launcher.ui(["ui"]) == 0
+    assert [c[0] for c, _ in seen] == ["venv-python", "bare-python"]
+    assert seen[1][1]["CF_UI_BARE"] == "packages_lost"
+
+
+def test_ui_with_a_broken_venv_next_to_the_launcher_still_says_how_to_repair_it(monkeypatch, tmp_path, capsys):
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [(None, "local .venv", "not set up")], [])
+    monkeypatch.setattr(launcher, "LOCAL_VENV", "local .venv")
+    assert launcher.ui(["ui"]) == 4 and seen == []
+    assert capsys.readouterr().out.strip()
+
+
+def test_ui_without_a_usable_python_exits_4(monkeypatch, tmp_path, capsys):
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [(None, "", "not set up")], [])
+    monkeypatch.setattr(launcher, "ui_bare_python", lambda: None)
+    assert launcher.ui(["ui"]) == 4 and seen == []
+    assert "setup" in capsys.readouterr().out
+
+
+def test_ui_redoes_setup_only_for_the_page_that_asked(monkeypatch, tmp_path):
+    import hashlib
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [("venv-python", "runtime", "")], [])
+    request = Path(launcher.ui_setup_request_path())
+    request.parent.mkdir(parents=True)
+
+    def asks(cmd, env):                     # 画面のサーバーが、頼みを書いて終わる
+        mark = hashlib.sha256(env["CF_UI_TOKEN"].encode("utf-8")).hexdigest()[:16]
+        request.write_text(json.dumps({"gpu": True, "at": 0, "session": mark}), encoding="utf-8")
+        return _hand_over(54321, 75)(cmd, env)
+
+    def bare(cmd, env):                     # 用意の前の画面が、頼みを拾って用意を済ませる
+        request.unlink()
+        return 75
+
+    results = [asks, bare, 0]
+    monkeypatch.setattr(launcher, "_run_child",
+                        lambda cmd, env=None: seen.append((cmd, env)) or results.pop(0)(cmd, env)
+                        if callable(results[0]) else seen.append((cmd, env)) or results.pop(0))
+    assert launcher.ui(["ui"]) == 0
+    assert [c[0] for c, _ in seen] == ["venv-python", "bare-python", "venv-python"]
+    assert seen[1][1]["CF_UI_BARE"] == "requested"
+    # ほかの画面の頼みが残っていても、拾わない
+    request.write_text(json.dumps({"gpu": True, "at": 0, "session": "0" * 16}), encoding="utf-8")
+    seen.clear()
+    results[:] = [0]
+    assert launcher.ui(["ui"]) == 0 and [c[0] for c, _ in seen] == ["venv-python"]
+    assert launcher.ui_requested("whatever") is False
+
+
+def test_ui_gives_up_when_restarts_keep_ending_at_once(monkeypatch, tmp_path, capsys):
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [(None, "", "not set up")], [])
+    monkeypatch.setattr(launcher, "_run_child",
+                        lambda cmd, env=None: seen.append(cmd) or _hand_over(54321, 75)(cmd, env))
+    assert launcher.ui(["ui"]) == 1
+    assert len(seen) == launcher.UI_RESTART_LIMIT
+    assert "could not be restarted" in capsys.readouterr().err
+    # 番号を受け取れなかったら、起こし直さない
+    seen.clear()
+    monkeypatch.setattr(launcher, "_run_child", lambda cmd, env=None: seen.append(cmd) or 75)
+    assert launcher.ui(["ui"]) == 1 and len(seen) == 1
+
+
+def test_before_setup_the_launcher_brings_up_a_page_that_says_so(tmp_path, outside_any_workspace):
+    import http.client
+    plugin = plugin_copy(tmp_path, with_src=True)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    env = dict(base_env(tmp_path), PATH=os.environ.get("PATH", ""))
+    p = subprocess.Popen([sys.executable, "-I", str(plugin / "ctxf.py"), "ui", "--json", "--no-open", "--workspace",
+                          str(ws), "--idle-minutes", "1"], cwd=ws, env=env, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE)
+    info = {}
+    try:
+        info = json.loads(p.stdout.readline().decode("utf-8"))
+        token = info["url"].split("?t=", 1)[1]
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+        conn.request("GET", "/api/status", headers={"X-CF-Token": token})
+        r = conn.getresponse()
+        st = json.loads(r.read().decode("utf-8"))
+        conn.close()
+        assert r.status == 200 and st["runtime"] is False and st["setup"]["reason"] == "not_set_up"
+        assert st["setup"]["managed"] is True and st["setup"]["job"] is None
+        assert not (tmp_path / "home" / "runtime").exists()            # 画面を開いただけでは、何も入れない
+    finally:
+        # 入口の子(画面のサーバー)も止める。止め損ねても、--idle-minutes で 1 分後に終わる
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+        elif info.get("pid"):
+            try:
+                os.kill(info["pid"], 15)
+            except OSError:
+                pass
+        if p.poll() is None:
+            p.kill()
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
