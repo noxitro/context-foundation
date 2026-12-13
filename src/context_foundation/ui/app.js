@@ -66,6 +66,8 @@
     actErr: null,               // 索引の面の操作の誤り(文)
     jobId: "",                  // この画面から始めた索引づくり(終わりを、1 度だけ知らせる)
     offer: null,                // "ready"(意味の検索が使えるようになった) | "updated"(索引を更新した)
+    firstRun: false,            // 用意か索引がまだの状態で開いた(はじめの手順を、検索に移るまで設定の表示に出す)
+    cmdMsg: null,               // モデルを取得するコマンドを写した知らせ { ok, text }
     err: null,
     wide: true,
     flashTimer: 0,
@@ -323,6 +325,7 @@
     if (starting) first = true;
     const prev = S.status;
     S.status = st;
+    if (starting && (isBare(st) || st.no_index)) S.firstRun = true;
     setupSources(st);
     const usable = st.modes || ["keyword"];
     if (!S.modePicked || !usable.includes(S.mode)) {
@@ -637,6 +640,8 @@
     const o = opts || {};
     S.view = view === "settings" ? "settings" : "search";
     const settings = S.view === "settings";
+    // 索引ができてから検索に移ったら、はじめの手順は済み(設定の表示に、もう出さない)
+    if (!settings && S.status && !S.status.no_index && !isBare(S.status)) S.firstRun = false;
     document.body.classList.toggle("is-settings", settings);
     $("bar").hidden = settings;
     $("work").hidden = settings;
@@ -1313,6 +1318,7 @@
       ]));
     }
     s.append(dl);
+    if (e.enabled && m && !m.error && !m.installed) s.append(modelGetBox(d, m));
     const acts = modelActs(d);
     if (acts) s.append(acts);
     return s;
@@ -1685,6 +1691,112 @@
     }
   }
 
+  // ---- はじめの手順(用意か索引がまだの状態で開いたとき)。手順の全体と、いまどこかを、設定の表示の頭に出す。
+  // 索引ができた後は、検索に移るまで「検索する」を今の手順として出す
+
+  const STEP_STATE = { done: "guideDone", now: "guideNow", run: "guideRun", next: "guideNext", optional: "guideOptional" };
+
+  function guideAt(d) {
+    if (d.runtime === false) return "setup";
+    if (d.no_index) return "index";
+    return S.firstRun ? "done" : "";
+  }
+
+  function modelReady(d) {
+    const e = d.embedding || {};
+    return !!(e.enabled && e.model && !e.model.error && e.model.installed);
+  }
+
+  function guideSection(d) {
+    const at = guideAt(d);
+    if (!at) return null;
+    const run = S.dead ? null : runOf(S.status);
+    const su = liveSetup(d);
+    const setupRun = !!(su && su.job && su.job.state === "running") || !!(run && run.kind === "setup");
+    const buildRun = !!(run && run.kind === "build");
+    const steps = [
+      ["guideS1", "guideS1Sub", at === "setup" ? (setupRun ? "run" : "now") : "done"],
+      ["guideS2", "guideS2Sub", at === "setup" ? "next" : (at === "index" ? (buildRun ? "run" : "now") : "done")],
+      ["guideS3", "guideS3Sub", at !== "setup" && modelReady(d) ? "done" : "optional"],
+      ["guideS4", "guideS4Sub", at === "done" ? "now" : "next"],
+    ];
+    const s = section("guide", "guideH");
+    s.classList.add("guide");
+    let lead = "guideLeadDone";
+    if (at === "setup") lead = setupRun ? "guideLeadSetupRun" : "guideLeadSetup";
+    else if (at === "index") lead = buildRun ? "guideLeadIndexRun" : "guideLeadIndex";
+    s.append(el("p", "set-lead", t(lead)));
+    const ol = el("ol", "gsteps");
+    ol.setAttribute("aria-label", t("guideStepsLabel"));
+    steps.forEach(([name, sub, state], i) => {
+      const li = el("li", "gs is-" + state);
+      if (state === "now" || state === "run") li.setAttribute("aria-current", "step");
+      const mark = el("span", "gs-mark");
+      mark.setAttribute("aria-hidden", "true");
+      if (state === "done") mark.append(icon("check"));
+      else mark.textContent = String(i + 1);
+      const body = el("span", "gs-body");
+      const top = el("span", "gs-top");
+      top.append(el("span", "gs-name", t(name)), el("span", "gs-state", t(STEP_STATE[state])));
+      body.append(top, el("span", "gs-sub", t(sub)));
+      li.append(mark, body);
+      ol.append(li);
+    });
+    s.append(ol);
+    if (at === "done") {
+      const go = el("div", "set-do");
+      go.append(actsRow(actButton("to-search", "guideGo", { primary: true, big: true })));
+      if (!modelReady(d)) go.append(el("p", "set-hint", t("guideLeadDoneNoModel")));
+      s.append(go);
+    }
+    return s;
+  }
+
+  // モデルがこの PC に無いとき: 意味の検索を足す道(取得はしない。入手先・ライセンス・コマンドを出し、写せるようにする)
+  function modelGetBox(d, m) {
+    const e = d.embedding || {};
+    const info = (e.models || []).find((x) => x.name === m.name) || null;
+    const box = el("div", "set-do get");
+    box.append(el("p", "set-ask led-strong", t("modelGetH")), el("p", "set-ask", t("modelGetLead")));
+    const dl = el("dl", "led get-led");
+    if (info && info.url) dl.append(ledRow("modelGetSource", [para("led-path", info.url)]));
+    if (info) {
+      dl.append(ledRow("modelGetLicense", [info.license || t("unknown")]));
+      if (info.size_mb) dl.append(ledRow("modelGetSize", [el("p", "num", sizeText(info.size_mb * 1e6))]));
+    }
+    if (e.download_command) {
+      const cmd = el("code", "cmd", e.download_command);
+      cmd.setAttribute("translate", "no");
+      dl.append(ledRow("modelGetCmd", [cmd]));
+    }
+    box.append(dl);
+    if (e.download_command) {
+      box.append(actsRow(actButton("copy-cmd", "modelGetCopy")));
+      if (S.cmdMsg) {
+        if (S.cmdMsg.ok) {
+          const ok = el("p", "led-flag");
+          ok.append(icon("check"), el("span", null, S.cmdMsg.text));
+          box.append(ok);
+        } else {
+          box.append(flagLine("warn", "info", S.cmdMsg.text));
+        }
+      }
+    }
+    box.append(el("p", "set-hint", t(d.no_index ? "modelGetAfterNoIndex" : "modelGetAfter")),
+      el("p", "set-hint", t("modelGetHere")));
+    return box;
+  }
+
+  async function copyCommand() {
+    const e = S.settings && S.settings.embedding;
+    const cmd = e ? e.download_command : "";
+    if (!cmd) return;
+    const ok = await copyText(cmd);
+    S.cmdMsg = { ok, text: t(ok ? "modelGetCopied" : "modelGetCopyFail") };
+    renderSettings();
+    announce(S.cmdMsg.text);
+  }
+
   function renderSettings() {
     const box = $("setv");
     const a = document.activeElement;
@@ -1704,8 +1816,10 @@
       if (!S.dead && !S.settingsErr) inner.append(el("p", "set-wait", t("setLoading")));
       return;
     }
+    const guide = guideSection(d);
+    if (guide) inner.append(guide);
     if (d.runtime === false) {
-      // 用意の前の画面: 用意の面だけ(索引とモデルは、用意が済むと出る)
+      // 用意の前の画面: 手順と、用意の面だけ(索引とモデルは、用意が済むと出る)
       const only = el("div", "set-col");
       only.append(setupFirst(d));
       inner.append(only);
@@ -2625,6 +2739,16 @@
     const tips = el("ul", "tips");
     for (const k of ["tipWords", "tipRephrase", "tipGrep"]) tips.append(el("li", null, t(k)));
     box.append(tips);
+    // 問いの書き方の見本。押すと、そのまま引く(どの作業フォルダでも何かは返る、ありふれた処理の言い方)
+    const tries = el("div", "tries");
+    tries.append(el("span", "tries-l", t("tryLabel")));
+    for (const k of ["tryEx1", "tryEx2", "tryEx3"]) {
+      const b = button("btn sm", t(k));
+      b.dataset.act = "query";
+      b.dataset.q = t(k);
+      tries.append(b);
+    }
+    box.append(tries);
     box.append(keysLine());
     return box;
   }
@@ -2922,6 +3046,8 @@
   // 設定の表示のボタン
   const SET_ACTS = {
     "to-settings": () => setView("settings", { focus: true }),
+    "to-search": () => setView("search", { focus: true }),
+    "copy-cmd": () => copyCommand(),
     "idx-create": () => createIndex(S.settings || {}),
     "idx-update": () => startIndex("update"),
     "idx-rebuild": () => {

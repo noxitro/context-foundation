@@ -62,7 +62,12 @@ view does the rest with buttons and a progress strip: it installs the Python
 dependencies (CPU or GPU build on Windows), registers the folder of an
 embedding model already on the PC (it never downloads the model), builds or
 updates the index, and changes the searched folders. The page opens even
-before setup and before the first index. (Extensions are experimental in
+before setup and before the first index. Since 0.8.5, a "getting started"
+guide at the top of the settings view shows the steps (set up, build the
+index, optional meaning search, search) and which one comes next; when the
+model is missing, the page shows its source, licence and size with the
+download command to copy, and the first search view offers example
+questions to try. (Extensions are experimental in
 Copilot CLI and load after `/settings experimental on`. Up to 0.7 the same
 work was done by `/context-setup` and `/context-index`, which asked in
 dialogs; 0.8.0 removed them.) Python dependencies (about 200 MB) and

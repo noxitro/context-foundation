@@ -1563,6 +1563,187 @@ kbd {
   color: var(--mute);
 }
 
+/* ---- はじめの手順(用意か索引がまだのとき)。4 つの手順を、印の形と言葉で、済み・いま・これから・任意に分ける */
+
+.guide {
+  container: guide / inline-size;
+}
+
+.gsteps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  padding: 4px 20px 18px;
+  list-style: none;
+}
+
+.gs {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 14px;
+}
+
+/* 次の手順へ続く線。済んだ手順から先は濃く */
+.gs::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 36px;
+  right: 8px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--high);
+}
+
+.gs:last-child::before {
+  display: none;
+}
+
+.gs.is-done::before {
+  background: var(--mute);
+}
+
+.gs-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--high);
+  border-radius: 50%;
+  background: var(--surf);
+  color: var(--mute);
+  font: 650 12.5px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.gs-mark .ico {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2.4;
+}
+
+.gs.is-done .gs-mark {
+  border-color: var(--raise);
+  background: var(--raise);
+  color: var(--ink);
+}
+
+.gs.is-now .gs-mark,
+.gs.is-run .gs-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.gs.is-optional .gs-mark {
+  border-style: dashed;
+  border-color: var(--faint);
+}
+
+.gs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gs-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.gs-name {
+  font-weight: 650;
+  color: var(--mute);
+}
+
+.gs.is-done .gs-name,
+.gs.is-now .gs-name,
+.gs.is-run .gs-name {
+  color: var(--ink);
+}
+
+.gs-state {
+  font-size: 11.5px;
+  color: var(--faint);
+}
+
+.gs.is-now .gs-state,
+.gs.is-run .gs-state {
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.gs-sub {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+/* 狭い幅では、手順を縦に並べ、線も縦にする */
+@container guide (max-width: 620px) {
+  .gsteps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gs {
+    flex-direction: row;
+    gap: 12px;
+    padding: 0 0 14px;
+  }
+
+  .gs:last-child {
+    padding-bottom: 0;
+  }
+
+  .gs::before {
+    top: 32px;
+    bottom: 4px;
+    left: 13px;
+    right: auto;
+    width: 2px;
+    height: auto;
+  }
+
+  .gs-body {
+    padding-top: 4px;
+  }
+}
+
+/* モデルの取得の案内。台帳は面の中に入れ子なので、左右の余白を外す */
+.get .led-r {
+  padding: 8px 0;
+}
+
+.cmd {
+  display: block;
+  padding: 10px 12px;
+  border-radius: var(--r-ctl);
+  background: var(--well);
+  font: 12.5px/20px var(--mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+/* 問いの書き方の見本(押すと、そのまま引く) */
+.tries {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.tries-l {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
 .fold {
   display: flex;
   flex-direction: column;

@@ -121,7 +121,8 @@ GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取り
                   "user_settings": "<利用者ごとの設定のファイル>",
                   "models": [{"name", "license", "note", "size_mb": N, "default": bool, "url"}],
                              選べるモデルの候補(0.7.5 から。default は、いま既定のもの)
-                  "remembered": {"<モデルの名前>": "<覚えたフォルダ>"}},   利用者ごとの設定で覚えたフォルダ
+                  "remembered": {"<モデルの名前>": "<覚えたフォルダ>"},    利用者ごとの設定で覚えたフォルダ
+                  "download_command": "<モデルを取得するコマンド>"},       画面は取得しない。案内して、写せるようにする(0.8.5 から)
     "folders": {"items": [{"path": "<作業フォルダからの相対か絶対>", "checked": bool, "exists": bool,
                            "listed": bool}], "whole": bool, "omitted": N},
                フォルダ選びの候補(0.7.4 から)。作業フォルダの直下のフォルダ(道具のフォルダと . で始まるものを
@@ -925,6 +926,7 @@ class UiState:
         return models, user_model_dirs()
 
     def _settings_without_index(self) -> dict:
+        from . import command_hint
         from .config import EmbeddingConfig, source_root
         from .embed import user_settings_path
         act = self.activity()
@@ -952,7 +954,8 @@ class UiState:
             "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
                           "index_model": None, "index_provider": None,
                           "model": model, "user_settings": str(user_settings_path()),
-                          "models": models, "remembered": remembered},
+                          "models": models, "remembered": remembered,
+                          "download_command": command_hint("model download")},
             "auto_update": None,
             "auto_update_text": None,
             "build": act["build"],
@@ -963,6 +966,7 @@ class UiState:
     def settings(self) -> dict:
         """設定の表示の中身(読み取りだけ)。索引・検索するフォルダ・埋め込みモデル・自動の更新。
         モデルは読み込まない(ファイルの有無だけを見る)。索引が読めなければ、status と同じ 503。"""
+        from . import command_hint
         from .config import source_root
         from .embed import user_settings_path
         st = self.status()
@@ -997,7 +1001,8 @@ class UiState:
                           "index_model": st["index"]["embedding_model"],
                           "index_provider": st["index"]["embedding_provider"],
                           "model": model, "user_settings": str(user_settings_path()),
-                          "models": models, "remembered": remembered},
+                          "models": models, "remembered": remembered,
+                          "download_command": command_hint("model download")},
             "auto_update": st["auto_update"],
             "auto_update_text": st["auto_update_text"],
             "build": st["build"],
