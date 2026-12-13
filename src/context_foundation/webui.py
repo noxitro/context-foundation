@@ -1377,14 +1377,14 @@ class BareState:
 
 class UiServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # SO_REUSEADDR。POSIX では、いつも付ける: 起こし直した側(前のサーバーの番号を使う)は、前のつながりが
+    # 残っていても待ち受けられる。ただし Linux は、前のサーバーの側にも付いていないと断る(0.7.5 は、起こし直した
+    # 側にだけ付けていて、用意のあとの起こし直しが「Address already in use」で失敗した。0.8.0 で直した)。
+    # POSIX のこの設定は、待ち受けている番号をほかのプロセスに取らせない。
+    # Windows では付けない(付けると、ほかのプロセスが同じ番号を横取りできる。付けなくても起こし直せる)
+    allow_reuse_address = os.name != "nt"
 
-    def __init__(self, state: UiState | BareState, port: int = 0, ui_dir: Path = UI_DIR, token: str | None = None,
-                 reuse: bool = False):
-        # reuse: 起こし直したとき(前のサーバーの番号を使う)。POSIX では、前のつながりが残っていても待ち受ける。
-        # Windows では付けない(付けると、ほかのプロセスが同じ番号を横取りできる)
-        if reuse and os.name != "nt":
-            self.allow_reuse_address = True
+    def __init__(self, state: UiState | BareState, port: int = 0, ui_dir: Path = UI_DIR, token: str | None = None):
         self.state = state
         self.token = token or secrets.token_urlsafe(32)
         self.ui_dir = ui_dir
@@ -1666,7 +1666,7 @@ def _bind(state, port: int, token: str | None, restarted: bool) -> UiServer:
     deadline = time.monotonic() + (BIND_RETRY_SECONDS if restarted and port else 0)
     while True:
         try:
-            return UiServer(state, port=port, token=token, reuse=restarted)
+            return UiServer(state, port=port, token=token)
         except OSError:
             if time.monotonic() >= deadline:
                 raise
