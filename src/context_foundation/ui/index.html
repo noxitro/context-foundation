@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#1d3557" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#142744" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
 <meta name="cf-token" content="__CF_TOKEN__">
 <title>context-foundation</title>
@@ -32,13 +32,13 @@
 <div class="bar" id="bar">
   <form class="find" id="find" role="search" data-i18n-label="searchRegion" novalidate>
     <input class="q" id="q" type="text" name="q" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" autofocus aria-describedby="q-msg" data-i18n-label="queryLabel" data-i18n-ph="queryPlaceholder">
+    <div class="modes">
+      <div class="seg" id="modes" role="group" data-i18n-label="modeLabel"></div>
+      <p class="mode-why" id="mode-why" hidden></p>
+    </div>
     <button class="go" id="go" type="submit" data-i18n="search"></button>
     <p class="q-msg" id="q-msg" hidden></p>
   </form>
-  <div class="modes">
-    <div class="seg" id="modes" role="group" data-i18n-label="modeLabel"></div>
-    <p class="mode-why" id="mode-why" hidden></p>
-  </div>
   <p class="count" id="count"></p>
 </div>
 <main class="work" id="work">

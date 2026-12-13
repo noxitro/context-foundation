@@ -17,10 +17,11 @@
   const ERR_TRIES = 3;          // 状態を読めないとき、索引が替わるのを待たずに読み直す回数
   const STOP_GUARD_MS = 600;    // 索引づくりを始めてから、「止める」を受けない時間(押し間違いを防ぐ)
   const INDEX_SENDS = ["create", "update", "rebuild", "folders", "stop"];
-  const NARROW = "(max-width: 759.98px)";
+  const NARROW = "(max-width: 1023.98px)";
   const RECENT_KEY = "cf.recent";
   const RECENT_MAX = 8;
   const EXCERPT_LINES = 4;
+  const LC_FULL = 80;                       // 行数の棒が一杯になる行数
 
   const S = {
     token: "",
@@ -1805,10 +1806,12 @@
     const single = sources.length < 2;
     for (const s of sources) {
       const on = S.active.has(s.id);
-      const item = single ? el("span", "filt is-legend " + colourClass(s.id)) : button("filt " + colourClass(s.id));
+      // フォルダが 1 つのときは、札の色はパスの頭の段を表す(swatchOf)。凡例に色の見本を付けると、同じ色が別のものを指すので付けない
+      const item = single ? el("span", "filt is-legend") : button("filt " + colourClass(s.id));
       const name = el("span", "filt-n", s.id);
       name.translate = false;
-      item.append(el("span", "sw"), name, el("span", "filt-c num", NF.format(s.files || 0)));
+      if (!single) item.append(el("span", "sw"));
+      item.append(name, el("span", "filt-c num", NF.format(s.files || 0)));
       item.title = t("filterTip", { folder: s.folder || s.root || s.id, files: NF.format(s.files || 0) });
       if (!single) {
         item.dataset.source = s.id;
@@ -2085,10 +2088,46 @@
     }
     const ms = Number(S.resp.elapsed_ms) || 0;
     const secs = ms / 1000;
-    fill(c, "countLine", {
+    const view = el("span", "count-view num");
+    view.id = "count-view";
+    view.setAttribute("aria-hidden", "true");   // 送るたびに変わるので、読み上げには出さない(件数は下の文で伝わる)
+    view.hidden = true;
+    c.replaceChildren(view);
+    const line = el("span");
+    c.append(line);
+    fill(line, "countLine", {
       n: S.items.length,
       time: el("span", "num", secs < 0.01 ? secs.toFixed(3) : secs.toFixed(2)),
     });
+  }
+
+  // いま見えている結果の範囲(1–6 など)を、件数の頭に出す。結果の列(広い幅)か画面(狭い幅)に見えている行から数える
+  function renderView() {
+    S.viewFrame = 0;
+    const v = $("count-view");
+    if (!v) return;
+    const body = $("list-body").getBoundingClientRect();
+    const top = Math.max(0, body.top);
+    const bottom = Math.min(window.innerHeight, body.bottom);
+    let first = -1;
+    let last = -1;
+    for (const r of rowsInDom()) {
+      const b = r.getBoundingClientRect();
+      if (b.bottom - 8 <= top || b.top + 8 >= bottom) continue;
+      const i = Number(r.dataset.i);
+      if (first < 0 || i < first) first = i;
+      if (i > last) last = i;
+    }
+    if (first < 0 || (first === 0 && last === S.items.length - 1)) {
+      v.hidden = true;
+      return;
+    }
+    v.textContent = (first === last ? NF.format(first + 1) : NF.format(first + 1) + "–" + NF.format(last + 1));
+    v.hidden = false;
+  }
+
+  function queueView() {
+    if (!S.viewFrame) S.viewFrame = requestAnimationFrame(renderView);
   }
 
   function degradedReason() {
@@ -2199,6 +2238,7 @@
     }
     box.append(ul);
     renderSelection();
+    queueView();
   }
 
   function dirOf(path) {
@@ -2217,7 +2257,7 @@
     const first = S.items[from];
     if (many) {
       const head = el("p", "shelf-h");
-      const dir = el("span", "shelf-dir", first.source + "/" + dirOf(first.path));
+      const dir = el("span", "shelf-dir", first.source + "/" + first.path);
       dir.translate = false;
       head.append(dir,
         el("span", "shelf-n", t("shelfCount", { n: NF.format(to - from) })));
@@ -2268,12 +2308,30 @@
     return out;
   }
 
+  function hashOf(text) {
+    let h = 0;
+    for (const ch of text) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return h;
+  }
+
+  // 札の名前と色。索引のフォルダが 1 つだけなら、どの札も同じ色・同じ名前になって何も伝えないので、
+  // パスの頭の段(servers・scene など)を札にし、色はその名前から決める(色のほかに、名前も必ず書く)
+  function swatchOf(p) {
+    const k = S.sourceIds.length === 1 ? p.path.indexOf("/") : -1;
+    if (k > 0) {
+      const top = p.path.slice(0, k);
+      return { name: top, cls: "c" + (hashOf(top) % PALETTE) };
+    }
+    return { name: p.source, cls: colourClass(p.source) };
+  }
+
   function labelButton(p, size) {
-    const b = button("cn cn-" + size + " " + colourClass(p.source));
+    const sw = swatchOf(p);
+    const b = button("cn cn-" + size + " " + sw.cls);
     // 行の範囲の桁が多いときは、字を小さくして、切らずに収める(fit1〜fit4。app.css)
     const range = rangeText(p);
     const fit = range.length <= 8 ? "" : range.length <= 10 ? " fit1" : range.length <= 12 ? " fit2" : range.length <= 14 ? " fit3" : " fit4";
-    b.append(el("span", "t1", p.source), el("span", "t2", baseOf(p.path)), el("span", "t3" + fit, range));
+    b.append(el("span", "t1", sw.name), el("span", "t2", baseOf(p.path)), el("span", "t3" + fit, range));
     b.translate = false;
     const loc = locationOf(p);
     b.title = t("labelTip", { loc });
@@ -2300,16 +2358,21 @@
     sigT.translate = false;
     sig.append(sigT);
     const small = el("small", "sig-p");
-    const where = inShelf ? (p.scope || kindText(p.kind || "lines")) : p.path;
-    const w = el("span", "sig-w", where);
+    // 棚の中では、ファイルは棚の見出しにあるので、外側のスコープ(無ければ種類)。棚の外では、ファイル名を先に、ディレクトリを後に
+    const w = el("span", "sig-w");
+    if (inShelf) w.textContent = p.scope || kindText(p.kind || "lines");
+    else w.append(el("span", "sig-f", baseOf(p.path)), document.createTextNode(" "), el("span", "sig-d", p.source + "/" + dirOf(p.path)));
     if (!inShelf || p.scope) w.translate = false;
     small.append(w);
     const extra = el("span", "sig-x");
-    extra.append(document.createTextNode(howText(p) + " · " + t("linesN", { n: NF.format(lineCount(p)) })));
+    extra.append(document.createTextNode(howText(p)));   // 行数は、狭い列でも右の数と棒で出る
     small.append(extra);
     for (const f of flags(p)) small.append(f);
     sig.append(small);
-    pick.append(sig, el("span", "how", howText(p)), el("span", "lc num", NF.format(lineCount(p))));
+    const lc = el("span", "lc num", NF.format(lineCount(p)));
+    // 行数の棒の長さ(0〜1)。LC_FULL 行で一杯。CSSOM で入れる(style 属性は CSP で使えない)
+    lc.style.setProperty("--lc", String(Math.min(1, lineCount(p) / LC_FULL)));
+    pick.append(sig, el("span", "how", howText(p)), lc);
     const parts = [t("rowAria", { rank: p.rank || i + 1, sig: sigText(p), loc: locationOf(p), how: howText(p) })];
     if (p.missing) parts.push(t("flagMissing"));
     else if (p.stale) parts.push(t("flagStale"));
@@ -2379,7 +2442,7 @@
 
   function buildPreview(box, p, compact) {
     const top = el("div", "pv-top");
-    if (!compact) top.append(labelButton(p, "big"));
+    top.append(labelButton(p, "big"));        // 選ぶと札が広がる(その場で開くときも、大きな札から始める)
     const acts = el("div", "acts");
     const btns = el("div", "acts-b");
     const st = S.status;
@@ -3129,6 +3192,9 @@
     });
     $("recent").addEventListener("scroll", recentEdge, { passive: true });
     window.addEventListener("resize", recentEdge, { passive: true });
+    $("list-body").addEventListener("scroll", queueView, { passive: true });
+    window.addEventListener("scroll", queueView, { passive: true });
+    window.addEventListener("resize", queueView, { passive: true });
     document.addEventListener("visibilitychange", () => {
       // 見えるようになったら、すぐに見に行く(隠れている間は、見に行かない)
       if (document.visibilityState === "hidden" || S.dead || (!S.status && !S.statusErr)) return;
