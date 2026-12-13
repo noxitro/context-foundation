@@ -888,6 +888,9 @@ test("searchUrl: 最初の質問は fragment に入れる(query string には入
 test("uiArgs: 読み取りだけの ui を、JSON の 1 行・ブラウザーを開かない・親の pid つきで起こす", () => {
   assert.deepEqual(uiArgs("P/ctxf.py", "W/.cf/index.db", 99),
     ["P/ctxf.py", "ui", "--json", "--no-open", "--config", "W/.cf/index.db", "--parent-pid", "99"]);
+  // 索引がまだ無い作業フォルダは、--workspace で開く(--config は付けない)
+  assert.deepEqual(uiArgs("P/ctxf.py", "W/.cf/index.db", 99, "W"),
+    ["P/ctxf.py", "ui", "--json", "--no-open", "--workspace", "W", "--parent-pid", "99"]);
 });
 
 test("browserCommand: シェルを通さず、OS の開き方で開く。この画面の URL のほかは開かない", () => {
