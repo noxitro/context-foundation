@@ -121,12 +121,15 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     folder = REPO / "com.github.copilot" / "extensions" / "context-foundation"
     ext = (folder / "extension.mjs").read_text(encoding="utf-8")
     lib = (folder / "lib.mjs").read_text(encoding="utf-8")
-    # コマンドは /context-find だけ(0.8.0 から。索引づくりと用意は、画面の設定の表示からする)。
-    # 名前は context-find(skill の context-search と同じ名前だと、アプリが skill だけを候補に出す)
-    assert re.findall(r"^\s+name: ([^,]+),$", ext, re.M) == ["FIND_COMMAND"]
+    # コマンドは /context-find と /context-setup(0.8.2 から。どちらも同じ画面を開くだけ。/context-setup は「設定」の
+    # 表示で開く。用意をモデルの読む skill でしない)。名前は context-find(skill の context-search と同じ名前だと、
+    # アプリが skill だけを候補に出す)
+    assert re.findall(r"^\s+name: ([^,]+),$", ext, re.M) == ["FIND_COMMAND", "SETUP_COMMAND"]
     assert 'name: "context-search"' not in ext and ext.count("uiArgs(") == 1
-    description = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
-    assert description.endswith("(モデルは呼ばない)") and "設定" in description
+    for constant in ("FIND_COMMAND", "SETUP_COMMAND"):
+        description = re.search(r"name: %s,\s*description: \"([^\"]+)\"" % constant, ext).group(1)
+        assert description.endswith("引数は取らない(モデルは呼ばない)"), constant
+    assert "設定" in re.search(r'name: SETUP_COMMAND,\s*description: "([^"]+)"', ext).group(1)
     # ダイアログは出さない(利用者の答えを待って止まる所が無い)。知らせは say だけ
     for text in (ext, lib):
         assert "elicitation" not in text and "ui.confirm" not in text and "CF_DISPLAY" not in text
@@ -163,16 +166,16 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     for line in ext.splitlines():
         if re.search(r"\bsay\(", line):
             assert "${url}" not in line and "info.url" not in line, line
-    # 無くしたコマンドを、案内の文が勧めない(頭の説明の、無くしたことを書く 1 か所だけに名前が残る)
-    assert ext.count("/context-index") == 1 and ext.count("/context-setup") == 1
-    assert "context-index" not in lib and "context-setup" not in lib
+    # 無くしたコマンドを、案内の文が勧めない(頭の説明の、無くしたことを書く 1 か所だけに名前が残る)。
+    # /context-setup は、0.8.2 から、画面の「設定」を開くコマンドとして戻した
+    assert ext.count("/context-index") == 1 and "context-index" not in lib
+    assert "/context-setup" in ext and 'SETUP_COMMAND = "context-setup"' in lib
     plugin = json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))
     assert "/context-find" in plugin["description"]
-    assert "/context-index" not in plugin["description"] and "/context-setup" not in plugin["description"]
-    # skill は、索引が無いとき・用意がまだのとき、利用者に検索の画面を勧める(無くしたコマンドは勧めない)
-    for name in ("context-search", "context-search-setup"):
-        skill = (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-        assert "/context-find" in skill and "/context-index" not in skill and "/context-setup" not in skill, name
+    assert "/context-index" not in plugin["description"]
+    # skill は、索引が無いとき・用意がまだのとき、利用者に /context-setup を勧める(無くしたコマンドは勧めない)
+    skill = (REPO / "skills" / "context-search" / "SKILL.md").read_text(encoding="utf-8")
+    assert "/context-setup" in skill and "/context-index" not in skill
     node = shutil.which("node")
     if not node:
         pytest.skip("node が無い")
@@ -191,8 +194,8 @@ def test_launcher_without_a_runtime_says_how_to_set_up(monkeypatch, tmp_path):
     assert py is None and reason == "not set up"
     msg = ctxf.not_ready_message(reason)
     assert "ask the user" in msg and "ctxf.py\" setup" in msg and "grep" in msg
-    # 利用者が自分で始める道は、検索の画面(/context-find)。0.8.0 で無くした /context-setup は勧めない
-    assert "/context-find" in msg and "/context-setup" not in msg
+    # 利用者が自分で始める道は、/context-setup で開く検索の画面の「設定」(0.8.2 から。モデルを呼ばない)
+    assert "type /context-setup" in msg and "/context-index" not in msg
 
 
 def test_launcher_uses_the_runtime_only_while_its_dependencies_match(monkeypatch, tmp_path):

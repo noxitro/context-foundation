@@ -79,10 +79,11 @@ before running one, say what it does, and run it only after they agree.
   `python -I "<...>\ctxf.py" setup` downloads about 200 MB of packages from
   PyPI into the user's local app data folder, and takes a few minutes.
   `setup --help` only prints what it does.
-  In Copilot CLI with extensions on, the user can instead type
-  `/context-find` in the session: the page it opens has a "用意を始める"
+  In Copilot with extensions on, the user can instead type
+  `/context-setup` in the session: the page it opens has a "用意を始める"
   (Start setup) button that runs the same setup in the background without
-  calling the model, and shows its progress. After setup, the search tool
+  calling the model, and shows its progress. Prefer this: it uses no
+  tokens. After setup, the search tool
   appears only in a new session; in this session, keep using this skill
 - `埋め込みモデル: インストールされていません` in the setup output ("the
   embedding model is not installed"), or a note that the embedding model is
@@ -96,12 +97,12 @@ before running one, say what it does, and run it only after they agree.
   checking them
 - "No context-foundation index": ask which folders to search (the engine
   source, reference apps, design docs). Then suggest the user type
-  `/context-find` in the session: the page it opens has a "設定"
-  (Settings) view with a checklist of the workspace's folders, a field
-  for folders outside the workspace, and a "索引を作る" (Build index)
-  button. It builds the index in the background without calling the
-  model, and shows its progress in the page (it needs extensions, an
-  experimental feature of Copilot CLI: `/settings experimental on`).
+  `/context-setup` in the session: the page it opens has a checklist of
+  the workspace's folders, a field for folders outside the workspace, and
+  a "索引を作る" (Build index) button. It builds the index in the
+  background without calling the model, and shows its progress in the
+  page (it needs extensions, an experimental feature of Copilot CLI:
+  `/settings experimental on`).
   Without it, run
   `python -I "<...>\ctxf.py" index "<folder>" "<folder>"` in the workspace.
   Existing `.cf\config.toml` workspaces can be migrated with

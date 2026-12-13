@@ -1047,7 +1047,7 @@ def test_session_hint_notes_an_index_built_a_week_or_more_ago(tmp_path):
     assert "Note:" not in fresh
     os.utime(db, (time.time() - 10 * 86400,) * 2)
     old = hint(ready)
-    assert old.startswith(fresh) and "built 10 days ago" in old and "/context-find" in old and "grep" in old
+    assert old.startswith(fresh) and "built 10 days ago" in old and "/context-setup" in old and "grep" in old
     assert "/context-index" not in old            # 0.8.0 で無くしたコマンドは勧めない
     assert "built 10 days ago" in hint(ready, mcp=False)
     assert "Note:" not in hint(dict(ready, CF_INDEX_AGE_WARN_DAYS="0"))

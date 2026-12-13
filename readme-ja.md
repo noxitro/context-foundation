@@ -147,24 +147,26 @@ copilot plugin install context-foundation@context-foundation
 ```
 
 入れた後の用意(セットアップ)は、コマンドで開く検索の画面(canvas)で
-します。作業フォルダで新しいセッションを始め、`/context-find` と打ちます。
+します。作業フォルダで新しいセッションを始め、`/context-setup` と打ちます。
 用意がまだでも、索引がまだでも、画面は開きます。画面の中で順に進めます。
 
 1. 「この PC の用意」で、CPU 用か GPU 用(Windows だけ)を選んで
    「用意を始める」(依存のパッケージを、利用者ごとの置き場に取得する)
-2. 意味での検索を使うなら、「設定」の「モデルのフォルダを指定する」で、
-   この PC に置いたモデルのフォルダを入れる(飛ばせます。埋め込みモデルは、
-   用意では入れません。下の「埋め込みモデルは自動では入れません」)
-3. 「設定」で索引に入れるフォルダを選んで「索引を作る」
+2. 意味での検索を使うなら、「モデルのフォルダを指定する」で、この PC に
+   置いたモデルのフォルダを入れる(飛ばせます。埋め込みモデルは、用意では
+   入れません。下の「埋め込みモデルは自動では入れません」)
+3. 索引に入れるフォルダを選んで「索引を作る」
 
-終わったら、もう一度新しいセッションを始めます。画面はモデルを呼ばず、
-進み具合は画面の帯に出ます。
+終わったら、もう一度新しいセッションを始めます。コマンドも画面もモデルを
+呼ばないので、トークンを使いません。進み具合は画面の帯に出ます。
+人が自分で検索したいときは `/context-find` で同じ画面を検索の表示で開き
+ます(どちらのコマンドも引数を取りません)。
 
 Copilot CLI なら、入れるところから、すべてセッションで打つコマンドで
 済みます(ターミナルは要りません。詳しくは
 [docs/copilot.md](docs/copilot.md) の「Copilot CLI の中だけで始める」)。
-3 行目は、`/context-find`(Copilot CLI の拡張。実験的機能)を読み込む
-ための設定です。
+3 行目は、`/context-setup` と `/context-find`(Copilot CLI の拡張。実験的
+機能)を読み込むための設定です。
 
 ```text
 /plugin marketplace add noxitro/context-foundation
@@ -172,11 +174,10 @@ Copilot CLI なら、入れるところから、すべてセッションで打�
 /settings experimental on
 ```
 
-`/context-find` を使えないとき(拡張を読み込めないホストなど)は、
-ターミナルの `ctxf.py setup` と `ctxf.py index` でします。エージェントに
-「セットアップして」と頼んでも進められます(skill `context-search-setup`。
-まず `/context-find` の画面を案内し、使えなければ、利用者に尋ねながら
-コマンドで進めます)。
+`/context-setup` を使えないとき(拡張を読み込めないホストなど)は、
+ターミナルの `ctxf.py setup` と `ctxf.py index` でします。用意を対話で
+進める skill は、0.8.2 で無くしました(モデルを呼ぶので、トークンを使う
+ため)。
 
 **リポジトリを取得して使う(手元で試す人)**: どれもダブルクリックで動きます。
 
@@ -291,11 +292,8 @@ python -I "<…>\ctxf.py" model use "D:\models\multilingual-e5-small"
   は、こちらより先に使われます
 - `setup.bat` も、モデルが無ければ、最後にこのフォルダを尋ねます(空のまま
   Enter で飛ばせます)
-- Copilot のセッションでは、`/context-find` で開く検索の画面の「設定」の
-  「モデルのフォルダを指定する」でも覚えられます。画面を使えないときは、
-  skill `context-search-setup` が、対話で通しで進めます。パッケージを
-  入れてよいかを尋ね、手元のモデルのフォルダを尋ねて `model use` で覚え、
-  索引を作るかも尋ねます(モデルは取得しません)
+- Copilot のセッションでは、`/context-setup` で開く画面の「モデルの
+  フォルダを指定する」でも覚えられます(モデルは取得しません)
 
 モデルが無くても使えます。そのときは、keyword(BM25)だけの
 検索になります。モデルの置き場は `%LOCALAPPDATA%\context-foundation\models`
@@ -343,7 +341,7 @@ VS Code でその行を開くための画面です。中身は小さな HTTP サ
 
 | どこから | 開き方 |
 | --- | --- |
-| Copilot CLI | `/context-find 質問` で canvas「コード検索」が開き、質問が入った状態で結果が出る。`/context-find --browser 質問` は、canvas を使わずに既定のブラウザーで開く |
+| Copilot CLI | `/context-find` で canvas「コード検索」が開く(開いていれば、同じパネルを前に出す)。質問は画面の検索欄に打つ。`/context-setup` は、同じ画面を「設定」の表示で開く。どちらも引数を取らない |
 | GitHub Copilot app | コマンド パレット(Ctrl+Shift+P)→ Canvases →「コード検索」。セッションが始まってからなら `/context-find` でも開く |
 | Copilot を使わない | `search-ui.bat` をダブルクリック(作業フォルダを尋ねる)か、`ctxf ui` |
 
@@ -401,7 +399,8 @@ VS Code でその行を開くための画面です。中身は小さな HTTP サ
 ターミナルの `ctxf.py setup`・`ctxf.py model use`・`ctxf.py index` は、
 今までどおり使えます。
 
-手で確かめたこと(これ以外のふるまいは、確かめていません):
+手で確かめたこと(0.7 の版で。これ以外のふるまいは、確かめていません。
+質問を後ろに書く打ち方は、0.8.2 で無くしました):
 
 - Copilot CLI(1.0.118、`--experimental` つき): `/context-find 質問` で、
   canvas「コード検索」が CLI の別の窓として開き、質問が入った状態で結果が
@@ -709,11 +708,9 @@ root = 'deps\Docs'
 検索の道具を呼びます。道具の後の hook は、エージェントが別のフォルダに
 触れたとき、そのフォルダに索引があれば知らせます(0.6.0 から。下)。
 MCP の道具が使えない場面のために、同じ検索を CLI で
-呼ぶ skill `context-search` と、用意を案内する skill
-`context-search-setup`(まず `/context-find` の画面を案内し、使えなければ、
-手元のモデルのフォルダを尋ねて覚え、索引まで対話で進める)も入って
-います。用意をする・索引を作る・更新する・検索するフォルダを変える、は、
-セッションで `/context-find` と打って開く検索の画面の「設定」からします
+呼ぶ skill `context-search` も入っています。用意をする・索引を作る・
+更新する・検索するフォルダを変える、は、セッションで `/context-setup` と
+打って開く画面からします(モデルを呼ばないので、トークンを使いません)
 (拡張。Copilot CLI の実験的機能で、`/settings experimental on` で読み込まれます)。
 
 - MCP の `search` と `status` に `directory` を渡すと、そのフォルダから
@@ -1013,9 +1010,8 @@ GitHub Actions では、次の 4 つを回します(`.github/workflows`)。
 | 場所 | 中身 |
 | --- | --- |
 | `src/context_foundation` | 道具の本体(取り込み・分割・索引・検索・評価・MCP サーバー) |
-| `mcp.json`、`com.github.copilot` | プラグインの MCP サーバーの定義、hook(セッションの始めと、道具の後)、検索の画面を開く拡張(`/context-find`) |
+| `mcp.json`、`com.github.copilot` | プラグインの MCP サーバーの定義、hook(セッションの始めと、道具の後)、検索の画面を開く拡張(`/context-find`・`/context-setup`) |
 | `skills/context-search` | MCP の道具が使えないときに、検索の CLI の呼び方を伝える skill |
-| `skills/context-search-setup` | 用意を案内する skill(まず `/context-find` の画面。使えなければ、利用者に尋ねながら通しで進める: パッケージ、手元に置いたモデルのフォルダ、索引) |
 | `ctxf.py` | MCP サーバー・hook・skill が呼ぶ入口 |
 | `bench` | エージェントを使う手法を Copilot CLI で回して記録する道具 |
 | `tests` | テストと、合成のコーパス |
