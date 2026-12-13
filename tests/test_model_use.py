@@ -453,18 +453,17 @@ def test_skill_descriptions_are_in_japanese_and_keep_their_triggers():
         for word in words:
             assert word in description, (name, word)
     ext = (REPO / "com.github.copilot" / "extensions" / "context-foundation" / "extension.mjs").read_text(encoding="utf-8")
-    for constant in ("FIND_COMMAND", "SETUP_COMMAND"):
-        command = re.search(r"name: %s,\s*description: \"([^\"]+)\"" % constant, ext).group(1)
-        assert re.search(r"[\u3041-\u3096]", command) and command.endswith("(モデルは呼ばない)"), constant
+    command = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
+    assert re.search(r"[\u3041-\u3096]", command) and command.endswith("(モデルは呼ばない)")
 
 
 def test_setup_is_a_command_not_a_skill():
-    """用意は、モデルを呼ばない拡張のコマンド(/context-setup)でする(0.8.2 から)。モデルが読む skill(0.8.1 までの
-    context-search-setup)は置かない(トークンを使わない)。"""
+    """用意は、モデルを呼ばない拡張のコマンド(/context-find の画面)でする(0.8.2 から)。モデルが読む skill(0.8.1
+    までの context-search-setup)は置かない(トークンを使わない)。0.8.2 の /context-setup は 0.8.3 で無くした。"""
     assert sorted(p.name for p in (REPO / "skills").iterdir() if p.is_dir() and p.name != "__pycache__") == ["context-search"]
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
     assert "context-search-setup" not in manifest
     launcher = (REPO / "ctxf.py").read_text(encoding="utf-8")
-    assert "type /context-setup" in launcher and "/context-setup in Copilot" in launcher
+    assert "type /context-find" in launcher and launcher.count("/context-setup") == 1   # 0.7 の頃を書いた注記だけ
 
 

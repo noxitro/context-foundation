@@ -13,7 +13,7 @@ import {
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, parseReady,
   SEARCH_CANVAS_ID, SEARCH_LIFETIME_TEXT, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage,
   searchOpenedText, searchTarget, searchUrl, system32, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
-  SETTINGS_CANVAS_ID, settingsCanvasDeclaration, settingsCanvasDeclineText, noArgsText, SETUP_COMMAND,
+  SETTINGS_CANVAS_ID, settingsCanvasDeclaration, settingsCanvasDeclineText, noArgsText,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -466,11 +466,10 @@ test("searchTarget: 索引がどこにも無ければ、セッションの作業
 
 test("noArgsText: コマンドは引数を取らない。打たれていたら、そのことを 1 行で知らせる(画面は開く)", () => {
   assert.equal(FIND_COMMAND, "context-find");
-  assert.equal(SETUP_COMMAND, "context-setup");
   for (const args of ["", "   ", undefined, null]) assert.equal(noArgsText(FIND_COMMAND, args), "");
   assert.equal(noArgsText(FIND_COMMAND, " buffer pool"),
     "context-foundation: /context-find は引数を取りません(質問は、画面の検索欄に打ってください)");
-  assert.match(noArgsText(SETUP_COMMAND, "--browser"), /\/context-setup は引数を取りません/);
+  assert.match(noArgsText(FIND_COMMAND, "--browser"), /\/context-find は引数を取りません/);
 });
 
 test("system32・killTreeCommand: Windows は System32 の taskkill.exe を絶対パスで、子のプロセスごと(/T)止める", () => {
@@ -491,8 +490,6 @@ test("searchOpenedText: パネル・ブラウザーで開けたときは URL を
   }
   const m = searchOpenedText("manual", u);
   assert.equal(m.split(TOKEN).length - 1, 1);
-  // /context-setup は「設定」の表示を開いたと書く
-  assert.equal(searchOpenedText("canvas", "", "settings"), "context-foundation: 検索の画面の「設定」をパネルに開きました");
   assert.match(searchOpenedText("canvas"), /: 検索の画面をパネルに開きました$/);
   assert.ok(m.endsWith(u) && m.includes(SEARCH_LIFETIME_TEXT));
   // 寿命の説明は、サーバーの実際の終わり方(親が終わるか、30 分使わない)に合わせる
@@ -720,7 +717,6 @@ test("設定の canvas: 別の id・actions なし(エージェントから索�
   assert.notEqual(d.id, SEARCH_CANVAS_ID);
   assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
   assert.ok(JAPANESE.test(d.description) && !INVITES.test(d.description), d.description);
-  assert.match(d.description, /\/context-setup\b/);
   assert.equal(d.actions, undefined);
   assert.equal(d.inputSchema, undefined);
   const a = { declaration: searchCanvasDeclaration() };

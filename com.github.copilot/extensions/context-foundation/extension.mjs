@@ -13,13 +13,10 @@
 //
 //     索引を作る・更新する・検索するフォルダを変える・この PC の用意(setup)・埋め込みモデルのフォルダの指定は、
 //     どれもこの画面の「設定」の表示からする(0.8.0 から。0.7 までの /context-index と、ダイアログで尋ねる形の
-//     コマンドは無くした)。索引がまだ無くても、用意がまだでも、画面は開く。進み具合は、画面の帯に出る。
-//     拡張は、ダイアログを出さない(何かを待って止まることが無い)。
-//
-// /context-setup
-//     同じ画面を、「設定」の表示で開く(0.8.2 から。canvas「コード検索の設定」。宣言できないホストでは、検索の
-//     canvas かブラウザー)。用意を、モデルが読む skill ではなく、モデルを呼ばないこのコマンドでする(トークンを
-//     使わない)。引数は取らない。
+//     コマンドは無くした)。索引がまだ無くても、用意がまだでも、画面は開く(どちらのときも「設定」の表示から
+//     始まる)。進み具合は、画面の帯に出る。拡張は、ダイアログを出さない(何かを待って止まることが無い)。
+//     用意は、モデルが読む skill ではなく、モデルを呼ばないこのコマンドの画面でする(トークンを使わない。0.8.2 から。
+//     0.8.2 にあった、設定の表示で開く /context-setup は、0.8.3 で無くした。入口はこのコマンド 1 つ)。
 //
 // セッションの始めの自動の更新の知らせ(0.5.2 から。コマンドではない)
 //     hook が裏で始める索引の差分更新(.cf\auto-index.json)を数秒おきに見て、書き直しが始まったとき・
@@ -40,7 +37,7 @@ import {
   canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
   searchCanvasDeclaration, searchFailureMessage, searchOpenedText, settingsCanvasDeclaration,
   settingsCanvasDeclineText, searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
-  pythonMissingMessage, noArgsText, SETUP_COMMAND, SETTINGS_CANVAS_ID
+  pythonMissingMessage, noArgsText
 } from "./lib.mjs";
 
 const sdk = await loadSdk((name) => import(name));
@@ -208,7 +205,6 @@ function openBrowser(url) {
 const searchConfig = (cwd) => searchTarget(cwd, process.env, rebuildCommand);
 
 let canvasDeclared = false;
-let settingsDeclared = false;
 
 // canvas が開かれたとき(/context-find から、またはホストの画面から): サーバーを用意して URL を返す。
 // 作業フォルダはホストが知らせるもの(無ければセッションの出来事から)。input の q は最初の質問。
@@ -223,9 +219,9 @@ async function openCanvas(ctx, view = "") {
   return { url: searchUrl(info.url, q, view), title: view === "settings" ? `コード検索の設定: ${name}` : `コード検索: ${name}` };
 }
 
-// /context-find と /context-setup: 検索の画面を開く(view が settings なら、「設定」の表示で)。どちらも引数は取らない
-async function pageCommand(ctx, command, view = "") {
-  const extra = noArgsText(command, ctx?.args);
+// /context-find: 検索の画面を開く。引数は取らない
+async function searchCommand(ctx) {
+  const extra = noArgsText(FIND_COMMAND, ctx?.args);
   if (extra) await say(extra);
   const cwd = await sessionCwd();
   const found = searchConfig(cwd);
@@ -234,15 +230,12 @@ async function pageCommand(ctx, command, view = "") {
     return;
   }
   const info = await ensureUiServer(found.config);
-  const url = searchUrl(info.url, "", view);
+  const url = searchUrl(info.url);
   if (canOpenCanvas(session, canvasDeclared)) {
-    // 設定の canvas を宣言できなかったホストでは、検索の canvas に開く(設定は、画面の右上で切り替える)
-    const settings = view === "settings" && settingsDeclared;
-    const id = settings ? SETTINGS_CANVAS_ID : SEARCH_CANVAS_ID;
     try {
-      await session.rpc.canvas.open({ canvasId: id, instanceId: id, input: {} });
-      await say(searchOpenedText("canvas", "", settings ? "settings" : ""));
-      if (view === "settings" && !settings) await say("context-foundation: 設定は、画面の右上の「設定」から開けます");
+      // いつも同じインスタンス(開いていれば、同じパネルを前に出す)
+      await session.rpc.canvas.open({ canvasId: SEARCH_CANVAS_ID, instanceId: SEARCH_CANVAS_ID, input: {} });
+      await say(searchOpenedText("canvas"));
       return;
     } catch (err) {
       await say(`context-foundation: パネルに開けませんでした(${hideToken(String(err?.message ?? err).split("\n")[0])})。ブラウザーで開きます`);
@@ -250,19 +243,14 @@ async function pageCommand(ctx, command, view = "") {
   }
   // 開けなかったときの URL は、読まれないと画面にたどり着けない(アプリでも見える重さで出す)
   const opened = await openBrowser(url);
-  await say(searchOpenedText(opened ? "browser" : "manual", url, view), opened ? undefined : mustSee);
+  await say(searchOpenedText(opened ? "browser" : "manual", url), opened ? undefined : mustSee);
 }
 
 const commands = [
   {
     name: FIND_COMMAND,
-    description: "コードと設計文書を、検索の画面で探す(context-foundation)。canvas「コード検索」に開く(開けないホストではブラウザー)。質問は画面の検索欄に打つ。引数は取らない(モデルは呼ばない)",
-    handler: handle((ctx) => pageCommand(ctx, FIND_COMMAND)),
-  },
-  {
-    name: SETUP_COMMAND,
-    description: "この PC の用意(setup)・埋め込みモデルのフォルダの指定・索引づくりをする画面(検索の画面の「設定」)を開く(context-foundation)。canvas「コード検索の設定」に開く(開けないホストではブラウザー)。引数は取らない(モデルは呼ばない)",
-    handler: handle((ctx) => pageCommand(ctx, SETUP_COMMAND, "settings")),
+    description: "コードと設計文書を、検索の画面で探す(context-foundation)。この PC の用意・埋め込みモデルのフォルダの指定・索引づくりも、この画面の「設定」からする(用意か索引がまだなら、「設定」から開く)。canvas「コード検索」に開く(開けないホストではブラウザー)。質問は画面の検索欄に打つ。引数は取らない(モデルは呼ばない)",
+    handler: handle(searchCommand),
   },
 ];
 // canvas は、SDK が createCanvas を持つときだけ宣言する(実験的な API。持たない SDK・知らないホストでは宣言しない)。
@@ -284,8 +272,6 @@ const joined = await joinWithCanvas(joinSession, joinOptions(commands), canvases
   settingsCanvas ? canvasOptions(searchCanvas) : null);
 const session = joined.session;
 canvasDeclared = joined.canvases;
-// 設定の canvas も宣言できたか(最初の組(検索と設定)で受けられたとき。断られて、検索だけでつなぎ直したときは偽)
-settingsDeclared = Boolean(settingsCanvas && joined.canvases && !joined.error);
 // canvas を宣言できなかったわけは黙って捨てずに、タイムラインに 1 行出す(コマンドは使える)
 if (joined.error) {
   // 誤りの文は、合言葉を伏せてから出す

@@ -136,11 +136,12 @@ GitHub から入れたプラグインは、Copilot の設定フォルダの
 /settings experimental on
 ```
 
-1. 上の 3 行を打つ。3 行目は、拡張(`/context-setup`・`/context-find`)を読み込むための
+1. 上の 3 行を打つ。3 行目は、拡張(`/context-find`)を読み込むための
    設定です(拡張は Copilot CLI の実験的機能)。打つと、CLI がセッションを
    読み込み直します
-2. 作業フォルダで新しいセッションを始め、`/context-setup` と打つ。検索の
-   画面が「設定」の表示で開きます(用意がまだでも、索引がまだでも開きます)
+2. 作業フォルダで新しいセッションを始め、`/context-find` と打つ。検索の
+   画面が開きます(用意がまだでも、索引がまだでも開きます。そのときは
+   「設定」の表示から始まります)
 3. 画面の「この PC の用意」で、CPU 用か GPU 用(Windows だけ)を選んで
    「用意を始める」を押す。Python のパッケージを入れます(埋め込みモデルは
    取得しません)。済むと、同じ画面のまま先へ進めます
@@ -152,11 +153,10 @@ GitHub から入れたプラグインは、Copilot の設定フォルダの
    道具を使います
 
 2 から 5 は、モデルを呼びません(トークンを使いません)。進み具合は、
-画面の帯に出ます。画面のつくりは、下の「`/context-find` と
-`/context-setup`」にあります。0.7 までは、3 から 5 を `/context-setup` と
-`/context-index`(ダイアログで尋ねるコマンド)でしていました。0.8.0 で
-無くし、0.8.2 で `/context-setup` を、画面を開くだけのコマンドとして
-戻しました(下の「0.8.0 で無くしたもの」)。
+画面の帯に出ます。画面のつくりは、下の「`/context-find`」にあります。
+0.7 までは、3 から 5 を `/context-setup` と `/context-index`(ダイアログで
+尋ねるコマンド)でしていました。0.8.0 で無くしました(下の「0.8.0 で
+無くしたもの」)。
 
 ### 最初の用意(setup)
 
@@ -242,17 +242,18 @@ python -I "<プラグインのフォルダ>\ctxf.py" model use "<フォルダ>"
 
 ### 用意は、モデルを呼ばないコマンドで(0.8.2 から)
 
-Copilot では、用意・モデルのフォルダの指定・索引づくりを、`/context-setup`
-で開く画面でします。コマンドも画面もモデルを呼ばないので、トークンを
+Copilot では、用意・モデルのフォルダの指定・索引づくりを、`/context-find`
+で開く画面の「設定」でします。コマンドも画面もモデルを呼ばないので、トークンを
 使いません。
 
 0.8.1 までは、用意を対話で進める skill `context-search-setup` がありました。
 skill はモデルが読んで動かすので、質問とコマンドの結果のぶんトークンを
-使います。同じことを `/context-setup` でできるので、0.8.2 で無くしました。
+使います。同じことを `/context-find` の画面でできるので、0.8.2 で無くし
+ました。
 拡張を読み込めないホストでは、上のターミナルのコマンド(`ctxf.py setup`・
 `ctxf.py model use`・`ctxf.py index`)を利用者が動かします。検索の控えの
 skill `context-search` は残しています。用意がまだのときは、利用者に
-`/context-setup` を勧めます(モデルを取得するコマンドは、自分では動かし
+`/context-find` を勧めます(モデルを取得するコマンドは、自分では動かし
 ません)。
 
 ### インターネットに出られない PC・PyPI のミラー
@@ -338,12 +339,12 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   最後に書いた後の分だけ計算し直します)。`--full` は、これも使わずに
   すべて埋め込み直します
 
-### `/context-find` と `/context-setup`(検索の画面。用意と索引づくりもここから)
+### `/context-find`(検索の画面。用意と索引づくりもここから)
 
 プラグインの拡張(`com.github.copilot\extensions\context-foundation\extension.mjs`)
-が足すコマンドです(`/context-find` は 0.7.0 から、`/context-setup` は
-0.8.2 から)。どちらも同じ画面を開き、`/context-setup` は「設定」の表示
-(canvas「コード検索の設定」)で開きます。人が同じ索引を引いて、
+が足す、ただ 1 つのコマンドです(0.7.0 から)。0.8.2 で足した、「設定」の
+表示で開く `/context-setup` は、同じ画面を開くだけだったので、0.8.3 で
+無くしました。人が同じ索引を引いて、
 当たった passage を読み、VS Code でその行を開く画面を開きます。拡張が
 `ctxf.py ui`(127.0.0.1 だけで待ち受ける HTTP サーバー。モデルは呼ばない)を
 作業フォルダに対して起こし、canvas「コード検索」(id は `context-search`)に
@@ -354,7 +355,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
 ます。用意がまだでも、索引がまだでも、画面は開きます。拡張はダイアログを
 出しません(0.8.0 から)。進み具合は、画面の帯に出ます。
 
-- 打ち方: `/context-find`・`/context-setup`。引数は取りません(0.8.2 から。
+- 打ち方: `/context-find`。引数は取りません(0.8.2 から。
   後ろに何か書くと、取らないことを 1 行で知らせて、そのまま開きます)。
   質問は、画面の検索欄に打ちます。開いているパネルがあれば、同じパネルを
   前に出します(打つたびにパネルが増えません)。canvas を出せないホストでは、
@@ -609,9 +610,8 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
 | `/context-index`(更新する・すべて作り直す) | 「設定」の「更新する」「すべて作り直す」。ターミナルなら `ctxf.py index`・`ctxf.py index --full` |
 | `/context-index`(検索するフォルダを変える) | 「設定」の「フォルダを変える」。ターミナルなら `ctxf.py index --reconfigure <フォルダ> ...` |
 
-0.8.2 から、`/context-setup` は、ダイアログで尋ねる形ではなく、同じ画面を
-「設定」の表示で開くコマンドになりました。Copilot CLI で canvas を出せない
-ときは、同じ画面をブラウザーで開きます。拡張を読み込んでいないときは、
+Copilot CLI で canvas を出せないときは、`/context-find` が同じ画面を
+ブラウザーで開きます。拡張を読み込んでいないときは、
 ターミナルのコマンドを使います。
 
 #### 確かめたこと
@@ -882,8 +882,8 @@ copilot plugin install context-foundation@context-foundation
 | 出し方 | 中身 | 入れ方 |
 | --- | --- | --- |
 | MCP サーバーと hook(既定) | ツールは `search`・`status`(0.5 にあった `references` は、0.6.0 で CLI だけにした)。読み取り専用。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。セッションの始めの hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新))。道具の後の hook は、道具が触れた別のフォルダに索引があれば知らせる(下の「[道具の後の hook](#道具の後の-hook別のフォルダの索引を知らせる)」) | プラグイン(`mcp.json` と `hooks.json`) |
-| skill(控え) | `skills/context-search`。MCP の道具が使えない場面で、検索の CLI を 1 回呼ぶ。用意がまだなら、利用者に `/context-setup` を勧める | プラグイン |
-| 拡張(`/context-find`・`/context-setup`) | 利用者が打つ、検索の画面を開くコマンド(`/context-setup` は「設定」の表示で)。画面から、用意と索引づくりもする。引数は取らない。モデルを呼ばない(トークンを使わない)。Copilot CLI の実験的機能を有効にすると読み込まれる(上の「拡張が読み込まれる条件」) | プラグイン(`com.github.copilot\extensions`) |
+| skill(控え) | `skills/context-search`。MCP の道具が使えない場面で、検索の CLI を 1 回呼ぶ。用意がまだなら、利用者に `/context-find` を勧める | プラグイン |
+| 拡張(`/context-find`) | 利用者が打つ、検索の画面を開くコマンド。画面から、用意と索引づくりもする。引数は取らない。モデルを呼ばない(トークンを使わない)。Copilot CLI の実験的機能を有効にすると読み込まれる(上の「拡張が読み込まれる条件」) | プラグイン(`com.github.copilot\extensions`) |
 
 0.2 までは、skill と hook が既定で、MCP サーバーは追加でした。0.3 で入れ
 替えました。理由は、Godot の調整用の 7 問を 3 回ずつ流した結果です
@@ -1767,7 +1767,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.2"
+  "version": "0.8.3"
 }
 ```
 
