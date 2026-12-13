@@ -316,9 +316,9 @@ def main() -> int:
         # tests/test_auto_index.py と lib.test.mjs で確かめる)。CF_NO_BROWSER=1: ブラウザーを開けないことにして、
         # 開けなかったときにだけ、手で開く URL を 1 回だけ知らせることを見る(偽の SDK は canvas を描けないホスト)
         ext_env = dict(env, CF_AUTO_INDEX="0", CF_NO_BROWSER="1")
-        # コマンドは引数を取らない(0.8.2 から)。/context-setup は、同じ画面を「設定」の表示で開く
+        # コマンドは /context-find だけで、引数を取らない(0.8.2 から)
         for sdk_name, folder, command, args in (("@github/copilot-sdk", ws, "context-find", ""),
-                                                ("@microsoft/copilot-sdk", ws, "context-setup", ""),
+                                                ("@microsoft/copilot-sdk", ws, "context-find", ""),
                                                 ("@microsoft/copilot-sdk", ws3, "context-find", "buffer pool")):
             fake_sdk(sdk_name)
             # 拡張のプロセスの今のフォルダは、空のフォルダにする(作業フォルダを取り違えると、ここにログができる。
@@ -330,17 +330,15 @@ def main() -> int:
                   ", ".join(x.name for x in here.iterdir()))
             out = p.stdout.replace("\r\n", "\n")
             url = out[out.index("http://127.0.0.1:"):].split()[0] if "http://127.0.0.1:" in out else ""
-            want_view = command == "context-setup"
-            check(p.returncode == 0 and "[commands] context-find,context-setup\n" in out
-                  and out.count("http://127.0.0.1:") == 1 and "#q=" not in url
-                  and url.endswith("#view=settings") == want_view and "dialog" not in out + p.stderr
+            check(p.returncode == 0 and "[commands] context-find\n" in out
+                  and out.count("http://127.0.0.1:") == 1 and "#" not in url and "dialog" not in out + p.stderr
                   and ("引数を取りません" in out) == bool(args),
                   f"/{command}{' ' + args if args else ''} が、{'索引の無い作業フォルダでも、' if folder is ws3 else ''}"
-                  f"検索の画面{'の「設定」' if want_view else ''}のサーバーを起こし、開けなかった URL を 1 回だけ知らせる"
-                  f"(引数は取らない。拡張のコマンドは /context-find と /context-setup。{sdk_name})",
+                  f"検索の画面のサーバーを起こし、開けなかった URL を 1 回だけ知らせる"
+                  f"(引数は取らない。拡張のコマンドはこれだけ。{sdk_name})",
                   p.stdout + p.stderr)
     else:
-        print("  skipped: /context-find・/context-setup(node か python が PATH に無い)")
+        print("  skipped: /context-find(node か python が PATH に無い)")
 
     shutil.rmtree(work, ignore_errors=True)
     print("ALL OK")

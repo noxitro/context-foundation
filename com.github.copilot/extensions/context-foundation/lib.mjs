@@ -366,9 +366,6 @@ export const joinOptions = (commands) => ({ commands, interaction: { commands } 
 
 // 拡張のコマンドの名前(/ を付けずに)
 export const FIND_COMMAND = "context-find";
-// 画面の「設定」の表示(この PC の用意・埋め込みモデルのフォルダ・索引づくり)を開くコマンド(0.8.2 から)。
-// 0.7 までの同じ名前のコマンドはダイアログで尋ねたが、これは画面を開くだけ(モデルは呼ばない)
-export const SETUP_COMMAND = "context-setup";
 // 拡張が宣言する canvas の id。GitHub Copilot app は、これを canvas のパネルに出す
 export const SEARCH_CANVAS_ID = "context-search";
 // 用意ができた 1 行を待つ時間(仮想環境の python の起動と、索引の読み込み)
@@ -393,7 +390,7 @@ export const SETTINGS_CANVAS_ID = "context-settings";
 export const settingsCanvasDeclaration = () => ({
   id: SETTINGS_CANVAS_ID,
   displayName: "コード検索の設定",
-  description: `利用者が /${SETUP_COMMAND} で開く、コード検索の用意と索引を管理する画面。エージェントの操作は無い。`,
+  description: "利用者が、コード検索の用意と索引を管理する画面。エージェントの操作は無い。",
 });
 
 // joinSession の canvases に渡す形。SDK の版で形が違う: 型の定義は { definitions: [...] }(SessionCanvasOptions)、
@@ -676,11 +673,10 @@ export const hideToken = (text) => String(text ?? "").replace(/([?&#]t=)[^\s&#"'
 
 // 画面を開いた後の知らせ。how は canvas(パネルに開いた)・browser(ブラウザーで開いた)・manual(開けなかった)。
 // 合言葉つきの URL は、セッションの記録に残るので、開けなかったとき(manual)にだけ、1 回だけ入れる
-export function searchOpenedText(how, url, view = "") {
-  const page = view === "settings" ? "検索の画面の「設定」" : "検索の画面";
-  if (how === "canvas") return `context-foundation: ${page}をパネルに開きました`;
-  if (how === "browser") return `context-foundation: ${page}をブラウザーで開きました`;
-  return `context-foundation: ${page}を開けませんでした。次の URL をブラウザーで開いてください(${SEARCH_LIFETIME_TEXT}): ${url}`;
+export function searchOpenedText(how, url) {
+  if (how === "canvas") return "context-foundation: 検索の画面をパネルに開きました";
+  if (how === "browser") return "context-foundation: 検索の画面をブラウザーで開きました";
+  return `context-foundation: 検索の画面を開けませんでした。次の URL をブラウザーで開いてください(${SEARCH_LIFETIME_TEXT}): ${url}`;
 }
 
 // ctxf.py ui が用意の前に終わったときの文。code は終了コード、out は標準出力、log はログのパス(ログを作れなかった
