@@ -340,7 +340,7 @@ def test_setup_does_not_download_the_model_and_says_it_is_not_installed(monkeypa
 
 
 def test_setup_status_reads_the_state_without_installing_anything(monkeypatch, tmp_path, capsys):
-    """/context-setup が尋ねる前に読む状態。何も入れず、仮想環境が無ければモデルも見ない。"""
+    """`setup --status` が出す今の用意の状態。何も入れず、仮想環境が無ければモデルも見ない。"""
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     started = []
     monkeypatch.setattr(ctxf.subprocess, "call", lambda cmd, *a, **k: started.append(cmd) or 0)

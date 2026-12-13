@@ -465,7 +465,7 @@ def _no_index(e: Exception) -> ApiError:
     detail = (str(e).splitlines() or [""])[0] or type(e).__name__
     sys.stderr.write(f"検索の画面のサーバー: 索引を読めません: {type(e).__name__}: {detail[:500]}\n")
     return ApiError(503, "no_index", f"索引を読めません: {_hide_paths(detail)[:300]}"
-                    "(/context-index か `ctxf index` で作り直すと直ることがあります。詳しい文は標準エラーにあります)")
+                    "(設定の表示の「すべて作り直す」か `ctxf index` で作り直すと直ることがあります。詳しい文は標準エラーにあります)")
 
 
 class _index_errors:
@@ -613,7 +613,7 @@ class UiState:
 
     def index_signature(self) -> tuple:
         """索引のファイルの署名(大きさと更新の時刻。WAL があればそれも)。作り直し・更新で替わる。
-        利用者ごとの設定(`model use` で覚えたモデルのフォルダ)も合わせて見る(/context-setup でモデルを入れたとき)。"""
+        利用者ごとの設定(`model use` で覚えたモデルのフォルダ)も合わせて見る(モデルのフォルダを、後から覚えさせたとき)。"""
         from .embed import user_settings_path
         out = []
         idx = self._index_path()
@@ -679,7 +679,7 @@ class UiState:
     # ---- API の中身
     def retry_warm_up_if_index_changed(self) -> bool:
         """埋め込みが使えない(unavailable)まま索引が替わっていたら、読み込みをやり直す(やり直したら True)。
-        サーバーは使い回されるので、keyword だけの索引で開いた後に /context-setup・/context-index で埋め込みを
+        サーバーは使い回されるので、keyword だけの索引で開いた後に、モデルのフォルダの指定と索引の更新で埋め込みを
         足しても、そのままでは keyword だけのままになる。"""
         with self.lock:
             if self.cfg is None:
@@ -968,7 +968,7 @@ class UiState:
                 raise ApiError(400, "bad_request", "folders の中身は、空でない文字列です")
             _check_text(f, "フォルダ")
             f = f.strip()
-            f = "./" + f if f.startswith("-") else f     # オプションと読まれないように(拡張の folderArgs と同じ)
+            f = "./" + f if f.startswith("-") else f     # オプションと読まれないように
             if f not in out:
                 out.append(f)
         if sum(len(f) for f in out) > MAX_FOLDER_CHARS:

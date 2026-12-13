@@ -9,7 +9,7 @@
   (Windows の taskkill /T は、親の pid をたどる)。親が先に終わっていれば、たどられない
 - 走らせる側は、始めに .cf/context-index.json に {state: "running", pid, ...} を書き、決まった CLI の
   コマンド(index。フォルダを替えるときは、その前に sources --set)を順に流し、終わったら結果を書く
-- 出力(進み具合の行)は .cf/context-index.log に書く(拡張の /context-index と同じ名前。毎回書き直す)
+- 出力(進み具合の行)は .cf/context-index.log に書く(0.7 までの拡張の /context-index と同じ名前。毎回書き直す)
 
 このファイルの先頭の import は、標準ライブラリだけ(CLI は、走らせる側が動くときに読む)。
 """

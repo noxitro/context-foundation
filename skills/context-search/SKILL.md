@@ -80,8 +80,9 @@ before running one, say what it does, and run it only after they agree.
   PyPI into the user's local app data folder, and takes a few minutes.
   `setup --help` only prints what it does.
   In Copilot CLI with extensions on, the user can instead type
-  `/context-setup` in the session: it runs the same setup in the
-  background without calling the model. After setup, the search tool
+  `/context-find` in the session: the page it opens has a "用意を始める"
+  (Start setup) button that runs the same setup in the background without
+  calling the model, and shows its progress. After setup, the search tool
   appears only in a new session; in this session, keep using this skill
 - `埋め込みモデル: インストールされていません` in the setup output ("the
   embedding model is not installed"), or a note that the embedding model is
@@ -95,17 +96,19 @@ before running one, say what it does, and run it only after they agree.
   checking them
 - "No context-foundation index": ask which folders to search (the engine
   source, reference apps, design docs). Then suggest the user type
-  `/context-index` in the session (it takes no arguments: it shows a
-  checklist of the workspace's folders to pick from, with a field for
-  folders outside the workspace, then asks to confirm): it builds
-  the index in the background without calling the model (it needs
-  extensions, an experimental feature of Copilot CLI:
-  `/settings experimental on`). Without it, run
+  `/context-find` in the session: the page it opens has a "設定"
+  (Settings) view with a checklist of the workspace's folders, a field
+  for folders outside the workspace, and a "索引を作る" (Build index)
+  button. It builds the index in the background without calling the
+  model, and shows its progress in the page (it needs extensions, an
+  experimental feature of Copilot CLI: `/settings experimental on`).
+  Without it, run
   `python -I "<...>\ctxf.py" index "<folder>" "<folder>"` in the workspace.
   Existing `.cf\config.toml` workspaces can be migrated with
   `python -I "<...>\ctxf.py" migrate`. The first index of
   a large codebase takes tens of minutes (about 30 minutes for 8,000
   files); suggest the user run them in their own terminal. Later runs
-  (`/context-index`, then "更新する") reuse the embeddings of unchanged
-  passages; when few files changed, they take a minute or two
+  ("設定" → "更新する" (Update) in that page, or `ctxf.py index` again)
+  reuse the embeddings of unchanged passages; when few files changed, they
+  take a minute or two
 - Meanwhile, search with grep as usual

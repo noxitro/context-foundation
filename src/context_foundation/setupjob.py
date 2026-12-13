@@ -32,7 +32,7 @@ from pathlib import Path
 from .indexjob import PKG_PARENT, JobError, _alive, _detached_kwargs, _exit_code, _neutral_cwd, _now, _write
 
 STATE_NAME = "context-setup.json"
-LOG_NAME = "context-setup.log"            # 拡張の /context-setup と同じ名前
+LOG_NAME = "context-setup.log"            # 0.7 までの拡張の /context-setup と同じ名前
 START_WAIT_SECONDS = 20.0
 MESSAGE_MAX_CHARS = 300
 REQUEST_MAX_AGE_SECONDS = 600             # これより古い頼みは、読まずに捨てる

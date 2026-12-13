@@ -304,7 +304,7 @@ def _is_inside(child: str, parent: str) -> bool:
 
 
 def _sources_state(cfg, workspace: str) -> dict:
-    """検索するフォルダ・索引・埋め込みの今の状態(/context-index のダイアログが読む)。cfg は設定(無ければ None)。
+    """検索するフォルダ・索引・埋め込みの今の状態(`sources --json` が出す)。cfg は設定(無ければ None)。
     何も作らず、モデルも読み込まない。"""
     from .config import EmbeddingConfig, source_root
     from .embed import ModelUnavailable, gpu_provider, model_files, resolve_model
@@ -420,7 +420,7 @@ def _rewritten_config(path, old_text: str, keep: list, add: list[tuple[str, str]
 
 
 def cmd_sources(args) -> int:
-    """検索するフォルダ(設定の [[source]])を見る・替える。/context-index のダイアログが、--json で使う。
+    """検索するフォルダ(設定の [[source]])を見る・替える。検索の画面のフォルダの変更(indexjob)が、--set を使う。
 
     --set <フォルダ> ...: [[source]] だけを替える(ほかの表と、残す source の中身は変えない。前の設定は、
     設定ファイルの名前に .bak を付けて残す)。--dry-run を付けると、書かずに、何が変わるかだけを出す
@@ -640,7 +640,7 @@ def cmd_model(args) -> int:
         return EXIT_USAGE
     if args.action == "download":
         try:
-            # すぐ書き出す(/context-setup は、ファイルに書かれたこの行で、取得の段階を知る)
+            # すぐ書き出す(出力をファイルに受ける呼び出し元が、この行で取得の段階を知る)
             folder = download_model(spec, log=lambda s: print(s, flush=True))
         except ModelUnavailable as e:
             sys.stderr.write(f"{e}\n")
