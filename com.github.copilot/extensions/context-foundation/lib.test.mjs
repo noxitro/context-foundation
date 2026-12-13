@@ -693,10 +693,16 @@ test("uiServerPool: 終わったサーバーは使い回さず、起こし直す
   assert.equal(started.length, 2);
 });
 
-test("canvas の宣言: id・短い英語の説明・actions なし。canvases は配列としても { definitions } としても読める", () => {
+// 説明は、利用者が読むので日本語(0.8.2 から)。エージェントにも見えるので、開くように促さない
+const JAPANESE = /[\u3041-\u3096]/;
+const INVITES = /開いて|開く(?:と|こと)|してください|use this|open (?:this|it)/i;
+
+test("canvas の宣言: id・短い日本語の説明・actions なし。canvases は配列としても { definitions } としても読める", () => {
   const d = searchCanvasDeclaration();
   assert.equal(d.id, SEARCH_CANVAS_ID);
   assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
+  assert.ok(JAPANESE.test(d.description) && !INVITES.test(d.description), d.description);
+  assert.ok(JAPANESE.test(d.inputSchema.properties.q.description));
   assert.equal(d.actions, undefined);
   const canvas = { declaration: d };
   const opts = canvasOptions(canvas);
@@ -711,6 +717,7 @@ test("設定の canvas: 別の id・actions なし(エージェントから索�
   assert.equal(d.id, SETTINGS_CANVAS_ID);
   assert.notEqual(d.id, SEARCH_CANVAS_ID);
   assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
+  assert.ok(JAPANESE.test(d.description) && !INVITES.test(d.description), d.description);
   assert.equal(d.actions, undefined);
   assert.equal(d.inputSchema, undefined);
   const a = { declaration: searchCanvasDeclaration() };

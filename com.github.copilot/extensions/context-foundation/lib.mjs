@@ -374,11 +374,12 @@ export const SEARCH_READY_MS = 60000;
 export const SEARCH_LIFETIME_TEXT = "この URL は、Copilot を終えるか、30 分使わないと使えなくなります";
 
 // canvas の宣言(open の関数は拡張が足す)。description はエージェントにも見えるので、短く、開くように促さない
+// (利用者が読む説明なので、日本語で書く。0.8.2 から)
 export const searchCanvasDeclaration = () => ({
   id: SEARCH_CANVAS_ID,
   displayName: "コード検索",
-  description: `Code search panel that the user opens with /${FIND_COMMAND}.`,
-  inputSchema: { type: "object", properties: { q: { type: "string", description: "Initial search text" } } },
+  description: `利用者が /${FIND_COMMAND} で開く、コード検索の画面。`,
+  inputSchema: { type: "object", properties: { q: { type: "string", description: "最初の質問" } } },
 });
 
 // canvas「コード検索の設定」(0.7.3 から)。検索の画面と同じページの、設定の表示(#view=settings)を開く。
@@ -389,7 +390,7 @@ export const SETTINGS_CANVAS_ID = "context-settings";
 export const settingsCanvasDeclaration = () => ({
   id: SETTINGS_CANVAS_ID,
   displayName: "コード検索の設定",
-  description: "Panel where the user sees and manages the code search index. No actions for the agent.",
+  description: "利用者が、コード検索の索引を見て、管理する画面。エージェントの操作は無い。",
 });
 
 // joinSession の canvases に渡す形。SDK の版で形が違う: 型の定義は { definitions: [...] }(SessionCanvasOptions)、

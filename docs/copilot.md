@@ -238,11 +238,21 @@ python -I "<プラグインのフォルダ>\ctxf.py" model download
 python -I "<プラグインのフォルダ>\ctxf.py" model use "<フォルダ>"
 ```
 
-### skill `context-search-setup`(用意を対話で進める)
+### skill `context-search-setup`(用意を案内する)
 
 セッションで「context-foundation をセットアップして」「手元のモデルを
-使いたい」などと頼むと、モデルがこの skill を読み、利用者に 1 つずつ
-尋ねながら進めます。
+使いたい」などと頼むと、モデルがこの skill を読みます。
+
+用意は、利用者がコマンド(`/context-find`)で開く検索の画面でする、と
+いう前提です(0.8.2 から)。skill は、まず `/context-find` と打つことと、
+画面で押すボタンの順(「用意を始める」→「モデルのフォルダを指定する」→
+「索引を作る」)を伝えます。エージェントは、スラッシュコマンドを打てない
+ので、画面を自分では開きません。画面でするなら、skill はそこで終わり、
+コマンドは流しません。
+
+`/context-find` が無い(Copilot でないホスト、拡張を読み込んでいない
+Copilot CLI)か、利用者がここで進めたいと言ったときだけ、次のように、
+利用者に 1 つずつ尋ねながら、ターミナルのコマンドで進めます。
 
 1. `where` で今の状態を見て、知らせる(何も入れない)。パッケージが
    入っていればパッケージを、モデルもあればモデルを飛ばす
@@ -891,7 +901,7 @@ copilot plugin install context-foundation@context-foundation
 | --- | --- | --- |
 | MCP サーバーと hook(既定) | ツールは `search`・`status`(0.5 にあった `references` は、0.6.0 で CLI だけにした)。読み取り専用。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。セッションの始めの hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新))。道具の後の hook は、道具が触れた別のフォルダに索引があれば知らせる(下の「[道具の後の hook](#道具の後の-hook別のフォルダの索引を知らせる)」) | プラグイン(`mcp.json` と `hooks.json`) |
 | skill(控え) | `skills/context-search`。MCP の道具が使えない場面で、検索の CLI を 1 回呼ぶ。最初の用意(setup)のしかたも、ここに書いてある | プラグイン |
-| skill(用意) | `skills/context-search-setup`。用意を、利用者に尋ねながら進める(パッケージ、手元に置いたモデルのフォルダ) | プラグイン |
+| skill(用意) | `skills/context-search-setup`。用意を案内する(まず `/context-find` の画面。使えなければ、利用者に尋ねながらコマンドで: パッケージ、手元に置いたモデルのフォルダ) | プラグイン |
 | 拡張(`/context-find`) | 利用者が打つ、検索の画面を開くコマンド。画面から、用意と索引づくりもする。モデルを呼ばない。Copilot CLI の実験的機能を有効にすると読み込まれる(上の「拡張が読み込まれる条件」) | プラグイン(`com.github.copilot\extensions`) |
 
 0.2 までは、skill と hook が既定で、MCP サーバーは追加でした。0.3 で入れ
@@ -1776,7 +1786,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.1"
+  "version": "0.8.2"
 }
 ```
 

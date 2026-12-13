@@ -1,11 +1,47 @@
 ---
 name: context-search-setup
-description: Use when the user asks to set up context-foundation (the local code and design-doc search) on this PC, or to point it at an embedding model they already have on disk - "set up context search", "install the search tool", "use my local model", "モデルのパスを指定したい", "セットアップして". Walks the user through the whole setup, asking before each step - installs the Python packages, asks for the folder of the embedding model already on the PC and registers it, then offers to build the index of the workspace. Never downloads the model. Not for searching (use context-search).
+description: context-foundation(手元のコードと設計文書の検索)を、この PC で使えるようにするとき、または、手元にある埋め込みモデルを使わせたいときに使う。「セットアップして」「検索の道具を入れて」「モデルのパスを指定したい」"set up context search" "use my local model" など。GitHub Copilot では、利用者が /context-find と打って開く検索の画面(canvas)で、用意・モデルのフォルダの指定・索引づくりをするよう案内する。画面を使えないときは、1 つずつ尋ねながら、ターミナルのコマンドで進める。埋め込みモデルは取得しない。検索そのものには使わない(context-search を使う)。
 ---
 
 # context-search-setup
 
-Set up context-foundation interactively, from nothing to a working search.
+Set up context-foundation, from nothing to a working search. Answer the user
+in their language.
+
+## First: the search page (GitHub Copilot)
+
+In GitHub Copilot (the CLI or the app), setup is done on the search page,
+which the user opens with a command: they type `/context-find` in the
+session. You cannot open it for them (a slash command is typed by the user),
+and you do not run the setup commands below in its place. Tell the user:
+
+1. Type `/context-find`. The search page opens in a canvas panel (or in the
+   browser), even before setup and before there is an index. It does not
+   call the model
+2. On the page, press "用意を始める" (Start setup) under "この PC の用意"
+   (CPU, or GPU on Windows). It installs the Python packages (about 200 MB
+   from PyPI); progress shows on the page
+3. Optional, for meaning-based search: under "設定" (Settings), press
+   "モデルのフォルダを指定する" (Set the model folder) and give the folder
+   of an embedding model already on this PC. The page never downloads a
+   model
+4. Under "設定", tick the folders to search and press "索引を作る" (Build
+   the index)
+5. Start a new session. From there the agent uses the search tool
+
+Then ask how they want to go on, with the host's question tool:
+
+- they use the page (the default): stop here. Do not run steps 2, 3 or 5
+  below. If they come back and say it is done, run step 1 to check, and
+  finish with step 6
+- `/context-find` is not there, or they want it done here in the terminal:
+  go on with the steps below. `/context-find` comes from the plugin's
+  extension, which exists only in GitHub Copilot; in Copilot CLI extensions
+  are experimental and load after `/settings experimental on` and a new
+  session. Say so once, in case they would rather turn it on
+
+## In the terminal
+
 Ask the user one question at a time with the host's question tool (for
 example `ask_user` or `AskUserQuestion`; if there is none, ask in chat and
 wait for the reply). Do not skip a question because you can guess the

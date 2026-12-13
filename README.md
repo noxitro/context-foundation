@@ -75,10 +75,14 @@ with its source and licence; after checking, the user runs
 `python -I ctxf.py model download` themselves. If the model is already on
 the PC, `python -I ctxf.py model use "<folder>"` checks that folder and
 remembers it for every workspace instead. A second skill,
-**`context-search-setup`**, walks the user through all of this in the
-session: it asks before installing the packages, asks for the folder of the
-model already on disk and registers it (it never downloads the model), and
-offers to build the index.
+**`context-search-setup`**, is for "set this up" requests in the session.
+Setup assumes the user opens the page with the command, so the skill first
+tells them to type `/context-find` and which buttons to press there, and
+runs nothing. Only where `/context-find` is not available (or the user asks
+for it) does it walk through the same steps in the terminal: it asks before
+installing the packages, asks for the folder of the model already on disk
+and registers it (it never downloads the model), and offers to build the
+index.
 Without the model, search is
 keyword-only. With these, everything from installing
 the plugin (`/plugin install`) to building the index can be done inside a
@@ -341,7 +345,7 @@ This tool does not include:
 | --- | --- |
 | `src/context_foundation` | The tool: ingest, chunking, index, search, evaluation, MCP server |
 | `skills/context-search` | The skill that tells an agent when and how to search |
-| `skills/context-search-setup` | The skill that sets the tool up end to end, asking the user (packages, the folder of a model already on disk, the index) |
+| `skills/context-search-setup` | The skill for setup: it points the user to the `/context-find` page first, and otherwise sets the tool up end to end, asking the user (packages, the folder of a model already on disk, the index) |
 | `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the hooks (session start and after each tool call), and the `/context-find` extension |
 | `ctxf.py` | Launcher (standard library only): finds the Python environment and runs the tool; `setup` prepares it |
 | `bench` | Runs the agent methods with Copilot CLI and records the results |

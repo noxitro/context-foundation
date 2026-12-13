@@ -1,6 +1,6 @@
 ---
 name: context-search
-description: Use first when you must find WHERE something is implemented or documented but do not know its name or file - the question uses another engine's or library's term, a plain-language or Japanese description ("which part handles X", "X に相当する処理はどこ"), or asks for the design doc behind some code. Searches local indexes of code and design docs by meaning and keywords, and returns ranked passages with path and line range. Needs a .cf folder (index) in the workspace or referenced directory. Not when you already know the identifier (where is Foo::Bar defined or used) - use grep or a reference index for that.
+description: 名前もファイルも分からないまま、何かが「どこに」実装・記述されているかを探すとき、最初に使う。ほかのエンジンやライブラリの用語での質問、ふつうの言葉や日本語での説明(「X に相当する処理はどこ」"which part handles X")、コードの背景にある設計文書を探すときに向く。手元の索引(コードと設計文書)を意味とキーワードで検索し、順位の付いた passage を、パスと行の範囲つきで返す。作業フォルダか、参照するフォルダに .cf フォルダ(索引)が要る。識別子が分かっているとき(Foo::Bar の定義や使用箇所)には使わない(grep か、参照の索引を使う)。
 ---
 
 # context-search

@@ -474,6 +474,43 @@ def test_setup_skill_asks_before_each_step_and_never_downloads_the_model():
     assert "[Console]::OutputEncoding" in text and "exits with code 4" in text
 
 
+def test_setup_skill_sends_the_user_to_the_search_page_first():
+    """用意は、利用者がコマンド(/context-find)で開く検索の画面でする。skill は、まずそれを案内し、画面を使えない
+    ときだけ、ターミナルのコマンドで進める(エージェントは、スラッシュコマンドを打てない)。"""
+    text = (SETUP_SKILL / "SKILL.md").read_text(encoding="utf-8")
+    page, terminal, first = (text.index(h) for h in ("\n## First: the search page", "\n## In the terminal",
+                                                      "\n## 1. See what is there"))
+    assert page < terminal < first
+    lead = text[page:terminal]
+    assert "type `/context-find`" in lead and "You cannot open it for them" in lead
+    assert "Do not run steps 2, 3 or 5" in lead and "/settings experimental on" in lead
+    assert "ctxf.py" not in lead                           # 画面の道では、コマンドを流さない
+    # 案内するボタンの名前が、画面のものと同じ
+    labels = (REPO / "src" / "context_foundation" / "ui" / "i18n.js").read_text(encoding="utf-8")
+    for label in ("用意を始める", "この PC の用意", "モデルのフォルダを指定する", "索引を作る", "設定"):
+        assert f'"{label}"' in lead and f'"{label}"' in labels, label
+
+
+def test_skill_descriptions_are_in_japanese_and_keep_their_triggers():
+    """skill の説明は、Copilot の / の一覧に、コマンドの説明として出る。日本語で書く(0.8.2 から)。モデルが選ぶ
+    手がかりの言い回しは、日本語と英語の両方を残す。"""
+    wanted = {"context-search": ("どこ", "which part handles X", ".cf", "grep"),
+              "context-search-setup": ("セットアップして", "set up context search", "/context-find", "取得しない",
+                                       "context-search")}
+    for name, words in wanted.items():
+        text = (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+        description = re.search(r"^description: (.{40,1024})$", front, re.M).group(1)
+        assert re.search(r"[\u3041-\u3096]", description), name                  # ひらがながある
+        assert len(description.encode("utf-8")) <= 1024, name                     # バイトで数える実装でも収まる
+        assert ": " not in description and " #" not in description, name          # YAML の素の文字列として読める
+        for word in words:
+            assert word in description, (name, word)
+    ext = (REPO / "com.github.copilot" / "extensions" / "context-foundation" / "extension.mjs").read_text(encoding="utf-8")
+    command = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
+    assert re.search(r"[\u3041-\u3096]", command)
+
+
 def test_sdist_carries_the_setup_skill():
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
     assert "skills/context-search-setup/SKILL.md" in manifest and "skills/context-search-setup/ctxf.py" in manifest
