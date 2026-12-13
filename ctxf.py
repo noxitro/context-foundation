@@ -92,9 +92,10 @@ def _stamp_path():
 def _read_stamp():
     try:
         with open(_stamp_path(), encoding="utf-8") as f:
-            return json.load(f)
+            stamp = json.load(f)
     except (OSError, ValueError):
         return {}
+    return stamp if isinstance(stamp, dict) else {}       # 形の違うものは、無いのと同じ(用意をやり直せば直る)
 
 
 def _base_python_missing(venv):
@@ -1016,12 +1017,18 @@ def _pid_alive(pid):
     if os.name == "nt":
         try:
             import ctypes
-            k32 = ctypes.windll.kernel32
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
             h = k32.OpenProcess(0x1000, False, pid)       # PROCESS_QUERY_LIMITED_INFORMATION
             if not h:
-                return False
+                # 断られた(ほかの利用者のプロセス・システムのプロセス)のは、いる。分からないとして返す
+                return None if ctypes.get_last_error() == 5 else False
             try:
-                code = ctypes.c_ulong()
+                code = wintypes.DWORD()
                 if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
                     return None
                 return code.value == 259                  # STILL_ACTIVE
@@ -1494,7 +1501,8 @@ def _setup(argv):
     if report_model:
         _say(model_report(_setup_model_info(py)))
     _say("用意ができました。次は、作業フォルダで索引を作ります: " + entry_command()
-         + " init <フォルダ> [<フォルダ> ...] の後、同じ形で index\n" + SETUP_NEW_SESSION_NOTE)
+         + " index <フォルダ> [<フォルダ> ...](Copilot では、/context-find の画面の「設定」からも作れます)\n"
+         + SETUP_NEW_SESSION_NOTE)
     return 0
 
 
@@ -1879,13 +1887,42 @@ def _ui_handover_port(path):
     return port if isinstance(port, int) and 0 < port < 65536 else None
 
 
+UI_HANDOVER_PREFIX = "cf-ui-"
+UI_HANDOVER_OLD_SECONDS = 30 * 86400       # 見張り役の pid が名前に無い(0.8.0 までの)引き継ぎのファイルを、消すまでの時間
+
+
+def _ui_sweep_handovers(folder):
+    """止められた見張り役が残した、引き継ぎのファイルを消す。拡張は、終わるときに見張り役をプロセスごと止めるので、
+    見張り役は自分のファイルを消せない(0.8.0 までは、検索の画面を開くたびに 1 つ残った)。
+    名前に入れた pid のプロセスがもう無いものと、pid の無い古いものだけを消す。"""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        m = re.fullmatch(re.escape(UI_HANDOVER_PREFIX) + r"(?:(\d{1,10})-)?[A-Za-z0-9_]+\.json", name)
+        if not m:
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if m.group(1):
+                gone = int(m.group(1)) != os.getpid() and _pid_alive(int(m.group(1))) is False
+            else:
+                gone = time.time() - os.stat(path).st_mtime > UI_HANDOVER_OLD_SECONDS
+            if gone:
+                os.remove(path)
+        except OSError:
+            pass
+
+
 def ui(argv):
     """検索の画面を、見張りながら動かす(上の説明)。終了コードは、最後の子のもの。隣の .venv が壊れているときと、
     用意の前の画面を動かせる python が無いときは、今までどおり 4。"""
     import secrets
     import tempfile
     me = os.path.abspath(__file__)
-    fd, handover = tempfile.mkstemp(prefix="cf-ui-", suffix=".json")
+    _ui_sweep_handovers(tempfile.gettempdir())
+    fd, handover = tempfile.mkstemp(prefix=UI_HANDOVER_PREFIX + str(os.getpid()) + "-", suffix=".json")
     os.close(fd)
     env = dict(os.environ)
     env[UI_TOKEN_ENV] = secrets.token_urlsafe(32)

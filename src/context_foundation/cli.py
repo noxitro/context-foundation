@@ -775,7 +775,7 @@ def _bare_workspace(args) -> Path:
     except ConfigError:
         path = None
     if path is None:
-        return Path(os.environ.get("CF_START_DIR") or ".").resolve()
+        return Path.cwd()
     try:
         return Path(load_config(path).workspace)
     except Exception:              # 読めない設定。置き場から決める(.cf の親)
@@ -787,7 +787,7 @@ def cmd_ui(args) -> int:
     """人が使う検索の画面(webui.py)。索引が無ければ、search と同じく 3 で終わる。
     入口(ctxf.py)が、用意(setup)の前の画面として起こしたとき(環境変数 CF_UI_BARE)は、索引を開かずに、
     標準ライブラリだけで動く画面を出す(画面から用意を始められる。0.7.5 から)。"""
-    from .webui import UI_BARE_ENV, run
+    from .webui import UI_BARE_ENV, UI_RESTARTED_ENV, run
 
     if args.port < 0 or args.port > 65535:
         sys.stderr.write("--port は 0〜65535 です(0 なら空いている番号)\n")
@@ -805,6 +805,18 @@ def cmd_ui(args) -> int:
             sys.stderr.write(f"検索の画面のサーバーを起動できませんでした: {e}\n")
             return 1
     from .store import IndexError_
+
+    def load(path):
+        """設定を読む。索引に持たせた設定を読めない(索引が壊れている)ときは None(呼ぶ側が、索引を読めないときの
+        3 で終わる。0.8.0 までは、使い方の誤りの 2 で終わり、拡張が、作り直しの案内を出せなかった)。"""
+        try:
+            return load_config(path)
+        except ConfigError as e:
+            if Path(path).suffix.lower() == ".toml":
+                raise
+            sys.stderr.write(f"{e}\n")
+            return None
+
     cfg, workspace = None, None
     if args.workspace:
         # 索引がまだ無くても開く(設定の表示から索引を作れる)。あれば、その索引で開く
@@ -818,18 +830,27 @@ def cmd_ui(args) -> int:
         cf = workspace / CONFIG_DIR_NAME
         path = next((q for q in (cf / CONFIG_FILE_NAME, cf / INDEX_FILE_NAME) if q.is_file()), None)
         if path is not None:
-            loaded = load_config(path)
+            loaded = load(path)
+            if loaded is None:
+                return EXIT_NO_INDEX
             if loaded.index_path.is_file():
                 cfg, workspace = loaded, None
     else:
         path = find_config(args.config)
-        if path is None:
+        if path is None and os.environ.get(UI_RESTARTED_ENV) == "1":
+            # 用意の前の画面から、用意が済んで起こし直された。その画面に出していた作業フォルダで続ける
+            # (索引はまだ無い。設定の表示から作れる。0.8.0 までは、ここで 3 で終わり、開いていた画面が閉じた)
+            workspace = _bare_workspace(args)
+        elif path is None:
             sys.stderr.write("索引(.cf/index.db)が見つかりません。作業フォルダで "
                              f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` を実行するか、"
                              "--config で場所を指定してください(`ui --workspace <フォルダ>` なら、索引が無くても"
                              "開き、画面から作れます)\n")
             return EXIT_NO_INDEX
-        cfg = load_config(path)
+        else:
+            cfg = load(path)
+            if cfg is None:
+                return EXIT_NO_INDEX
     try:
         return run(cfg, port=args.port, as_json=args.json, open_browser=not args.no_open,
                    idle_minutes=args.idle_minutes, parent_pid=args.parent_pid, workspace=workspace)

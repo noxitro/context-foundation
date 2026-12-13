@@ -137,11 +137,6 @@ def _resolve_explicit(explicit: str) -> Path:
     raise ConfigError(f"設定または索引が見つかりません: {explicit}")
 
 
-# 設定を探し始めるフォルダ(start を渡さないとき)。Copilot の拡張は、子を作業フォルダの外(家のフォルダ)で動かすので、
-# セッションの作業フォルダをこの変数で渡す(無いフォルダなら使わない)。無ければ、今のフォルダから探す
-START_DIR_ENV = "CF_START_DIR"
-
-
 def find_config(explicit: str | None = None, start: str | os.PathLike | None = None) -> Path | None:
     """設定または索引の場所を返す。explicit を渡して見つからなければ ConfigError。"""
     if explicit:
@@ -149,8 +144,7 @@ def find_config(explicit: str | None = None, start: str | os.PathLike | None = N
     env = os.environ.get("CF_CONFIG")
     if env:
         return _resolve_explicit(env)
-    given = os.environ.get(START_DIR_ENV, "")
-    d = Path(start or (given if given and os.path.isabs(given) and os.path.isdir(given) else os.getcwd())).resolve()
+    d = Path(start or os.getcwd()).resolve()
     while True:
         for name in (CONFIG_FILE_NAME, INDEX_FILE_NAME):
             cand = d / CONFIG_DIR_NAME / name
@@ -232,13 +226,26 @@ def _index_file(value: str, cf_dir: Path, *, reject_links: bool = False) -> Path
     return p
 
 
+def typed_path(text: str) -> Path:
+    """設定やコマンドに書かれたフォルダ。~ で始まるものだけ、家のフォルダに読み替える。
+    ./~ のように書いたものは、読み替えない(pathlib は ./ を落とすので、文字で見る)。"""
+    return Path(text).expanduser() if text.startswith("~") else Path(text)
+
+
+def written_root(rel: str) -> str:
+    """作業フォルダからの相対パスを、設定に書く形にする。~ で始まるもの(~ という名前のフォルダなど)には ./ を付ける。
+    付けないと、読むときに家のフォルダに読み替えられ、関係のないフォルダが検索の対象になる(0.8.0 までは、
+    そう書いていた)。"""
+    return "./" + rel if rel.startswith("~") else rel
+
+
 def config_data(cfg: Config) -> dict:
     """設定を索引に保存できる形にする。作業フォルダ内の source は移動に備えて相対パスにする。"""
     sources = []
     for source in cfg.sources:
         data = asdict(source)
         try:
-            data["root"] = str(source.root.relative_to(cfg.workspace)) or "."
+            data["root"] = written_root(str(source.root.relative_to(cfg.workspace))) or "."
         except ValueError:
             data["root"] = str(source.root)
         sources.append(data)
@@ -258,7 +265,7 @@ def new_config(workspace: Path, folders: list[str]) -> Config:
     sources = []
     picked: list[Path] = []
     for raw in folders:
-        path = Path(raw).expanduser()
+        path = typed_path(raw)
         # リンク・ジャンクションは解決しない(external/Engine のようなものを、そのパスで持つ)
         path = Path(os.path.normpath(workspace / path if not path.is_absolute() else path))
         if not path.is_dir():
@@ -362,7 +369,7 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
         root_s = _take(s, "root", str, "")
         if not root_s:
             raise ConfigError(f"[[source]] {sid} に root がありません")
-        root = Path(root_s).expanduser()
+        root = typed_path(root_s)
         if not root.is_absolute():
             root = workspace / root
         sources.append(SourceConfig(
@@ -466,7 +473,7 @@ def source_root(folder: str | os.PathLike, workspace: str | os.PathLike) -> str:
     rel = _relative_inside(plain, os.path.abspath(workspace))
     if rel is None:
         rel = _relative_inside(str(Path(folder).resolve()), str(Path(workspace).resolve()))
-    return plain if rel is None else rel
+    return plain if rel is None else written_root(rel)
 
 
 def linked_sources(folders: list[Path], workspace: Path, used: set[str]) -> list[tuple[str, str]]:

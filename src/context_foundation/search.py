@@ -500,7 +500,9 @@ class Searcher:
                               "ORDER BY fallback_lines DESC, source_id, path LIMIT ?", (limit,)).fetchall()
         return [{"source_id": s, "path": p, "lines": n, "fallback_lines": fb} for s, p, n, fb in rows]
 
-    def status(self) -> dict:
+    def status(self, *, fallback: bool = True) -> dict:
+        """索引の様子。fallback が偽なら、fallback_files(files の表を全部見る)を調べずに、空で返す
+        (検索の画面は、数秒おきに様子を読むが、この一覧は出さない)。"""
         m = self.meta()
         sources = []
         for s in m.get("sources", []):
@@ -510,7 +512,7 @@ class Searcher:
                 now["indexed_root"] = s.get("root")
             sources.append(now)
         return {
-            "fallback_files": self.fallback_files(),
+            "fallback_files": self.fallback_files() if fallback else [],
             "index_path": str(self.index_path), "index_bytes": self.index_path.stat().st_size,
             "schema_version": m.get("schema_version"), "tool_version": m.get("tool_version"),
             "created_at": m.get("created_at"), "revision": m.get("revision", ""),

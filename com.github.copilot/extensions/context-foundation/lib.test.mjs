@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  commandHandler, escapeMarkdown, findConfig, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
-  makeNotifier, parseProgress, pluginRoot, progressNote, repairCommand,
+  commandHandler, commandSafe, escapeMarkdown, findConfig, fullPath, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
+  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder, stablePathKey,
   SDK_NAMES, workspaceOf,
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand, parseReady,
@@ -21,8 +21,6 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 function tree() {
   const root = mkdtempSync(join(tmpdir(), "cf-ext-"));
   mkdirSync(join(root, "ws", "sub"), { recursive: true });
-  mkdirSync(join(root, "ws", "Engine"));
-  mkdirSync(join(root, "ws", "My Docs"));
   mkdirSync(join(root, "indexed", ".cf"), { recursive: true });
   mkdirSync(join(root, "indexed", "deep", "er"), { recursive: true });
   writeFileSync(join(root, "indexed", ".cf", "config.toml"), "");
@@ -264,6 +262,45 @@ test("commandHandler: 待たないとき(CLI)は、すぐ戻り、失敗は onEr
   assert.equal(failed, "こわれた");
 });
 
+test("commandHandler: 知らせることも失敗したら、黙って終える(拾われない reject で拡張を落とさない)", async () => {
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const fail = () => { throw new Error("知らせられない"); };
+    await commandHandler(async () => { throw new Error("だめ"); }, false, fail)({});
+    await commandHandler(async () => { throw new Error("だめ"); }, true, fail)({});
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("sessionFolder: 絶対パスの文字列だけを作業フォルダにする(拡張の今のフォルダでは代えない)", () => {
+  const abs = process.platform === "win32" ? "C:\\work\\game" : "/work/game";
+  assert.equal(sessionFolder(undefined, "", abs), abs);
+  assert.equal(sessionFolder(abs, "/other"), abs);
+  // 相対パス・文字列でないもの・空は使わない(拡張の今のフォルダから数えない)
+  assert.equal(sessionFolder("game", ".", "..\\x", 12, null, {}), "");
+  assert.equal(sessionFolder(), "");
+  // Windows では、ドライブか \\\\ から書いたものだけ(\\work や /work は、今のドライブから数える)
+  for (const p of ["C:\\w", "c:/w", "\\\\server\\share\\w"]) assert.ok(fullPath(p, "win32"), p);
+  for (const p of ["\\work", "/work", "C:w", "w", "\\\\", ""]) assert.ok(!fullPath(p, "win32"), p);
+  assert.ok(fullPath("/work", "linux") && !fullPath("work", "linux"));
+  assert.match(NO_SESSION_FOLDER_TEXT, /作業フォルダが分からない/);
+});
+
+test("commandSafe: シェルが別の意味に読む文字を含むパスは、コマンドの形で書かない", () => {
+  for (const ok of ["D:\\work\\a b\\.cf\\index.db", "/home/a/プロジェクト/.cf/index.db", "E:\\w (1)\\x+y,z~1"]) {
+    assert.ok(commandSafe(ok), ok);
+  }
+  for (const bad of ["C:\\w\\$HOME\\x", "C:\\w\\%TEMP%\\x", "/w/`id`/x", '/w/a"b', "/w/a'b", "/w/a;b", "/w/a&b", "/w/a|b", "/w/a!b",
+    "/w/\u2018x\u2019", "", undefined]) {
+    assert.ok(!commandSafe(bad), String(bad));
+  }
+});
+
 test("commandHandler: 待つときに仕事が失敗しても、知らせてから終える", async () => {
   let failed = null;
   await commandHandler(async () => { throw new Error("だめ"); }, true, (err) => { failed = err.message; })({});
@@ -333,6 +370,14 @@ test("searchUrl: 最初の質問は fragment に入れる(query string には入
   assert.throws(() => searchUrl(`http://127.0.0.1:1/?t=${TOKEN}&x`), (e) => !e.message.includes(TOKEN));
 });
 
+test("searchUrl: 片割れのサロゲートがあっても投げない(置き換えて開く)", () => {
+  const u = searchUrl(UI_READY.url, "abc\uD83D");
+  assert.equal(decodeURIComponent(new URL(u).hash.slice(3)), "abc\uFFFD");
+  assert.equal(decodeURIComponent(new URL(searchUrl(UI_READY.url, "\uDE00x")).hash.slice(3)), "\uFFFDx");
+  // そろっているものは、そのまま
+  assert.equal(decodeURIComponent(new URL(searchUrl(UI_READY.url, "a\u{1F600}b")).hash.slice(3)), "a\u{1F600}b");
+});
+
 test("uiArgs: 読み取りだけの ui を、JSON の 1 行・ブラウザーを開かない・親の pid つきで起こす", () => {
   assert.deepEqual(uiArgs("P/ctxf.py", "W/.cf/index.db", 99),
     ["P/ctxf.py", "ui", "--json", "--no-open", "--config", "W/.cf/index.db", "--parent-pid", "99"]);
@@ -362,9 +407,19 @@ test("searchFailureMessage: 用意を直せない・索引を読めない・ほ�
   assert.match(m4, /ターミナルで次を実行してから、もう一度 \/context-find を打ってください:\npython -I "P\\ctxf.py" setup$/);
   // 入口の文から直すコマンドを読めなければ、渡された用意のコマンドを出す
   assert.match(searchFailureMessage(4, "", "L", "python -I x setup"), /\npython -I x setup$/);
+  // 読めない索引は、索引のファイルを消すか名前を変えてから、画面で作り直す(コマンドは勧めない。読めないままでは、
+  // CLI も終わる)
   const m3 = searchFailureMessage(3, "", "L.log", "S", "python -I x index --config C");
-  assert.match(m3, /索引を読めなかった.*L\.log\n.*作り直すと、直ることがあります:\npython -I x index --config C$/s);
-  assert.match(searchFailureMessage(3, "", "L.log", "S"), /L\.log$/);
+  assert.match(m3, /索引を読めなかった.*L\.log\n索引のファイル\(\.cf フォルダの index\.db\)を消すか、別の名前に変えてから \/context-find を打つと/s);
+  assert.doesNotMatch(m3, /python -I x index/);
+  // CF_CONFIG で設定を指しているときは、画面は開かない。消してから、ターミナルのコマンドで(書けなければ、文だけ)
+  const fixed = searchFailureMessage(3, "", "L.log", "S", "python -I x index --config C", false);
+  assert.match(fixed, /索引のファイルを消すか、別の名前に変えてから、ターミナルで次を実行すると、作り直せます:\npython -I x index --config C$/);
+  assert.doesNotMatch(fixed, /context-find/);
+  assert.match(searchFailureMessage(3, "", "L.log", "S", "", false), /L\.log\nCF_CONFIG の指す索引を、ターミナルで作り直してください$/);
+  // ログを作れなかったとき("")は、無いファイルを指さない
+  assert.doesNotMatch(searchFailureMessage(3, "", "", "S"), /ログ/);
+  assert.doesNotMatch(searchFailureMessage(1, "boom\n", "", "S"), /ログ/);
   const m1 = searchFailureMessage(1, "line1\nOSError: port in use\n", "L.log", "S");
   assert.match(m1, /終了コード 1/);
   assert.match(m1, /L\.log/);
@@ -397,6 +452,9 @@ test("searchTarget: 索引がどこにも無ければ、セッションの作業
     assert.deepEqual(searchTarget(join(root, "indexed"), {}, () => "", () => true), { config: cfg });
     // CF_CONFIG で指した設定に索引が無ければ、画面は開かず、ターミナルのコマンドを知らせる
     const m = searchTarget(ws, { CF_CONFIG: cfg }, (c) => `REBUILD ${c}`).message;
+    // 作り直すコマンドを書けないパスでも、文が途中で切れない
+    const bare = searchTarget(ws, { CF_CONFIG: cfg }, () => "").message;
+    assert.match(bare, /まだ索引がありません。ターミナルで、その設定を --config に渡して ctxf\.py index を実行すると作れます$/);
     assert.match(m, /まだ索引がありません。ターミナルで次を実行すると作れます: REBUILD /);
     assert.ok(m.endsWith(cfg) && !/context-index/.test(m));
     // CF_CONFIG の指す先が無い
@@ -480,9 +538,13 @@ function fakePool(opts = {}) {
     },
     texts: {
       timeout: (config) => `timeout ${config}`,
-      exit: (code, out) => `exit ${code} ${out.trim()}`,
+      exit: (code, out) => {
+        if (opts.exitThrows) throw new Error("文を作れない");
+        return `exit ${code} ${out.trim()}`;
+      },
       error: (err) => `cannot start: ${err.message}`,
     },
+    ...(opts.keyOf ? { keyOf: opts.keyOf } : {}),
     timers: {
       setTimeout: (fn, ms) => { const t = { fn, ms, cleared: false }; timers.push(t); return t; },
       clearTimeout: (t) => { t.cleared = true; },
@@ -492,6 +554,49 @@ function fakePool(opts = {}) {
 }
 
 const tick = () => new Promise((done) => setImmediate(done));
+
+test("uiServerPool: 同じ設定かは keyOf で見分ける(Windows では、大文字と小文字・区切りの違いで 2 つ起こさない)", async () => {
+  const { pool, started } = fakePool({ keyOf: (c) => c.replace(/\//g, "\\").toLowerCase() });
+  const p1 = pool.ensure("E:\\ws\\.cf\\index.db");
+  const p2 = pool.ensure("e:/WS/.cf/index.db");
+  assert.equal(started.length, 1);
+  assert.equal(p1, p2);
+  started[0].child.ready();
+  await p1;
+  // 鍵を渡さなければ、書かれたまま比べる
+  const plain = fakePool();
+  plain.pool.ensure("/ws/A/.cf/index.db");
+  plain.pool.ensure("/ws/a/.cf/index.db");
+  assert.equal(plain.started.length, 2);
+  // 本物の鍵(pathKey)は、\\?\ と末尾の区切りも揃える
+  assert.equal(pathKey("\\\\?\\Z:\\No\\Such\\"), pathKey("z:/no/such"));
+});
+
+test("stablePathKey: 索引を作る前と後で、同じ鍵になる(ジャンクション越しの作業フォルダでも)", { skip: process.platform !== "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "cf-key-"));
+  try {
+    mkdirSync(join(root, "real", "ws"), { recursive: true });
+    symlinkSync(join(root, "real"), join(root, "link"), "junction");
+    const index = join(root, "link", "ws", ".cf", "index.db");
+    const before = stablePathKey(index);                    // .cf も index.db も、まだ無い
+    mkdirSync(join(root, "link", "ws", ".cf"));
+    writeFileSync(index, "");
+    assert.equal(stablePathKey(index), before);
+    assert.equal(before, stablePathKey(join(root, "real", "ws", ".cf", "index.db")));
+    assert.equal(before, stablePathKey(index.toUpperCase().replace(/\\/g, "/")));
+    assert.notEqual(before, stablePathKey(join(root, "real", "other", ".cf", "index.db")));
+    assert.equal(stablePathKey(""), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("uiServerPool: 終わったときの文を作る関数が投げても、断りの決着がつく", async () => {
+  const { pool, started } = fakePool({ exitThrows: true });
+  const p = pool.ensure("W/.cf/index.db");
+  started[0].child.end(3);
+  await assert.rejects(p, /終了コード 3.*文を作れない/);
+});
 
 test("uiServerPool: 起動して用意の 1 行を待ち、動いている間は同じ設定に使い回す", async () => {
   const { pool, started, killed, timers } = fakePool();

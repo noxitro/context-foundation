@@ -245,9 +245,15 @@ def save_user_model_dir(name: str, folder: str | None, onnx_file: str = "") -> P
     st["model_dirs"], st["onnx_files"] = dirs, onnx
     path = user_settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    from .indexjob import _replace
+    # 途中のファイルの名前に pid を入れる(2 つの画面から同時に書いても、互いの途中のファイルを踏まない)
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
     tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        _replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     return path
 
 

@@ -316,7 +316,7 @@ def test_setup_done_says_a_new_session_is_needed(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(ctxf, "_healthy", lambda py, check: True)
     assert ctxf._setup(["--no-model"]) == 0
     out = capsys.readouterr().out
-    assert "用意ができました" in out and "新しいセッション" in out and 'ctxf.py" init <フォルダ>' in out
+    assert "用意ができました" in out and "新しいセッション" in out and 'ctxf.py" index <フォルダ>' in out
     assert "new session" in ctxf.not_ready_message("not set up")
 
 
@@ -1119,7 +1119,12 @@ def test_ui_with_port_replaces_or_adds_the_port(monkeypatch, tmp_path):
 def _watch_ui(monkeypatch, tmp_path, pythons, children):
     """ui() を、find_python と子の起動を差し替えて回す。pythons は find_python が順に返すもの、children は子が順に
     返す終了コード(関数なら、起こした子の (cmd, env) を受け取って返す)。起こした子の (cmd, env) の並びを返す。"""
+    import tempfile
     launcher = load_launcher(monkeypatch, tmp_path / "home")
+    # ui() は、一時フォルダの古い引き継ぎのファイルを掃除する。本物の一時フォルダには触れない
+    scratch = tmp_path / "os-tmp"
+    scratch.mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     seen: list = []
     answers = list(pythons)
     monkeypatch.setattr(launcher, "find_python", lambda: answers.pop(0) if len(answers) > 1 else answers[0])
@@ -1229,7 +1234,10 @@ def test_before_setup_the_launcher_brings_up_a_page_that_says_so(tmp_path, outsi
     plugin = plugin_copy(tmp_path, with_src=True)
     ws = tmp_path / "ws"
     ws.mkdir()
-    env = dict(base_env(tmp_path), PATH=os.environ.get("PATH", ""))
+    scratch = tmp_path / "os-tmp"                          # 見張り役は、一時フォルダを掃除する。本物には触れない
+    scratch.mkdir()
+    env = dict(base_env(tmp_path), PATH=os.environ.get("PATH", ""), TEMP=str(scratch), TMP=str(scratch),
+               TMPDIR=str(scratch))
     p = subprocess.Popen([sys.executable, "-I", str(plugin / "ctxf.py"), "ui", "--json", "--no-open", "--workspace",
                           str(ws), "--idle-minutes", "1"], cwd=ws, env=env, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE)
@@ -1259,3 +1267,63 @@ def test_before_setup_the_launcher_brings_up_a_page_that_says_so(tmp_path, outsi
         p.wait()
         p.stdout.close()
         p.stderr.close()
+
+
+def test_ui_sweeps_the_handover_files_left_by_killed_watchers(monkeypatch, tmp_path):
+    """拡張は、終わるときに見張り役をプロセスごと止めるので、見張り役は自分の引き継ぎのファイルを消せない。
+    次に開いたときに、見張り役がもういないものだけを消す。"""
+    import os
+    import time
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    gone = folder / f"cf-ui-{2 ** 22 + 4321}-abc123_x.json"            # 見張り役がもういない
+    mine = folder / f"cf-ui-{os.getpid()}-abc123_y.json"                # 自分のもの
+    legacy_new = folder / "cf-ui-abcd1234.json"                         # 0.8.0 までの名前(pid が無い)。新しければ残す
+    legacy_old = folder / "cf-ui-wxyz5678.json"
+    other = folder / "cf-ui-notes.txt"                                  # 形の違うものには触れない
+    odd = folder / f"cf-ui-{2 ** 22 + 4321}-a b.json"
+    for f in (gone, mine, legacy_new, legacy_old, other, odd):
+        f.write_text("{}", encoding="utf-8")
+    old = time.time() - 40 * 86400
+    os.utime(legacy_old, (old, old))
+    launcher._ui_sweep_handovers(str(folder))
+    assert sorted(p.name for p in folder.iterdir()) == sorted(p.name for p in (mine, legacy_new, other, odd))
+    launcher._ui_sweep_handovers(str(folder / "missing"))               # 無いフォルダでも、何も起きない
+
+
+def test_ui_names_its_handover_file_after_itself(monkeypatch, tmp_path):
+    import os
+    launcher, seen = _watch_ui(monkeypatch, tmp_path, [("venv-python", "runtime", "")], [0])
+    assert launcher.ui(["ui", "--json", "--no-open"]) == 0
+    handover = Path(seen[0][1]["CF_UI_HANDOVER"])
+    assert handover.name.startswith(f"cf-ui-{os.getpid()}-") and handover.name.endswith(".json")
+    assert handover.parent == tmp_path / "os-tmp"          # テストは、本物の一時フォルダに書かない・掃除しない
+
+
+def test_a_process_that_cannot_be_opened_is_not_counted_as_gone(monkeypatch, tmp_path):
+    """Windows で、開くのを断られたプロセス(ほかの利用者のもの・システムのもの)は「いない」と数えない(その
+    見張り役の引き継ぎのファイルを、掃除で消さない)。"""
+    import os
+
+    from context_foundation import sysinfo
+    launcher = load_launcher(monkeypatch, tmp_path / "home")
+    for pid in (os.getpid(), 2 ** 22 + 4321, 0, -1):
+        assert launcher._pid_alive(pid) == sysinfo.pid_alive(pid), pid
+    if os.name == "nt":
+        assert launcher._pid_alive(4) is not False         # System。開けなくても(昇格していないとき)、いる
+        folder = tmp_path / "tmp"
+        folder.mkdir()
+        theirs = folder / "cf-ui-4-abc.json"
+        theirs.write_text("{}", encoding="utf-8")
+        launcher._ui_sweep_handovers(str(folder))
+        assert theirs.exists()
+
+
+def test_a_stamp_of_the_wrong_shape_reads_as_not_set_up(monkeypatch, tmp_path):
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    stamp = tmp_path / "home" / "runtime" / "deps.json"
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    for text in ('["a list"]', '"text"', "3", "null", "{ broken"):
+        stamp.write_text(text, encoding="utf-8")
+        assert ctxf._read_stamp() == {}

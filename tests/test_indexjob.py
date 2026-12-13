@@ -21,7 +21,7 @@ def wait_done(cf: Path, seconds: float = 120) -> dict:
     raise AssertionError("索引づくりが終わりません")
 
 
-def test_the_module_imports_only_the_standard_library_at_the_top():
+def test_the_boot_line_starts_from_the_package_folder_alone():
     # 走らせる側を起こす 1 行は、パッケージの場所を受け取ってから読む(仮想環境には、パッケージを入れていない)
     r = subprocess.run([sys.executable, "-I", "-c", indexjob.BOOT, indexjob.PKG_PARENT, "nope"],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -115,3 +115,187 @@ def test_stop_ends_the_process_and_records_it(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def test_the_boot_line_reads_nothing_outside_the_standard_library():
+    """走らせる側を起こす 1 行が読むのは、標準ライブラリとこのパッケージだけ(用意の前の python でも動く)。"""
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import context_foundation.indexjob, context_foundation.setupjob; "
+            "extra = sorted({m.split('.')[0] for m in sys.modules} - set(sys.stdlib_module_names) "
+            "- {'context_foundation', '__main__'}); print(extra); raise SystemExit(1 if extra else 0)")
+    r = subprocess.run([sys.executable, "-I", "-S", "-c", code, indexjob.PKG_PARENT],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_record_whose_start_id_cannot_be_read_is_not_taken_for_running(tmp_path, monkeypatch):
+    """状態に起動の識別子があるのに、いまの pid から読めない(システムやほかの利用者のプロセスに使い回された)なら、
+    走っているとはみなさない(電源断などで残った「走っている」が、いつまでも消えないことがあった)。"""
+    import os
+
+    from context_foundation import sysinfo
+    raw = {"id": "a", "action": "update", "pid": os.getpid(), "start_id": process_start_id(os.getpid()) or "x:1",
+           "started": indexjob._now(), "state": "running"}
+    indexjob._write(indexjob.state_path(tmp_path), raw)
+    if process_start_id(os.getpid()) is not None:
+        assert indexjob.read_job(tmp_path)["state"] == "running"
+    monkeypatch.setattr(sysinfo, "process_start_id", lambda pid: None)
+    assert indexjob.read_job(tmp_path)["state"] == "stopped"
+    assert indexjob.stop(tmp_path) is False
+    for bad in (True, 0, -5, "12"):                       # pid として読めない値
+        assert indexjob._alive({**raw, "pid": bad}) is False
+
+
+def test_stop_does_not_kill_by_pid_alone_and_removes_the_unfinished_index(tmp_path):
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        state = {"id": "s", "action": "rebuild", "pid": p.pid, "started": indexjob._now(), "state": "running"}
+        if process_start_id(p.pid) is not None:
+            # 起動の識別子の無い状態(この道具が書いたものではない)では、pid だけを信じて止めない
+            indexjob._write(indexjob.state_path(tmp_path), state)
+            assert indexjob.stop(tmp_path) is False and p.poll() is None
+        indexjob._write(indexjob.state_path(tmp_path), {**state, "start_id": process_start_id(p.pid)})
+        index = tmp_path / "index.db"
+        left = [index.with_name(f"index.db.tmp-{p.pid}{tail}") for tail in ("", "-wal", "-journal")]
+        other = index.with_name(f"index.db.tmp-{p.pid + 1}")
+        partial = index.with_name("index.db.partial")
+        for f in (*left, other, partial):
+            f.write_bytes(b"x")
+        assert indexjob.stop(tmp_path, index) is True
+        assert p.wait(timeout=30) is not None
+        # 止めたものの途中のファイルは消す(pid が使い回されると、走っていると見誤る)。ほかは残す
+        assert not any(f.exists() for f in left) and other.exists() and partial.exists()
+    finally:
+        if p.poll() is None:
+            p.kill()
+
+
+def test_a_second_job_steps_aside_and_leaves_the_running_one_alone(tmp_path):
+    """2 つの画面から同時に始めたとき、後から来たほうは、走っている仕事の様子とログを書き直さない。"""
+    import os
+    import pytest
+    cf = tmp_path / ".cf"
+    cf.mkdir()
+    state = indexjob.state_path(cf)
+    running = {"id": "first", "action": "update", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+               "started": indexjob._now(), "state": "running"}
+    indexjob._write(state, running)
+    (cf / indexjob.LOG_NAME).write_text("first job's log\n", encoding="utf-8")
+    assert indexjob._run(state, "second", "update", "[]") == 3
+    assert indexjob._launch(state, "second", "update", "[]") == 0
+    indexjob._write_final(state, lambda: indexjob._read_raw(cf), "second", {"id": "second", "state": "done"})
+    assert json.loads(state.read_text(encoding="utf-8")) == running
+    assert (cf / indexjob.LOG_NAME).read_text(encoding="utf-8") == "first job's log\n"
+    with pytest.raises(indexjob.JobBusy):
+        indexjob.start(cf, "update", [["index", "--config", str(tmp_path / "nowhere.toml")]])
+    assert json.loads(state.read_text(encoding="utf-8")) == running
+    # 走っているものが無ければ(終わった・止まった)、書く
+    indexjob._write(state, {**running, "state": "done", "result": "ok"})
+    indexjob._write_final(state, lambda: indexjob._read_raw(cf), "second", {"id": "second", "state": "done"})
+    assert json.loads(state.read_text(encoding="utf-8"))["id"] == "second"
+
+
+def test_a_leftover_unfinished_index_is_not_a_running_build_once_its_pid_is_reused(tmp_path):
+    """止められた索引づくりの残した <索引>.tmp-<pid> の pid が、後から始まった別のプロセスに使い回されていても、
+    索引づくりが走っているとは数えない(プロセスが、ファイルが最後に書かれた後に始まっている)。"""
+    import os
+
+    from context_foundation import sysinfo
+    from context_foundation.autoindex import running_index_build
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        dest = tmp_path / "index.db"
+        tmp = dest.with_name(f"index.db.tmp-{p.pid}")
+        tmp.write_bytes(b"x")
+        assert sysinfo.file_writer_alive(tmp, p.pid) is True
+        assert running_index_build(dest) == p.pid                    # 書いているプロセス
+        started = sysinfo.process_started_at(p.pid)
+        if started is not None:                                      # 始まった時刻の分かる OS(Windows・Linux)
+            assert abs(started - time.time()) < 300
+            old = time.time() - 3600
+            os.utime(tmp, (old, old))                                # 1 時間前に書かれたきり。今のプロセスは、その後に始まった
+            assert sysinfo.file_writer_alive(tmp, p.pid) is False
+            assert running_index_build(dest) is None
+    finally:
+        p.kill()
+        p.wait(timeout=30)
+    assert sysinfo.file_writer_alive(tmp, p.pid) is False            # いなくなったプロセス
+
+
+def test_stop_removes_the_unfinished_index_once_the_os_lets_go_of_it(tmp_path, monkeypatch):
+    """Windows では、止めた直後は、OS がまだ途中のファイルを閉じていないので消せない。消せるまで試し直す
+    (1 度だけ試す形では、いつも消し損ねていた)。"""
+    dest = tmp_path / "index.db"
+    gone = 2 ** 22 + 4242                                  # もういないプロセス
+    tmp = dest.with_name(f"index.db.tmp-{gone}")
+    wal = dest.with_name(f"index.db.tmp-{gone}-wal")
+    tmp.write_bytes(b"x")
+    wal.write_bytes(b"x")
+    real, refused = Path.unlink, []
+
+    def unlink(self, *a, **kw):
+        if self == tmp and len(refused) < 3:
+            refused.append(1)
+            raise PermissionError(13, "sharing violation")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    indexjob._remove_tmp(dest, gone)
+    assert len(refused) == 3 and not tmp.exists() and not wal.exists()
+    # いつまでも消せないときは、あきらめる(止める操作を、待たせ続けない)
+    tmp.write_bytes(b"x")
+    monkeypatch.setattr(Path, "unlink", lambda self, *a, **kw: (_ for _ in ()).throw(PermissionError(13, "held")))
+    monkeypatch.setattr(indexjob, "STOP_WAIT_SECONDS", 0.2)
+    t0 = time.monotonic()
+    indexjob._remove_tmp(dest, gone)
+    assert tmp.exists() and time.monotonic() - t0 < 2
+
+
+def test_of_two_jobs_that_start_together_only_the_one_left_in_the_record_runs(tmp_path, monkeypatch):
+    """2 つの仕事が、ほとんど同時に始まると、どちらも「ほかの仕事は走っていない」と見てから「始めた」と書く。
+    後から書いたほうが様子に残るので、先に書いたほうは、読み直して身を引く(様子に残ったほうだけが、索引の
+    ロックを取りに行く)。"""
+    import os
+    cf = tmp_path / ".cf"
+    cf.mkdir()
+    state = indexjob.state_path(cf)
+    read = lambda: indexjob._read_raw(cf)                  # noqa: E731
+    mine = {"id": "first", "action": "update", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+            "started": indexjob._now(), "state": "running"}
+    other = {**mine, "id": "second"}
+    real_sleep = time.sleep
+
+    def later_writer(seconds):                             # 自分が書いてから読み直すまでの間に、もう 1 つが書く
+        if (read() or {}).get("id") == "first":
+            indexjob._write(state, other)
+        real_sleep(0)
+
+    monkeypatch.setattr(indexjob.time, "sleep", later_writer)
+    assert indexjob._claim(state, read, "first", mine) is False
+    assert json.loads(state.read_text(encoding="utf-8")) == other       # 残ったほうの様子には、触れない
+    monkeypatch.setattr(indexjob.time, "sleep", lambda s: real_sleep(0))
+    assert indexjob._claim(state, read, "second", other) is True        # 残ったほうは、進む
+    # 走らせる側は、身を引いたら、何も流さず、結果も書かない
+    monkeypatch.setattr(indexjob, "_claim", lambda *a: False)
+    assert indexjob._run(state, "first", "update", json.dumps([["index", "--bogus"]])) == 3
+    assert json.loads(state.read_text(encoding="utf-8")) == other
+
+
+def test_a_job_that_gave_way_to_one_that_already_finished_reports_busy_at_once(tmp_path):
+    """始めようとしたときに走っていた仕事が、こちらが身を引いた直後に終わると、様子には、その仕事の「終わった」
+    だけが残る。待ち切ってから、相手のログの終わりを「失敗のわけ」にせず、すぐ「ほかのものが走っていた」と返す。"""
+    import pytest
+    before = {"id": "older", "state": "done", "result": "ok"}
+    read = lambda: before                                  # noqa: E731
+    assert indexjob._before_start(read, "mine") == "older"
+    t0 = time.monotonic()
+    assert indexjob._await_start(read, "mine", 0.3, "older") is False   # 前からある記録は、相手ではない(待つ)
+    assert time.monotonic() - t0 >= 0.25
+    finished = {"id": "theirs", "state": "done", "result": "ok"}        # 始める前には無かった仕事が、もう終わっている
+    t0 = time.monotonic()
+    with pytest.raises(indexjob.JobBusy):
+        indexjob._await_start(lambda: finished, "mine", 20, "older")
+    assert time.monotonic() - t0 < 1
+    assert indexjob._await_start(lambda: {"id": "mine", "state": "running"}, "mine", 20, "older") is True
+    # 読めなかった(置き換えの最中)ときは、読み直してから決める
+    answers = [None, None, before]
+    assert indexjob._before_start(lambda: answers.pop(0), "mine") == "older"

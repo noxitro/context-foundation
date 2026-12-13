@@ -766,7 +766,7 @@ def test_open_refuses_dotdot_and_absolute_rows_put_into_the_index(tmp_path, corp
         stop(ui)
 
 
-def test_a_vanished_index_is_503_with_json(tmp_path, corpus_copy):
+def test_a_broken_index_is_503_with_json_and_a_vanished_one_goes_back_to_no_index(tmp_path, corpus_copy):
     from context_foundation.indexer import build_index
     ws = tmp_path / "ws"
     cfg = load_config(write_config(ws, corpus=corpus_copy))
@@ -774,10 +774,8 @@ def test_a_vanished_index_is_503_with_json(tmp_path, corpus_copy):
     ui = start(load_config(find_config(None, start=ws)), warm=False)
     try:
         assert api(ui, "/api/status")[0] == 200
-        moved = cfg.index_path.with_name("moved.db")
-        os.replace(cfg.index_path, moved)
-        # 読み込み済みの中身を捨てさせる(索引を作り直したときと同じく、次に読むときに見直す)
-        os.utime(moved)
+        # 壊れた索引(中身が替わると、読み込み済みのものは捨てて、次に読むときに見直す)
+        cfg.index_path.write_bytes(b"this is not sqlite" * 100)
         for path in ("/api/status", "/api/search?q=buffer&mode=keyword"):
             status, r = api(ui, path)
             assert status == 503 and r["error"]["code"] == "no_index" and r["error"]["message"], path
@@ -785,10 +783,13 @@ def test_a_vanished_index_is_503_with_json(tmp_path, corpus_copy):
         status, r = post_open(ui, {"source": "engine", "path": "Core/JobScheduler.cpp", "line": 1})
         assert (status, r["error"]["code"]) == (503, "no_index")
         assert not _mentions_path(r, tmp_path), r
-        # 壊れた索引も同じ
-        cfg.index_path.write_bytes(b"this is not sqlite" * 100)
+        # 索引のファイルが消えた(消した・名前を変えた)ら、索引がまだ無い形に戻る(0.8.1 から。0.8.0 までは 503 の
+        # ままで、画面からは直せなかった)。検索は、索引がまだ無いときの断り方になる
+        os.replace(cfg.index_path, cfg.index_path.with_name("moved.db"))
         status, r = api(ui, "/api/status")
-        assert status == 503 and r["error"]["code"] == "no_index"
+        assert status == 200 and r["no_index"] is True and r["config"] is None
+        status, r = api(ui, "/api/search?q=buffer&mode=keyword")
+        assert (status, r["error"]["code"]) == (409, "no_index_yet")
         assert not _mentions_path(r, tmp_path), r
     finally:
         stop(ui)
@@ -1443,3 +1444,237 @@ def test_ui_workspace_uses_the_index_when_there_is_one(indexed_workspace, tmp_pa
         if p.poll() is None:
             p.kill()
         p.communicate()
+
+
+def _capture_jobs(monkeypatch):
+    """索引づくりを始めるところを差し替えて、渡されたコマンドを集める。"""
+    from context_foundation import indexjob
+    seen: list = []
+
+    def fake_start(cf_dir, action, commands):
+        seen.append((action, commands))
+        return {"id": "j", "state": "running", "action": action}
+
+    monkeypatch.setattr(indexjob, "start", fake_start)
+    return seen
+
+
+def test_a_folder_named_tilde_is_the_folder_in_the_workspace_not_the_home_folder(tmp_path, monkeypatch):
+    """索引づくりの CLI と設定は、~ で始まるフォルダを家のフォルダに読み替える。画面は、作業フォルダの直下の名前を
+    出して確かめるので、~ で始まる名前は、読み替えられない形(./~…)で出し、欄に打たれた ~ は、作業フォルダの中の
+    場所として(絶対パスで)渡す。"""
+    ws = tmp_path / "ws"
+    for name in ("~", "~backup", "src"):
+        (ws / name).mkdir(parents=True)
+    seen = _capture_jobs(monkeypatch)
+    server = start_empty(ws)
+    try:
+        assert [i["path"] for i in api(server, "/api/settings")[1]["folders"]["items"]] == ["src", "./~", "./~backup"]
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["./~", "./~backup", "src"]})
+        assert status == 200 and body["started"] is True
+        assert seen == [("create", [["index", "--workspace", str(ws), "./~", "./~backup", "src"]])]
+        # 欄に ~ と打ったものも、作業フォルダの中の場所(家のフォルダではない)
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["~", "src"]})
+        assert status == 200 and seen[-1] == ("create", [["index", "--workspace", str(ws), str(ws / "~"), "src"]])
+        assert [a["root"] for a in body["plan"]["add"]] == ["~", "src"]          # 画面には、打った名前のまま
+        # 作業フォルダに無い ~ の名前は、家のフォルダに読み替えずに断る
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["~/nowhere"]})
+        assert status == 400 and body["error"]["code"] == "bad_folder"
+    finally:
+        stop(server)
+
+
+def test_a_tilde_folder_stays_in_the_workspace_through_the_stored_settings(tmp_path):
+    """~ という名前のフォルダを source にした設定は、索引に保存して読み直しても、作業フォルダの中を指す
+    (0.8.0 までは、相対パス ~ と書き、読むときに家のフォルダに読み替えていた)。"""
+    from context_foundation.config import _config_from_data, config_data, new_config, source_root, typed_path
+    ws = tmp_path / "ws"
+    for name in ("~", "~old", "src"):
+        (ws / name).mkdir(parents=True)
+    for given in (["./~", "./~old", "src"], [str(ws / "~"), str(ws / "~old"), "src"]):
+        cfg = new_config(ws, given)
+        assert [s.root for s in cfg.sources] == [ws.resolve() / "~", ws.resolve() / "~old", ws.resolve() / "src"]
+        stored = config_data(cfg)
+        assert [s["root"] for s in stored["source"]] == ["./~", "./~old", "src"]
+        again = _config_from_data(stored, cfg.config_path)
+        assert [s.root for s in again.sources] == [s.root for s in cfg.sources]
+    assert source_root(ws / "~", ws) == "./~" and source_root(ws / "src", ws) == "src"
+    # ~ から書いたものは、今までどおり家のフォルダ
+    assert typed_path("~") == Path.home() and typed_path("~/x") == Path.home() / "x"
+    assert typed_path("./~") == Path("~") and not typed_path("./~").is_absolute()
+
+
+def test_index_requests_with_an_odd_dry_run_or_folder_name_are_refused_not_started(ui, indexed_workspace, monkeypatch):
+    seen = _capture_jobs(monkeypatch)
+    for dry in ("yes", 1, None, [True]):                  # 真偽でない dry_run を、偽として読んで始めない
+        status, body = post_json(ui, "/api/index", {"action": "update", "dry_run": dry})
+        assert status == 400 and body["error"]["code"] == "bad_request", dry
+    for name in ("src::$DATA", "a\x7fb", "con:"):          # パスとして読めない名前でも、500 にしない
+        status, body = post_json(ui, "/api/index", {"action": "folders", "folders": [name], "dry_run": True})
+        assert status == 400 and body["error"]["code"] in ("bad_folder", "bad_request"), (name, status, body)
+    assert seen == []
+
+
+def test_rebuilding_is_allowed_when_the_index_cannot_be_read(ui, monkeypatch):
+    """索引を読めないとき、画面は「すべて作り直す」を案内する。その操作は断らない(ほかの操作は、読めないと断る)。"""
+    from context_foundation.webui import ApiError
+    seen = _capture_jobs(monkeypatch)
+
+    def broken():
+        raise ApiError(503, "no_index", "索引を読めません")
+
+    monkeypatch.setattr(ui.state, "status", broken)
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 503 and body["error"]["code"] == "no_index" and seen == []
+    status, body = post_json(ui, "/api/index", {"action": "rebuild"})
+    assert status == 200 and body["started"] is True
+    assert [a for a, _ in seen] == ["rebuild"] and seen[0][1][0][-1] == "--full"
+
+
+def test_a_job_started_from_another_page_is_busy_and_reasons_hide_paths(ui, monkeypatch):
+    from context_foundation import indexjob
+
+    def busy(*a, **k):
+        raise indexjob.JobBusy("ほかの画面から始めたものが、もう走っています")
+
+    monkeypatch.setattr(indexjob, "start", busy)
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 409 and body["error"]["code"] == "busy"
+    # 始めた答えに入る失敗のわけからも、絶対パスを伏せる
+    failed = {"id": "j", "state": "done", "result": "failed", "message": r"cannot read D:\work\secret-project\.cf\index.db"}
+    monkeypatch.setattr(indexjob, "start", lambda *a, **k: dict(failed))
+    status, body = post_json(ui, "/api/index", {"action": "update"})
+    assert status == 200 and "secret-project" not in json.dumps(body) and "<path>" in body["job"]["message"]
+
+
+def test_the_editor_is_not_given_the_secrets_of_this_page(monkeypatch):
+    import subprocess as sp
+
+    from context_foundation import webui
+    seen: dict = {}
+    monkeypatch.setattr(sp, "Popen", lambda argv, **kw: seen.update(kw))
+    for name in ("CF_UI_TOKEN", "CF_UI_HANDOVER", "CF_UI_RESTARTED", "CF_UI_KIND", "cf_ui_bare"):
+        monkeypatch.setenv(name, "secret-value")
+    monkeypatch.setenv("CF_HOME", "kept")
+    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
+    webui.launch_detached(["code", "--goto", "a.py:1"])
+    env = seen["env"]
+    assert not [k for k in env if k.upper().startswith("CF_UI_")] and "ELECTRON_RUN_AS_NODE" not in env
+    assert env["CF_HOME"] == "kept" and "secret-value" not in env.values()
+
+
+def test_a_page_restarted_after_setup_keeps_its_folder_when_there_is_no_index(tmp_path):
+    """用意の前の画面を、索引の無いフォルダで開いていた。用意が済んで起こし直されても、同じフォルダで続ける
+    (0.8.0 までは、索引が無いと言って 3 で終わり、開いていた画面が閉じた)。"""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    handover = tmp_path / "handover.json"
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open"], cwd=ws, env=ENV,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 3 and r.stdout == ""            # 起こし直しでなければ、今までどおり
+    env = dict(ENV, CF_UI_RESTARTED="1", CF_UI_HANDOVER=str(handover), CF_UI_TOKEN="t" * 43)
+    p = subprocess.Popen([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", "--idle-minutes", "0"],
+                         cwd=ws, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        deadline = time.monotonic() + 60
+        port = None
+        while port is None and time.monotonic() < deadline and p.poll() is None:
+            try:                                           # 作られてから中が書かれるまでの間は、空のことがある
+                port = json.loads(handover.read_text(encoding="utf-8"))["port"]
+            except (OSError, ValueError, KeyError):
+                time.sleep(0.1)
+        assert port is not None
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", "/api/status", headers={"X-CF-Token": "t" * 43})
+        st = json.loads(conn.getresponse().read())
+        conn.close()
+        assert st["no_index"] is True and Path(st["workspace"]["path"]) == ws.resolve()
+        assert not (ws / ".cf").exists()                   # 開いただけでは、何も作らない
+    finally:
+        p.kill()
+        p.communicate()
+
+
+def test_ui_with_an_index_whose_settings_cannot_be_read_exits_like_a_missing_index(tmp_path):
+    """索引に持たせた設定を読めない(索引が壊れている)ときは、索引を読めないときの 3(拡張が、作り直しを案内する)。"""
+    ws = tmp_path / "ws"
+    (ws / ".cf").mkdir(parents=True)
+    (ws / ".cf" / "index.db").write_bytes(b"this is not an index")
+    for args in ((), ("--workspace", str(ws))):
+        r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", *args], cwd=ws,
+                           env=ENV, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        assert r.returncode == 3 and r.stdout == "" and "Traceback" not in r.stderr, (args, r.stderr)
+
+
+def test_an_index_that_holds_its_own_settings_and_cannot_be_read_is_not_sent_to_a_doomed_rebuild(tmp_path, monkeypatch):
+    """設定も索引の中にある形(既定)で、索引が読めなくなったとき: 「すべて作り直す」は、CLI が設定を読めずに終わる
+    ので、始める前に断る。索引のファイルを消すか名前を変えると、開いたままの画面が、索引がまだ無い形に戻り、
+    そこから作り直せる。"""
+    from context_foundation import indexjob
+    from context_foundation.webui import ApiError
+    ws = tmp_path / "ws"
+    (ws / "src").mkdir(parents=True)
+    (ws / "src" / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    env = dict(ENV, CF_HOME=str(tmp_path / "home"), CF_AUTO_INDEX="0")
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "index", "--workspace", str(ws), "src"],
+                       env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+    assert r.returncode == 0, r.stderr
+    index = ws / ".cf" / "index.db"
+    state = UiState(load_config(index), editor=None)
+    assert state.status()["no_index"] is False
+    started: list = []
+    monkeypatch.setattr(indexjob, "start", lambda cf, action, commands, **kw: started.append(commands) or {"id": "j"})
+    index.write_bytes(b"this is not a database")
+    for path in (index.with_name("index.db-wal"), index.with_name("index.db-shm")):
+        path.unlink(missing_ok=True)
+    with pytest.raises(ApiError) as e:
+        state.status()
+    assert e.value.status == 503 and e.value.code == "no_index"
+    with pytest.raises(ApiError) as e:
+        state.start_index({"action": "rebuild"})
+    assert e.value.status == 409 and e.value.code == "index_unreadable" and started == []
+    assert "index.db" in e.value.message
+    # 名前を変えると、索引がまだ無い形に戻る(サーバーは、そのまま)
+    index.rename(index.with_name("index.db.broken"))
+    st = state.status()
+    assert st["no_index"] is True and st["config"] is None
+    assert state.settings()["no_index"] is True
+    out = state.start_index({"action": "create", "folders": ["src"]})
+    assert out["started"] is True and started == [[["index", "--workspace", str(ws), "src"]]]
+
+
+def test_a_missing_index_under_a_settings_file_stays_rebuildable(tmp_path, monkeypatch):
+    """設定ファイル(config.toml)の形では、索引が読めなくても、設定は残っている。「すべて作り直す」を、そのまま
+    通す。索引のファイルが消えれば、索引がまだ無い形に戻り、設定ファイルの検索するフォルダで作れる。"""
+    from context_foundation import indexjob
+    ws = tmp_path / "ws"
+    (ws / "src").mkdir(parents=True)
+    (ws / "src" / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (ws / ".cf").mkdir()
+    config = ws / ".cf" / "config.toml"
+    config.write_text('[[source]]\nid = "src"\nroot = "src"\n', encoding="utf-8")
+    env = dict(ENV, CF_HOME=str(tmp_path / "home"), CF_AUTO_INDEX="0")
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "index", "--config", str(config)],
+                       env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+    assert r.returncode == 0, r.stderr
+    cfg = load_config(config)
+    state = UiState(cfg, editor=None)
+    assert state.status()["no_index"] is False
+    Path(cfg.index_path).write_bytes(b"this is not a database")
+    assert state.release() is False and state.cfg is not None
+    started: list = []
+    monkeypatch.setattr(indexjob, "start", lambda cf, action, commands, **kw: started.append(commands) or {"id": "j"})
+    assert state.start_index({"action": "rebuild"})["started"] is True
+    assert started == [[["index", "--config", str(cfg.config_path), "--full"]]]
+    # CF_CONFIG で設定を指しているときは、索引のファイルが消えても、索引がまだ無い形に戻らない(画面から作る
+    # コマンドは --workspace で、CF_CONFIG と同時には使えない)
+    aside = Path(cfg.index_path).with_name("aside.db")
+    os.replace(cfg.index_path, aside)
+    monkeypatch.setenv("CF_CONFIG", str(config))
+    assert state.release() is False and state.cfg is not None
+    monkeypatch.delenv("CF_CONFIG")
+    os.replace(aside, cfg.index_path)
+    Path(cfg.index_path).unlink()
+    assert state.status()["no_index"] is True and state.cfg is None
+    assert state.start_index({"action": "create"})["started"] is True
+    assert started[-1] == [["index", "--config", str(cfg.config_path)]]

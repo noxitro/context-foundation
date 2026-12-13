@@ -52,6 +52,7 @@ GET /<name>(app.css・app.js など)
 GET /api/*・POST /api/*
   ヘッダー X-CF-Token: <token> が要る(無い・違う → 403 {"error": {"code": "forbidden"}})
   索引が消えた・壊れた → 503 {"error": {"code": "no_index"}}(status・search・open のどれも)
+  (作業フォルダの .cf の設定で開いていて、索引のファイルが消えたときは、下の「索引がまだ無い」形に戻る。0.8.1 から)
   索引がまだ無い作業フォルダで開いたとき(`ui --workspace`。0.7.4 から): status と settings は "no_index": true で
   答える(index と config は null、modes は空)。search と open は 409 no_index_yet。索引ができたら、次の問い合わせ
   から、その索引を使う(開き直さなくてよい)
@@ -192,6 +193,7 @@ POST /api/index  (Content-Type: application/json、本文は 32 KB まで。0.7.
       plan は {"keep": [{"id", "root"}], "add": [...], "remove": [...]}(create は add だけ。update と rebuild は空)
   400 bad_request(action や folders の形)・bad_folder(無いフォルダ、ほかの source の中、など)、
   409 busy(索引を書き直しているものがある)・no_index_yet・has_index・snapshot(保存用の索引は書き直さない)・
+  index_unreadable(読めない索引で、設定も索引の中にある。作り直せない。index.db を消せば、作る形に戻る)・
       config_error(設定を読めない・書き換えられない)、500 job_failed(始められなかった)
 
 POST /api/index/stop  (本文は {}。受ける条件は /api/index と同じ。0.7.4 から)
@@ -208,7 +210,8 @@ POST /api/setup  (本文は {} か {"gpu": true | false}。受ける条件は /a
                                                  用意の前の画面を起こし、その画面が頼みを読んで用意を始める
                                                  (頼みは、頼んだ画面の見張り役だけが拾う。10 分で捨てる)
   400 bad_request(gpu の形、GPU 用が使えない OS)、
-  409 busy(用意か索引づくりが走っている)・not_managed(隣の .venv や CF_PYTHON の環境。入口の見張りが無い)、
+  409 setup_busy(用意が走っている)・busy(索引づくりが走っている)・restarting(用意が済んで、サーバーが入れ替わる
+  ところ)・not_managed(隣の .venv や CF_PYTHON の環境。入口の見張りが無い)、
   500 job_failed(始められなかった)
 
 POST /api/model  (本文は 32 KB まで。受ける条件は /api/index と同じ。0.7.5 から)
@@ -281,8 +284,8 @@ BIND_RETRY_SECONDS = 10.0       # 起こし直したとき、前のサーバー�
 DEFAULT_MAX_QUERY_BYTES = 8192  # mcp_server.MAX_QUERY_BYTES と同じ(用意の前は、そちらを読めない)
 MAX_FOLDERS = 64            # /api/index の folders の数の上限
 MAX_FOLDER_CHARS = 8000     # folders の字数の合計の上限(子に引数で渡すので、コマンド行の長さの内に収める)
-MAX_FOLDER_CHOICES = 40     # 設定の表示に並べる、作業フォルダの直下のフォルダの数(拡張の lib.mjs と同じ)
-# フォルダ選びの候補に出さない名前(小文字で比べる。拡張の lib.mjs の SKIP_DIRS と同じ)
+MAX_FOLDER_CHOICES = 40     # 設定の表示に並べる、作業フォルダの直下のフォルダの数
+# フォルダ選びの候補に出さない名前(小文字で比べる)
 SKIP_DIRS = frozenset((
     ".git", ".svn", ".hg", ".p4", ".vs", ".vscode", ".idea", ".cf", ".index", ".cache", ".venv", "venv",
     "__pycache__", "node_modules", "build", "out", "bin", "obj", "dist", "target", "intermediate", "binaries",
@@ -313,9 +316,8 @@ def _setup_info(kind: str) -> dict | None:
     """用意の様子(setupjob.info)。失敗のわけの文からは、絶対パスを伏せる。"""
     from .setupjob import info
     out = info(kind)
-    job = out.get("job") if out else None
-    if job and job.get("message"):
-        out["job"] = dict(job, message=_hide_paths(str(job["message"])))
+    if out and out.get("job"):
+        out["job"] = _hide_job(out["job"])
     return out
 
 
@@ -330,7 +332,7 @@ def _setup_gpu(body: object, info: dict | None) -> bool | None:
         raise ApiError(400, "bad_request", "GPU 用のパッケージ(onnxruntime-directml)は、Windows にしかありません")
     job = info.get("job")
     if job and job.get("state") == "running":
-        raise ApiError(409, "busy", "いま、用意が動いています。終わってから始めてください")
+        raise ApiError(409, "setup_busy", "いま、用意が動いています。終わってから始めてください")
     return gpu
 
 
@@ -419,6 +421,8 @@ def launch_detached(argv: list[str]) -> None:
     """argv をシェルを通さずに起動し、待たない。標準入出力はつながない。"""
     env = dict(os.environ)
     env.pop("ELECTRON_RUN_AS_NODE", None)             # 残っていると、Code.exe が画面を出さずに node として動く
+    for name in [k for k in env if k.upper().startswith("CF_UI_")]:
+        del env[name]                                 # この画面の合言葉・引き継ぎの印を、開いたエディターに渡さない
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "close_fds": True, "env": env, "shell": False}
     if os.name == "nt":
@@ -459,13 +463,25 @@ def _hide_paths(text: str) -> str:
     return _ABS_PATH.sub("<path>", text)
 
 
+UNREADABLE_TEXT = ("この索引は読めず、検索するフォルダの設定も索引の中にあるので、作り直せません。.cf フォルダの "
+                   "index.db を消すか、別の名前に変えると、この画面の「設定」から作り直せます(フォルダは選び直します)")
+
+
 def _no_index(e: Exception) -> ApiError:
     # 応答の本文には、例外の文の絶対パス(索引のファイルの場所)を伏せて入れる(原因の手がかりは残す)。
     # 伏せない詳しい文は、標準エラー(拡張から起こしたときは .cf/context-search.log)にだけ書く
     detail = (str(e).splitlines() or [""])[0] or type(e).__name__
     sys.stderr.write(f"検索の画面のサーバー: 索引を読めません: {type(e).__name__}: {detail[:500]}\n")
     return ApiError(503, "no_index", f"索引を読めません: {_hide_paths(detail)[:300]}"
-                    "(設定の表示の「すべて作り直す」か `ctxf index` で作り直すと直ることがあります。詳しい文は標準エラーにあります)")
+                    "(索引のファイル(.cf フォルダの index.db)を消すか、別の名前に変えると、設定の表示から作り直せます。"
+                    "CF_CONFIG で索引を指しているときは、ターミナルで作り直してください。詳しい文は標準エラーにあります)")
+
+
+def _hide_job(job: dict | None) -> dict | None:
+    """ジョブの様子の、失敗のわけの文から、絶対パスを伏せる。"""
+    if job and job.get("message"):
+        return dict(job, message=_hide_paths(str(job["message"])))
+    return job
 
 
 class _index_errors:
@@ -574,8 +590,32 @@ class UiState:
         self.start_warm_up()
         return True
 
+    def release(self) -> bool:
+        """使っていた索引のファイルが消えていたら、索引がまだ無い状態に戻る(戻ったら True)。読めなくなった索引を、
+        消すか別の名前に変えれば、開いたままの画面から作り直せる(0.8.0 までは、サーバーを止めるまで 503 のまま。
+        設定の表示も 503 なので、ボタンが出ず、画面からは直せなかった)。
+        戻るのは、作業フォルダの .cf にある設定(索引の中に持つ形と、config.toml)だけ(索引がまだ無い作業フォルダで
+        開いたときと同じ形。config.toml は残っているので、その検索するフォルダで作れる。preset)。CF_CONFIG で
+        設定を指しているときは、戻らない(画面から作るコマンドは --workspace で、CF_CONFIG と同時には使えない)。"""
+        cfg = self.cfg
+        if cfg is None or os.environ.get("CF_CONFIG"):
+            return False
+        home = self.workspace / CONFIG_DIR_NAME
+        if (Path(cfg.config_path) not in (home / INDEX_FILE_NAME, home / CONFIG_FILE_NAME)
+                or os.path.lexists(cfg.index_path)):
+            return False
+        with self.lock:
+            if self.cfg is not cfg:
+                return False
+            self.cfg = self.keyword_searcher = self.searcher = None
+            self.embedding, self.embedding_reason = "unavailable", None
+            self.cfg_stamp = self.warm_sig = None
+        return True
+
     def adopt(self) -> bool:
-        """索引がまだ無い状態で開いたとき、できた索引を使い始める(使い始めたら True)。あるときは何もしない。"""
+        """索引がまだ無い状態で開いたとき、できた索引を使い始める(使い始めたら True)。あるときは何もしない
+        (使っていた索引のファイルが消えていたら、先に、索引がまだ無い状態に戻る。release)。"""
+        self.release()
         if self.cfg is not None:
             return False
         from .config import load_config
@@ -628,6 +668,15 @@ class UiState:
     def _index_path(self) -> Path:
         return Path(self.keyword_searcher.index_path) if self.keyword_searcher is not None \
             else self.cf_dir / INDEX_FILE_NAME
+
+    def _building_index_path(self) -> Path:
+        """作っている索引の場所(止めるときに、途中のファイルを探す)。索引がまだ無く、設定ファイルが別の名前を
+        指しているときは、そこ。"""
+        if self.keyword_searcher is None:
+            preset, _ = self.preset()
+            if preset is not None:
+                return Path(preset.index_path)
+        return self._index_path()
 
     # 索引が読めることを、起動の前に確かめる(読めなければ IndexError_)。索引がまだ無いときは、確かめるものが無い
     def check_index(self) -> None:
@@ -720,8 +769,7 @@ class UiState:
         else:
             where = cfg if cfg is not None else SimpleNamespace(index_path=self._index_path(), cf_dir=self.cf_dir)
             build = read_build(where, au)
-        if job and job.get("message"):
-            job = dict(job, message=_hide_paths(str(job["message"])))
+        job = _hide_job(job)
         setup = _setup_info(self.kind)
         return {
             "runtime": True,
@@ -769,7 +817,7 @@ class UiState:
         self.refresh_config()
         self.retry_warm_up_if_index_changed()
         with self.lock, _index_errors():
-            st = self.searcher.status()
+            st = self.searcher.status(fallback=False)       # 画面は fallback_files を出さない(全走査を省く)
             info = self.searcher.index_info()
             embedding, reason = self.embedding, self.embedding_reason
             stats = st.get("stats") or {}
@@ -813,7 +861,7 @@ class UiState:
         whole は、作業フォルダ全体(.)が source か(直下にフォルダが無く、設定も無ければ true)。
         ほかの source の中にある source は出さない(親を選べば残る)。無くなった source は、選ばない。"""
         from .cli import _is_inside, _path_key
-        from .config import source_root
+        from .config import source_root, written_root
         try:
             names = sorted((e.name for e in os.scandir(self.workspace)
                             if not e.name.startswith(".") and e.name.lower() not in SKIP_DIRS and e.is_dir()),
@@ -822,7 +870,8 @@ class UiState:
             names = []
         omitted = max(0, len(names) - MAX_FOLDER_CHOICES)
         names = names[:MAX_FOLDER_CHOICES]
-        items = [{"path": n, "checked": cfg is None, "exists": True, "listed": True} for n in names]
+        # ~ で始まる名前は、設定に書く形(./~…)で出す(そのまま送り返されても、家のフォルダに読み替えられない)
+        items = [{"path": written_root(n), "checked": cfg is None, "exists": True, "listed": True} for n in names]
         key = lambda v: str(v).replace("/", "\\").rstrip("\\").lower()     # noqa: E731
         by_key = {key(i["path"]): i for i in items}
         whole = cfg is None and not names
@@ -979,9 +1028,19 @@ class UiState:
         for f in folders:
             q = Path(f)
             q = q if q.is_absolute() else self.workspace / q
-            if not q.is_dir():
+            try:
+                found = q.is_dir()
+            except (OSError, ValueError):            # パスとして読めない名前
+                found = False
+            if not found:
                 return f
         return None
+
+    def _literal(self, f: str) -> str:
+        """~ で始まる名前を、作業フォルダの中の名前として渡す(絶対パスにする)。索引づくりの CLI は、フォルダの
+        ~ を家のフォルダに読み替える。画面は、欄に打たれた名前も、作業フォルダから数えて確かめる(_missing_folder)
+        ので、0.8.0 までは、確かめたのと違う場所(家のフォルダ全体)が索引に入ることがあった。"""
+        return str(self.workspace / f) if f.startswith("~") else f
 
     def start_index(self, body: object) -> dict:
         """索引づくりを始める。本文は {"action": "create" | "update" | "rebuild" | "folders", "folders"?: [...],
@@ -989,12 +1048,14 @@ class UiState:
         {"started": true, "job": {...}} か、{"started": false, "result": "would_start" | "unchanged", "plan": {...}}。"""
         from .cli import _rewritten_config, _sources_plan
         from .config import ConfigError, load_config, source_root
-        from .indexjob import ACTIONS, JobError, start
+        from .indexjob import ACTIONS, JobBusy, JobError, start
         if not isinstance(body, dict) or body.get("action") not in ACTIONS:
             raise ApiError(400, "bad_request", "本文は {\"action\": \"create\" | \"update\" | \"rebuild\" | "
                                                "\"folders\", ...} の JSON です")
         action = body["action"]
-        dry = body.get("dry_run") is True
+        dry = body.get("dry_run", False)
+        if not isinstance(dry, bool):
+            raise ApiError(400, "bad_request", "dry_run は、true か false です")
         self.adopt()
         cfg = self.cfg
         plan: dict = {}
@@ -1013,12 +1074,22 @@ class UiState:
                 missing = self._missing_folder(folders)
                 if missing is not None:
                     raise ApiError(400, "bad_folder", f"フォルダがありません: {_hide_paths(missing)}")
-                commands = [["index", "--workspace", str(self.workspace), *folders]]
+                commands = [["index", "--workspace", str(self.workspace), *map(self._literal, folders)]]
                 plan = {"add": [{"id": "", "root": f} for f in folders]}
         else:
             if cfg is None:
                 raise ApiError(409, "no_index_yet", "索引がまだありません。先に作ってください")
-            if self.status()["index"].get("snapshot"):
+            try:
+                snapshot = bool(self.status()["index"].get("snapshot"))
+            except ApiError as e:
+                # 索引を読めないときも、すべて作り直すのは通す(読めない索引を直す手として、画面が案内している)。
+                # ただし、設定も索引の中にある形(既定)では、CLI も設定を読めずに終わるので、始める前に断る
+                if e.code != "no_index" or action != "rebuild":
+                    raise
+                if Path(cfg.config_path) == Path(cfg.index_path):
+                    raise ApiError(409, "index_unreadable", UNREADABLE_TEXT) from None
+                snapshot = False
+            if snapshot:
                 raise ApiError(409, "snapshot", "保存用の索引(スナップショット)は、この画面からは書き直せません")
             config = str(cfg.config_path)
             if action == "update":
@@ -1029,7 +1100,10 @@ class UiState:
                 folders = self._folders(body)
                 try:
                     fresh = load_config(cfg.config_path)
-                    made = _sources_plan(fresh, folders)
+                    try:
+                        made = _sources_plan(fresh, folders)
+                    except ValueError:               # パスとして読めない名前
+                        made = "フォルダの名前を読めません"
                     if isinstance(made, str):
                         raise ApiError(400, "bad_folder", _hide_paths(made))
                     keep, add, remove = made
@@ -1058,16 +1132,18 @@ class UiState:
                 raise ApiError(409, "busy", "いま、索引を書き直しているものがあります。終わってから始めてください")
             try:
                 job = start(self.cf_dir, action, commands)
+            except JobBusy:                          # 同じ作業フォルダの、ほかの画面から始めたものが走っている
+                raise ApiError(409, "busy", "いま、索引を書き直しているものがあります。終わってから始めてください") from None
             except JobError as e:
                 sys.stderr.write(f"検索の画面のサーバー: {e}\n")
                 raise ApiError(500, "job_failed", _hide_paths(str(e))[:300]) from None
-        return {"started": True, "job": job, "plan": plan}
+        return {"started": True, "job": _hide_job(job), "plan": plan}
 
     def stop_index(self) -> dict:
         """この画面から始めた索引づくりを止める。{"stopped": bool}(走っていなければ false)。"""
         from .indexjob import stop
         with self.job_lock:
-            return {"stopped": stop(self.cf_dir)}
+            return {"stopped": stop(self.cf_dir, self._building_index_path())}
 
     # ---- 用意(setup)とモデル(画面のボタンから。0.7.5 から)
     def start_setup(self, body: object) -> dict:
@@ -1293,8 +1369,8 @@ class BareState:
 
     def begin(self) -> None:
         """起動のとき: 用意のやり直しを頼まれていれば(頼みのファイル)、すぐ始める。"""
-        from .indexjob import JobError
-        from .setupjob import start, take_request, write_failed
+        from .indexjob import JobBusy, JobError
+        from .setupjob import read_job, start, take_request, write_failed
         want = take_request()
         if want is None:
             if self.reason == "requested":
@@ -1302,6 +1378,13 @@ class BareState:
             return
         try:
             self.watching = start(want["gpu"]).get("id")
+        except JobBusy:
+            # ほかの画面から始めた用意が、もう走っている。その様子には触れず(「失敗」と書かない)、それが終わるのを
+            # 待つ(hold はそのまま。書き直している最中の仮想環境で、起こし直さない)
+            job = read_job()
+            self.watching = (job or {}).get("id")
+            if self.watching is None:
+                self.hold = False
         except JobError as e:
             sys.stderr.write(f"検索の画面のサーバー: {e}\n")
             write_failed(want["gpu"], str(e))
@@ -1355,17 +1438,21 @@ class BareState:
 
     def start_setup(self, body: object) -> dict:
         """用意を始める。本文は {"gpu"?: true | false}。{"started": true, "job": {...}}。"""
-        from .indexjob import JobError
+        from .indexjob import JobBusy, JobError
         from .setupjob import start
         with self.job_lock:
             gpu = _setup_gpu(body, self._setup())
+            if self.poll():                          # 用意が済んだところ。すぐ、検索のサーバーに入れ替わる
+                raise ApiError(409, "restarting", "用意は済みました。画面が切り替わるまで、少し待ってください")
             try:
                 job = start(gpu)
+            except JobBusy:                          # ほかの画面から始めた用意が、ちょうど走り出した
+                raise ApiError(409, "setup_busy", "いま、用意が動いています。終わってから始めてください") from None
             except JobError as e:
                 sys.stderr.write(f"検索の画面のサーバー: {e}\n")
                 raise ApiError(500, "job_failed", _hide_paths(str(e))[:300]) from None
             self.watching = job.get("id")
-        return {"started": True, "job": job}
+        return {"started": True, "job": _hide_job(job)}
 
     def _not_set_up(self, *_args):
         raise ApiError(409, "not_set_up", "この PC の用意(setup)が済んでいません。設定の表示で用意をしてください")

@@ -14,6 +14,8 @@
   const DONE_MS = 8000;         // 終わった知らせを、進み具合の帯に出しておく時間
   const GRACE_MS = 30000;       // サーバーが入れ替わる間(用意の前後)、つながらなくても待つ時間
   const RETRY_MS = 700;         // その間、つなぎ直す間隔
+  const ERR_TRIES = 3;          // 状態を読めないとき、索引が替わるのを待たずに読み直す回数
+  const STOP_GUARD_MS = 600;    // 索引づくりを始めてから、「止める」を受けない時間(押し間違いを防ぐ)
   const INDEX_SENDS = ["create", "update", "rebuild", "folders", "stop"];
   const NARROW = "(max-width: 759.98px)";
   const RECENT_KEY = "cf.recent";
@@ -43,6 +45,13 @@
     settings: null,             // /api/settings の中身
     settingsErr: null,
     setSeq: 0,
+    statSeq: 0,                 // /api/status を頼んだ順
+    statApplied: 0,             // そのうち、画面に使った最後のもの(それより前に頼んだ答えは、後から届いても使わない)
+    statusErr: "",              // /api/status を読めないでいるときの、その誤りの文(読めたら、この文だけを消す)
+    errStamp: null,             // 読めないでいる間に見た、索引のファイルの印(替わったら、読み直す。まだ見ていなければ null)
+    errTries: 0,                // そのまま読み直した回数(ERR_TRIES まで)
+    started: false,             // 最初の状態を読んで、URL の質問などを始めた
+    startedAt: 0,               // 索引づくりを始めた時刻(直後の「止める」は、押し間違いとして受けない)
     done: null,                 // 終わった書き直しの知らせ { kind: "ok" | "info" | "warn", text }
     doneTimer: 0,
     edit: null,                 // フォルダ選び { mode: "create" | "folders", picked, whole, extra, typed, plan, note, err }
@@ -170,14 +179,23 @@
       .join("\u0001");
   }
 
+  // 送っている間は、押したボタンが押せなくなって、focus を失う(body に落ちる)。そのボタンを少しの間 覚えておき、
+  // 押せるようになった描き直しで返す(断られた後に、キーボードの位置が頭に戻らないように)
+  const LOST_FOCUS_MS = 15000;
+  const lostFocus = new WeakMap();
+
   function keepFocus(box, draw) {
     const a = document.activeElement;
-    const key = a && box.contains(a) ? focusKey(a) : "";
+    const lost = lostFocus.get(box);
+    lostFocus.delete(box);
+    let key = a && box.contains(a) ? focusKey(a) : "";
+    if (!key && lost && focusLost() && Date.now() - lost.at < LOST_FOCUS_MS) key = lost.key;
     draw();
     if (!key || !focusLost()) return;
     const again = Array.from(box.querySelectorAll("button, input, [tabindex]"))
       .find((n) => focusKey(n) === key && !n.disabled);
     if (again) again.focus({ preventScroll: true });
+    else lostFocus.set(box, { key, at: lost && lost.key === key ? lost.at : Date.now() });
   }
 
   // ---- 通信
@@ -257,16 +275,51 @@
   // ---- 状態(/api/status)
 
   async function loadStatus(first) {
+    const seq = ++S.statSeq;
     let st;
     try {
       st = await api("/api/status");
     } catch (e) {
-      handleFail(e);
+      if (seq < S.statApplied) return true;   // 後から頼んだものが、もう届いている。この誤りは古い
+      if (e.code === "network" || e.status === 403) {
+        handleFail(e);
+        return false;
+      }
+      // サーバーは動いている(索引を読めない、など)。わけを出して、見に行くのは続ける(直ったことに気づけるように。
+      // 0.8.0 までは、ここで見に行くのをやめ、索引を作り直しても、読み込み直すまで画面が変わらなかった)
+      const text = errorText(e);
+      const fresh = !S.statusErr;
+      if (S.err !== text) {
+        S.err = text;
+        renderNotes();
+        announce(text);
+      }
+      S.statusErr = text;
+      // 覚えた索引の印は、読めない間、持ち続ける(断られるたびに捨てると、断られてから次に見に行くまでの間に
+      // 索引が替わったのを、見落とす。ターミナルで作り直したときが、ちょうどそれに当たる)
+      if (fresh) {
+        S.errStamp = null;
+        S.errTries = 0;
+      }
+      // 設定の表示は、まだ読めていなければ、そこにもわけを出す(「読み込み中」のままにしない)
+      if (fresh && S.view === "settings") loadSettings();
+      schedulePoll();
       return false;
     }
+    // 後から頼んだものが先に届いていたら、古い答えで上書きしない(順に届いたものは、どちらも使う)
+    if (seq < S.statApplied) return true;
+    S.statApplied = seq;
     const wasDead = !!S.dead;
     if (S.dead) revive();
     S.failSince = 0;
+    if (S.statusErr) {
+      if (S.err === S.statusErr) S.err = null;     // ほかの誤り(問いが長い、など)は消さない
+      S.statusErr = "";
+    }
+    // 最初の状態を読めた(読めないまま待って、後から読めたときも)。URL の質問などを、ここで 1 度だけ始める
+    const starting = !S.started;
+    S.started = true;
+    if (starting) first = true;
     const prev = S.status;
     S.status = st;
     setupSources(st);
@@ -314,13 +367,27 @@
     if (wasDead && focusLost() && S.view === "search") focusQuery();
     if (S.view === "settings") {
       // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
-      if (first || replaced || flipped || swapped || mine || (was && !run) || !S.settings) loadSettings();
+      if (first || replaced || flipped || swapped || mine || (was && !run) || !S.settings || S.settingsErr) loadSettings();
       // ボタンを押せるか・止められるかが替わる。意味の検索の状態が替わる
       else if (!was !== !run || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
       else renderSetNow();
     }
     schedulePoll();
+    if (starting) startFromHash();
     return true;
+  }
+
+  // 最初の状態を読んだところで: 索引がまだ無ければ、作るところ(設定の表示)から始める。URL の質問で検索する
+  function startFromHash() {
+    const none = !!(S.status && S.status.no_index);
+    if (none && S.view === "search") setView("settings", { silent: true });
+    const q = hashQuery();
+    applyHashMode();
+    applyHashSources();
+    if (q && !none) {
+      $("q").value = q;
+      search(q, {});
+    }
   }
 
   // 索引を書き直しているもの。{ kind: "check"(自動の更新の確かめ)| "update"(自動の更新の書き直し)|
@@ -351,7 +418,14 @@
   function schedulePoll() {
     clearTimeout(S.pollTimer);
     const st = S.status;
-    if (S.dead || !st) return;
+    if (S.dead) return;
+    if (S.statusErr) {
+      // 状態を読めない間は、軽い問い合わせで待つ(/api/status を引き続けると、サーバーが、使われていないと
+      // 気づけない)。索引のファイルが替わったら、読み直す(watch)
+      if (document.visibilityState !== "hidden") S.pollTimer = setTimeout(watch, WATCH_MS);
+      return;
+    }
+    if (!st) return;
     if (st.embedding.state === "loading" || isUpdating(st)) {
       S.pollTimer = setTimeout(() => loadStatus(false), POLL_MS);
     } else if (document.visibilityState !== "hidden") {
@@ -372,6 +446,17 @@
       return;
     }
     if (S.dead) return;
+    if (S.statusErr) {
+      // 状態を読めないでいる。索引のファイルが替わった(作り直した・置き直した)か、書き直しが走っていれば、読み直す
+      // はじめの数回は、そのまま読み直す(1 度きりの誤りなら、ここで直る)
+      const moved = S.errStamp !== null && act.index_stamp !== S.errStamp;
+      S.errStamp = act.index_stamp;
+      const again = S.errTries < ERR_TRIES;
+      if (again) S.errTries += 1;
+      if (moved || act.busy || again) loadStatus(false);
+      else schedulePoll();
+      return;
+    }
     if (act.busy || (S.status && (act.index_stamp !== S.status.index_stamp
       || (act.runtime === false) !== isBare(S.status)))) {
       loadStatus(false);
@@ -477,8 +562,8 @@
     }
     if (idx.snapshot) facts.append(document.createTextNode(t("factsSnapshot")));
     // 索引が無い間は、検索欄を使えない(空の状態が、設定の表示へ案内する)
-    $("q").disabled = none;
-    $("go").disabled = none;
+    $("q").disabled = none || !!S.dead;
+    $("go").disabled = none || !!S.dead;
     $("modes").parentElement.hidden = none;
     const emb = $("emb");
     emb.hidden = none && !S.dead;
@@ -561,7 +646,9 @@
     if (!o.silent) writeHash();
     if (settings) {
       renderSettings();
-      if (!S.dead) loadSettings();
+      // 最初の状態を読む前(#view=settings で開いたとき)は、読まない(状態を読んだところで、設定も読む。2 度は頼まない)。
+      // 状態を読めないでいるときは、読む(設定の表示に、わけを出す)
+      if (!S.dead && (S.status || S.statusErr)) loadSettings();
       if (o.focus) $("setv").focus({ preventScroll: true });
     } else if (o.focus) {
       focusQuery();
@@ -602,13 +689,6 @@
       { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
     if (n >= 1e9) return num(n / 1e9, 2) + "\u00a0GB";
     return num(n / 1e6, n >= 1e7 ? 0 : 1) + "\u00a0MB";
-  }
-
-  // コマンドの名前(訳させない)
-  function cmdCode(text) {
-    const c = el("code", null, text);
-    c.setAttribute("translate", "no");
-    return c;
   }
 
   // 実行先の名前(onnxruntime の DmlExecutionProvider など)を、短い呼び名にする
@@ -757,6 +837,13 @@
     else if (focusLost()) $("setv").focus({ preventScroll: true });
   }
 
+  // ログから取った行(訳させない)
+  function logLine(text) {
+    const p = para("led-sub", text);
+    p.setAttribute("translate", "no");
+    return p;
+  }
+
   // 前の索引づくり(この画面から始めたもの)の終わり方
   function lastJobRow() {
     const job = S.status ? S.status.job : null;
@@ -768,8 +855,8 @@
     if (!failed) fill(line, "jobOk", { when, sec: job.seconds !== undefined && job.seconds !== null ? job.seconds : "?" });
     else fill(line, stopped ? "jobStopped" : "jobFailed", { when });
     const nodes = [failed ? flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent) : line];
-    // わけ(ログの終わりの行)は、サーバーの日本語の文。英語の画面には出さない
-    if (failed && !stopped && LANG === "ja" && job.message) nodes.push(para("led-sub", job.message));
+    // わけ(ログの終わりの行)。日本語のことが多いが、英語の画面にも出す(出さないと、手がかりが何も無い)
+    if (failed && !stopped && job.message) nodes.push(logLine(job.message));
     return ledRow("setLastJob", nodes);
   }
 
@@ -828,8 +915,7 @@
     }
     S.sending = "";
     if (fail) {
-      if (fail.code === "network") return goDead("gone");
-      if (fail.status === 403 && fail.code !== "not_from_page") return goDead("forbidden");
+      if (sendFailed(fail)) return false;
       const text = actErrorText(fail);
       if (ed) ed.err = text;
       else S.actErr = text;
@@ -840,12 +926,14 @@
     S.ask = "";
     if (r.started) {
       S.jobId = r.job && r.job.id ? r.job.id : "";
+      S.startedAt = Date.now();
       if (action !== "create") S.edit = null;       // 作っている間は、選んだフォルダをそのまま見せる
     } else if (ed) {
       ed.plan = null;
       ed.note = t("foldSame");
     }
     await loadStatus(false);
+    if (r.started) S.startedAt = Date.now();        // 「止める」が出るのは、ここ(状態を読んだ後)
     if (S.view === "settings") {
       renderSettings();
       if (r.started) focusAct("idx-stop");
@@ -861,8 +949,7 @@
       await post("/api/index/stop", {});
     } catch (e) {
       S.sending = "";
-      if (e.code === "network") return goDead("gone");
-      if (e.status === 403 && e.code !== "not_from_page") return goDead("forbidden");
+      if (sendFailed(e)) return;
       S.actErr = errorText(e);
       renderSettings();
       announce(S.actErr);
@@ -1032,8 +1119,7 @@
     S.sending = "";
     if (S.edit !== ed) return;
     if (fail) {
-      if (fail.code === "network") return goDead("gone");
-      if (fail.status === 403 && fail.code !== "not_from_page") return goDead("forbidden");
+      if (sendFailed(fail)) return;
       return editError(actErrorText(fail));
     }
     if (r.result === "unchanged") {
@@ -1409,7 +1495,7 @@
     if (!r.saved) {
       ed.notes = r.notes || [];
       renderSettings();
-      focusAct("model-yes");
+      focusAct("model-back");
       announce(t("modelWarn"));
       return;
     }
@@ -1477,7 +1563,7 @@
     const when = el("span", "num", formatTime(job.finished || job.started));
     const line = fill(el("p"), stopped ? "jobStopped" : "jobFailed", { when });
     const nodes = [flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent)];
-    if (!stopped && LANG === "ja" && job.message) nodes.push(para("led-sub", job.message));
+    if (!stopped && job.message) nodes.push(logLine(job.message));
     nodes.push(para("led-path", su.log || ""));
     return ledRow("setupLast", nodes);
   }
@@ -1600,7 +1686,11 @@
 
   function renderSettings() {
     const box = $("setv");
+    const a = document.activeElement;
+    const onStop = !!a && box.contains(a) && a.dataset.act === "idx-stop";
     keepFocus(box, () => drawSettings(box));
+    // 「止める」は、走っていたものが終わると消える。そこに focus があったら、次に押すもの(更新)へ移す(body に落とさない)
+    if (onStop && focusLost()) focusAct("idx-update");
   }
 
   function drawSettings(box) {
@@ -1683,7 +1773,7 @@
     if (st && off.length) {
       why.hidden = false;
       const state = st.embedding.state;
-      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.join("・") });
+      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.join(t("listSep")) });
       if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
       why.textContent = text;
     } else {
@@ -2775,7 +2865,7 @@
       S.ask = "rebuild";
       S.actErr = null;
       renderSettings();
-      focusAct("idx-rebuild-yes");
+      focusAct("idx-cancel");
     },
     "idx-rebuild-yes": () => startIndex("rebuild"),
     "idx-cancel": () => {
@@ -2783,7 +2873,8 @@
       renderSettings();
       focusAct("idx-rebuild");
     },
-    "idx-stop": () => stopIndex(),
+    // 始めた直後の「止める」は受けない(始めたボタンのあった所に出るので、続けて押すと止めてしまう)
+    "idx-stop": () => (Date.now() - S.startedAt < STOP_GUARD_MS ? undefined : stopIndex()),
     "fold-edit": () => {
       startEdit("folders", S.settings);
       renderSettings();
@@ -2809,7 +2900,7 @@
       S.ask = "swap";
       S.setup.err = null;
       renderSettings();
-      focusAct("setup-swap-yes");
+      focusAct("setup-cancel");
     },
     "setup-swap-yes": () => {
       const su = liveSetup(S.settings);
@@ -2843,7 +2934,7 @@
       S.ask = "forget";
       S.modelMsg = null;
       renderSettings();
-      focusAct("model-forget-yes");
+      focusAct("model-ask-cancel");
     },
     "model-forget-yes": () => forgetModel(),
     "model-ask-cancel": () => {
@@ -2927,6 +3018,11 @@
   function onKey(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const tgt = e.target instanceof Element ? e.target : null;
+    // 押しっぱなしの Enter で、ボタンを続けて押さない(描き直しで同じ所に出た、次のボタンまで押してしまう)
+    if (e.repeat && e.key === "Enter" && tgt && tgt.closest("button")) {
+      e.preventDefault();
+      return;
+    }
     const typing = isTextField(tgt);
     if (e.key === "Enter" && tgt && tgt.id === "pick-path") {
       e.preventDefault();
@@ -3035,7 +3131,7 @@
     window.addEventListener("resize", recentEdge, { passive: true });
     document.addEventListener("visibilitychange", () => {
       // 見えるようになったら、すぐに見に行く(隠れている間は、見に行かない)
-      if (document.visibilityState === "hidden" || S.dead || !S.status) return;
+      if (document.visibilityState === "hidden" || S.dead || (!S.status && !S.statusErr)) return;
       clearTimeout(S.pollTimer);
       watch();
     });
@@ -3046,7 +3142,7 @@
       const before = S.mode;
       applyHashMode();
       const sources = applyHashSources();
-      if (q && (q !== S.q || S.mode !== before || sources)) {
+      if (q && !S.dead && !(S.status && S.status.no_index) && (q !== S.q || S.mode !== before || sources)) {
         $("q").value = q;
         search(q, {});
       }
@@ -3062,19 +3158,7 @@
     } catch (e) {
       // iframe で focus を許されないときは、そのまま
     }
-    loadStatus(true).then((ok) => {
-      // 索引がまだ無ければ、作るところ(設定の表示)から始める
-      if (ok && S.status && S.status.no_index && S.view === "search") setView("settings", { silent: true });
-      const q = hashQuery();
-      if (ok) {
-        applyHashMode();
-        applyHashSources();
-      }
-      if (ok && q && !(S.status && S.status.no_index)) {
-        $("q").value = q;
-        search(q, {});
-      }
-    });
+    loadStatus(true);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);

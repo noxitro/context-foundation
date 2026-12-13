@@ -107,7 +107,7 @@ def serve(state):
     return SimpleNamespace(server=server, state=state, token=server.token, port=server.port)
 
 
-def test_the_module_imports_only_the_standard_library_at_the_top():
+def test_the_boot_line_starts_from_the_package_folder_alone():
     r = subprocess.run([sys.executable, "-I", "-c", setupjob.BOOT, setupjob.PKG_PARENT, "nope"],
                        capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert r.returncode == 2
@@ -241,7 +241,7 @@ def test_setup_starts_only_from_the_page_and_with_a_fixed_shape(fake, tmp_path, 
         assert post_json(ui, "/api/setup", {"gpu": True})[1]["error"]["code"] == "bad_request"
         assert post_json(ui, "/api/setup", {})[0] == 200 and started == [True, None]
         info["job"] = {"id": "j1", "state": "running"}
-        assert post_json(ui, "/api/setup", {})[1]["error"]["code"] == "busy"
+        assert post_json(ui, "/api/setup", {})[1]["error"]["code"] == "setup_busy"
         info["managed"] = False
         assert post_json(ui, "/api/setup", {})[1]["error"]["code"] == "not_managed"
     finally:
@@ -419,3 +419,58 @@ def test_a_model_folder_with_doubts_is_saved_only_after_yes(tmp_path, monkeypatc
         assert status == 200 and out["saved"] is True and len(saved) == 1
     finally:
         stop(ui)
+
+
+def test_setup_is_not_started_again_between_its_end_and_the_hand_over(fake, tmp_path, monkeypatch):
+    """用意が済んでから、検索のサーバーに入れ替わるまでの間に押されても、用意をもう一度は始めない。"""
+    started: list = []
+    monkeypatch.setattr(setupjob, "start", lambda gpu: started.append(gpu) or {"id": "j1", "state": "running"})
+    info = {"ready": True, "reason": "", "kind": "runtime", "managed": True, "gpu": False,
+            "gpu_supported": True, "home": str(fake), "python": None, "log": "", "job": None}
+    monkeypatch.setattr(webui, "_setup_info", lambda kind: dict(info))
+    state = BareState(tmp_path, "not_set_up")
+    monkeypatch.setattr(state, "poll", lambda: True)       # 用意は済んでいて、起こし直すところ
+    ui = serve(state)
+    try:
+        status, body = post_json(ui, "/api/setup", {})
+        assert status == 409 and body["error"]["code"] == "restarting" and started == []
+    finally:
+        stop(ui)
+
+
+def test_a_second_setup_steps_aside_and_leaves_the_running_one_alone(fake):
+    import os
+
+    from context_foundation.indexjob import JobBusy, _write
+    from context_foundation.sysinfo import process_start_id
+    setupjob.home().mkdir(parents=True, exist_ok=True)
+    running = {"id": "first", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+               "started": "2026-01-01T00:00:00+0000", "state": "running", "gpu": None}
+    _write(setupjob.state_path(), running)
+    setupjob.log_path().write_text("first setup's log\n", encoding="utf-8")
+    assert setupjob._run(setupjob.state_path(), "second", str(setupjob.launcher_path()), "[]") == 3
+    assert setupjob._launch(setupjob.state_path(), "second", str(setupjob.launcher_path()), "[]") == 0
+    with pytest.raises(JobBusy):
+        setupjob.start(None)
+    assert json.loads(setupjob.state_path().read_text(encoding="utf-8")) == running
+    assert setupjob.log_path().read_text(encoding="utf-8") == "first setup's log\n"
+
+
+def test_a_request_that_meets_a_running_setup_leaves_its_record_alone(fake, monkeypatch, tmp_path):
+    """用意の前の画面が、起動のときに頼みを拾ったが、ほかの画面から始めた用意が、もう走っていた。その用意の様子を
+    「失敗」で書き直さず、終わるのを待つ(書き直している最中の仮想環境で、起こし直さない)。"""
+    import os
+
+    from context_foundation import indexjob
+    from context_foundation.sysinfo import process_start_id
+    running = {"id": "theirs", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+               "started": indexjob._now(), "gpu": False, "state": "running"}
+    setupjob.home().mkdir(parents=True, exist_ok=True)
+    indexjob._write(setupjob.state_path(), running)
+    monkeypatch.setattr(setupjob, "take_request", lambda: {"gpu": True})
+    state = BareState(tmp_path, "requested")
+    assert state.hold is True
+    state.begin()
+    assert json.loads(setupjob.state_path().read_text(encoding="utf-8")) == running
+    assert state.hold is True and state.watching == "theirs"
+    assert state.poll() is False                           # 走っている間は、起こし直さない

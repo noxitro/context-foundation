@@ -29,7 +29,8 @@ import time
 import traceback
 from pathlib import Path
 
-from .indexjob import PKG_PARENT, JobError, _detached_kwargs, _exit_code, _neutral_cwd, _now, _settled, _write
+from .indexjob import (PKG_PARENT, JobError, _await_start, _before_start, _claim, _exit_code, _log_tail, _neutral_cwd,
+                       _now, _other_running, _settled, _spawn_detached, _write, _write_final)
 
 STATE_NAME = "context-setup.json"
 LOG_NAME = "context-setup.log"            # 0.7 までの拡張の /context-setup と同じ名前
@@ -113,17 +114,21 @@ def info(kind: str = "runtime") -> dict | None:
         return None
 
 
-def _read_raw() -> dict | None:
+def _read_state(path: Path) -> dict | None:
     try:
-        raw = json.loads(state_path().read_text(encoding="utf-8"))
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return raw if isinstance(raw, dict) else None
 
 
+def _read_raw() -> dict | None:
+    return _read_state(state_path())
+
+
 def read_progress(log: Path | None = None) -> dict:
     """用意のログから、今の段階を読む。{phase: "start" | "venv" | "packages" | "packaged" | "done"}。
-    行の形は、ctxf.py の _setup が書くもの(拡張の lib.mjs の parseSetupProgress と同じ読み方)。"""
+    行の形は、ctxf.py の _setup が書くもの。"""
     phase = "start"
     try:
         text = (log or log_path()).read_bytes()[-65536:].decode("utf-8", errors="replace")
@@ -164,15 +169,6 @@ def read_job() -> dict | None:
         return None
 
 
-def _log_tail(lines: int = 3, log: Path | None = None) -> str:
-    try:
-        text = (log or log_path()).read_bytes()[-4096:].decode("utf-8", errors="replace")
-    except OSError:
-        return ""
-    keep = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return " / ".join(keep[-lines:])[:MESSAGE_MAX_CHARS]
-
-
 def _in_runtime_venv() -> bool:
     """このプロセスが、用意が作る仮想環境の python で動いているか。"""
     try:
@@ -203,6 +199,7 @@ def start(gpu: bool | None, *, wait_seconds: float = START_WAIT_SECONDS) -> dict
     except OSError as e:
         raise JobError(f"利用者ごとの置き場を作れませんでした: {type(e).__name__}") from None
     job_id = secrets.token_hex(8)
+    seen = _before_start(_read_raw, job_id)
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE,
                 "cwd": _neutral_cwd(), "timeout": 60}
     if os.name == "nt":
@@ -214,13 +211,9 @@ def start(gpu: bool | None, *, wait_seconds: float = START_WAIT_SECONDS) -> dict
     if done.returncode != 0:
         detail = (done.stderr or b"").decode("utf-8", errors="replace").strip().splitlines()
         raise JobError("用意を起こせませんでした" + (f": {detail[-1][:200]}" if detail else ""))
-    deadline = time.monotonic() + wait_seconds
-    while time.monotonic() < deadline:
-        raw = _read_raw()
-        if raw and raw.get("id") == job_id:
-            return read_job() or {"id": job_id, "state": "running"}
-        time.sleep(0.1)
-    tail = _log_tail()
+    if _await_start(_read_raw, job_id, wait_seconds, seen):
+        return read_job() or {"id": job_id, "state": "running"}
+    tail = _log_tail(log_path())
     raise JobError("用意が始まりませんでした" + (f": {tail}" if tail else ""))
 
 
@@ -284,31 +277,26 @@ def take_request() -> dict | None:
 # ---- 子の側(取り次ぎと、走らせる側)
 
 def _launch(state: Path, job_id: str, entry: str, flags_json: str) -> int:
-    """取り次ぎ: 走らせる側を切り離して起こし、すぐ終わる。出力は context-setup.log(書き直す)。"""
+    """取り次ぎ: 走らせる側を切り離して起こし、すぐ終わる。出力は context-setup.log(書き直す)。
+    ほかの用意(別の画面から始めたもの)が走っていれば、起こさない(そのログを書き直さない)。"""
+    if _other_running(_read_state(state), job_id):
+        return 0
     argv = [sys.executable, "-I", "-X", "utf8", "-c", BOOT, PKG_PARENT, "run", str(state), job_id, entry, flags_json]
-    last: Exception | None = None
-    with open(state.parent / LOG_NAME, "wb") as log:
-        for extra in _detached_kwargs():
-            try:
-                subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, close_fds=True,
-                                 cwd=_neutral_cwd(), **extra)
-                return 0
-            except OSError as e:
-                last = e
-    sys.stderr.write(f"{type(last).__name__}: {last}\n")
-    return 1
+    return _spawn_detached(argv, state.parent / LOG_NAME)
 
 
 def _run(state: Path, job_id: str, entry: str, flags_json: str) -> int:
     """走らせる側: 始めたと書き、`ctxf.py setup` を流し、結果を書く。モデルの有無は確かめない(--no-model。
     画面は、起こし直した後に、設定の表示で自分で見る)。"""
     from .sysinfo import process_start_id
+    read = lambda: _read_state(state)                      # noqa: E731
     flags = [f for f in json.loads(flags_json) if f in FLAGS][:1]
     gpu = None if not flags else flags[0] == "--gpu"
     started, t0 = _now(), time.monotonic()
     base = {"id": job_id, "pid": os.getpid(), "start_id": process_start_id(os.getpid()), "started": started,
             "gpu": gpu}
-    _write(state, {**base, "state": "running"})
+    if not _claim(state, read, job_id, {**base, "state": "running"}):   # 別の画面から始めた用意が走っている。身を引く
+        return 3
     code = 1
     try:
         kw: dict = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
@@ -328,11 +316,8 @@ def _run(state: Path, job_id: str, entry: str, flags_json: str) -> int:
         final = {**base, "state": "done", "result": "ok" if code == 0 else "failed", "code": code,
                  "finished": _now(), "seconds": round(time.monotonic() - t0, 1)}
         if code:
-            final["message"] = _log_tail(lines=2, log=state.parent / LOG_NAME)
-        try:
-            _write(state, final)
-        except OSError:
-            pass
+            final["message"] = _log_tail(state.parent / LOG_NAME, lines=2)
+        _write_final(state, read, job_id, final)
     return code
 
 

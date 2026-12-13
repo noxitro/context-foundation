@@ -175,34 +175,6 @@ def test_config_option_prefers_the_cf_folder_of_a_workspace(tmp_path):
         find_config(str(tmp_path / "empty-folder-that-does-not-exist"))
 
 
-def test_start_dir_env_says_where_to_look_instead_of_the_current_folder(tmp_path, monkeypatch):
-    """Copilot の拡張は子を作業フォルダの外で動かし、セッションの作業フォルダを CF_START_DIR で渡す。
-    設定はそこから探し、今のフォルダ(上に別の .cf があることもある)からは探さない。"""
-    from context_foundation.config import START_DIR_ENV, find_config
-
-    session = tmp_path / "session" / "sub"
-    session.mkdir(parents=True)
-    (tmp_path / "session" / ".cf").mkdir()
-    (tmp_path / "session" / ".cf" / "index.db").write_bytes(b"")
-    plugin = tmp_path / "plugin"
-    (plugin / ".cf").mkdir(parents=True)
-    (plugin / ".cf" / "index.db").write_bytes(b"")
-    monkeypatch.delenv("CF_CONFIG", raising=False)
-    monkeypatch.chdir(plugin)
-    assert find_config() == (plugin / ".cf" / "index.db").resolve()        # 渡されなければ、今のフォルダから
-    monkeypatch.setenv(START_DIR_ENV, str(session))
-    assert find_config() == (tmp_path / "session" / ".cf" / "index.db").resolve()
-    nothing = tmp_path / "bare"
-    nothing.mkdir()
-    monkeypatch.setenv(START_DIR_ENV, str(nothing))
-    assert find_config() is None or not str(find_config()).startswith(str(plugin))
-    assert find_config(start=str(session)) == (tmp_path / "session" / ".cf" / "index.db").resolve()   # start が先
-    # 相対パスや無いフォルダは使わない(今のフォルダから探す)
-    for bad in ("session", str(tmp_path / "missing")):
-        monkeypatch.setenv(START_DIR_ENV, bad)
-        assert find_config() == (plugin / ".cf" / "index.db").resolve()
-
-
 def test_relative_model_and_cache_dirs_count_from_the_workspace(tmp_path, monkeypatch):
     """設定の [embedding] model_dir・cache_dir が相対なら、今のフォルダではなく設定の作業フォルダから数える
     (Copilot の拡張は子を別のフォルダで動かす)。作業フォルダで直に動かしたときの指す先は、これまでと同じ。

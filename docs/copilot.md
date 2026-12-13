@@ -530,10 +530,17 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
 - フォルダを変えるときは、先に `dry_run` で、足す・外す・残すフォルダを
   確かめます(書き換えません)。ほかのフォルダの中にあるフォルダ・無い
   フォルダは、CLI と同じ文で断ります
-- 画面からできないこと: 保存用の索引(スナップショット)の書き直しと、
-  壊れていて画面を開けない索引の作り直し(ターミナルの `ctxf index` で
-  行います。`/context-find` が、そのコマンドを知らせます)。`CF_CONFIG` で
-  設定を指していて索引がまだ無いときも、ターミナルで作ります
+- 画面からできないこと: 保存用の索引(スナップショット)の書き直し。
+  `CF_CONFIG` で設定を指していて索引がまだ無いときも、ターミナルで
+  作ります
+- 索引が読めなくなったとき(壊れた、など)は、索引のファイル(`.cf` の
+  `index.db`)を消すか、別の名前に変えます。画面は「索引を作る」に戻り
+  (開いたままでも、数秒で。0.8.1 から)、そこから作り直せます。画面を
+  開けないときは、`/context-find` が同じことを知らせます。設定も索引の
+  中にある形(既定)では、検索するフォルダを選び直します。設定ファイル
+  (`config.toml`)の形では、その検索するフォルダで作ります。`CF_CONFIG` で
+  設定を指しているときは、消してからターミナルで作ります(画面は、
+  戻りません)
 - canvas の中でボタンを押すところ(CLI の別の窓、アプリのパネル)は、
   まだ見ていません【未確認】。手元のブラウザーでは、ひととおり動かしました
   【実測】。開いている canvas の URL(合言葉つき)が、エージェントの道具の
@@ -577,7 +584,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   頼んだ画面の見張り役だけが拾います(10 分より古い頼みは捨てます)
 - 仮想環境の python が動かない・入れたパッケージを読めない、で終わった
   ときも、利用者ごとの置き場の仮想環境なら、用意の前の画面を出します
-  (わけと「用意をやり直す」)。隣の `.venv` が壊れているときと、
+  (わけと「用意を始める」のボタン)。隣の `.venv` が壊れているときと、
   使える python が無いときは、今までどおり終了コード 4 で、直し方の
   コマンドを出します
 - モデルのフォルダは `POST /api/model` です。`action: "use"` は CLI の
@@ -1152,12 +1159,17 @@ semantic` か keyword だけか)を出します。
 | 同上 | `config.toml`、`config.toml.migrated`(`migrate` 前の控え)、`config.toml.bak`(`init --force` の前の設定)、`glossary.tsv`(書いたとき)、`.gitignore` | 旧形式の設定・バックアップ・検索語 |
 | 同上 | `index.db.partial`、`index.db.new`、`index.db.tmp-<番号>` | 索引づくりの途中の埋め込み、置き換えられなかった索引、作っている途中の索引。次の `index` が使い回すか消す。ただし保存用の `.new` と保存用か判定できない `.new` は明示的な置き換えまで保護する |
 | 同上 | `context-index.log`、`context-index.json` | 検索の画面から始めた索引づくりの出力(進み具合と結果)と、その様子。毎回書き直す |
+| 同上 | `auto-index.log`、`auto-index.json`、`auto-index.lock`(走っている間だけ) | セッションの始まりの自動の更新の出力と、その様子。毎回書き直す |
+| 同上 | `context-search.log` | 拡張が起こした検索の画面のサーバーの標準エラー(起動のたびに書き直す)。問いと合言葉は書かない |
 | 同上 | `eval\run-*`(`eval.bat` の既定の出力先) | 評価の結果。検索結果(ソースの場所の一覧)が入る |
 | 利用者ごとの置き場 | `runtime\venv`(約 180 MB)、`runtime\deps.json`、`runtime\setup.lock`(setup の最中だけ) | `ctxf.py setup` が作る仮想環境と、その覚え書き |
 | 同上 | `context-setup.log`、`context-setup.json` | 検索の画面から始めた用意の出力(setup の出力)と、その様子。毎回書き直す |
+| 同上 | `runtime\ui-setup-request.json`(頼んでから、用意の前の画面が読むまで) | 検索の画面からの、用意のやり直し(GPU と CPU の入れ替え)の頼み |
+| 同上 | `settings.json` | 利用者ごとの設定(覚えた埋め込みモデルのフォルダと、使うモデルの名前) |
 | 同上 | `models`(約 490 MB) | 埋め込みモデル |
 | 同上 | `state.json` | `.bat` の対話が覚える、作業フォルダと `cases.jsonl` の場所 |
 | 同上 | `path-hint\<セッションのハッシュ>\<索引のハッシュ>` | 道具の後の hook が、どの索引をもう知らせたかの記録(中身の無いファイル。0.6.0 から)。7 日より前のものは、hook が消す。リポジトリを取得して使う人も、ここに置く |
+| OS の一時フォルダ | `cf-ui-<番号>-*.json` | 検索の画面の見張り役が、起こし直しのために覚える待ち受けの番号(合言葉は書かない)。見張り役が止められて残ったものは、次に画面を開いたときに消す(0.8.1 から) |
 | Copilot の設定フォルダ(`~/.copilot`。`COPILOT_HOME` で変わる) | `installed-plugins\context-foundation\context-foundation` | GitHub から入れたプラグインの写し |
 | 取得したリポジトリのフォルダ | `.venv`(約 190 MB) | `setup.bat` が作る仮想環境 |
 
@@ -1764,7 +1776,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.0"
+  "version": "0.8.1"
 }
 ```
 
