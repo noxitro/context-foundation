@@ -181,9 +181,20 @@ PC, where they are kept, what computes the index). In the GitHub Copilot
 app the canvas "コード検索の設定" opens the same view. While the index is
 being rewritten (the automatic update at session start, or
 `/context-index`), both views show a progress strip under the header: what
-is running, the percentage and the time left. The view is read-only for
-now; building the index and setup are still `/context-index` and
-`/context-setup` (moving them to buttons on this page is in progress).
+is running, the percentage and the time left.
+
+Build and update the index from the page (since 0.7.4): the settings view
+has buttons for it. "更新する" (Update) rereads only the files that changed,
+"すべて作り直す" (Rebuild everything) asks once before it starts, and
+"フォルダを変える" (Change folders) lets you tick the folders, review what
+will be added and removed, and then update. A build started here can be
+stopped with "止める" (Stop); the previous index stays usable. The page also
+opens in a workspace that has no index yet and starts on "索引を作る" (Build
+the index) with the top-level folders ticked. The build runs in its own
+process, so it continues if you close the page or quit Copilot.
+`/context-index` still does the same from the command line. Setup and the
+model folder are still `/context-setup` (moving them to this page is in
+progress).
 
 What was checked by hand (other behaviour is not claimed):
 

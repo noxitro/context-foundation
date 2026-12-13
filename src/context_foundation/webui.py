@@ -44,6 +44,9 @@ GET /<name>(app.css・app.js など)
 GET /api/*・POST /api/*
   ヘッダー X-CF-Token: <token> が要る(無い・違う → 403 {"error": {"code": "forbidden"}})
   索引が消えた・壊れた → 503 {"error": {"code": "no_index"}}(status・search・open のどれも)
+  索引がまだ無い作業フォルダで開いたとき(`ui --workspace`。0.7.4 から): status と settings は "no_index": true で
+  答える(index と config は null、modes は空)。search と open は 409 no_index_yet。索引ができたら、次の問い合わせ
+  から、その索引を使う(開き直さなくてよい)
 
 GET /api/status → 200
   {
@@ -64,12 +67,19 @@ GET /api/status → 200
     "auto_update_text": "<日本語の 1〜2 行>" | null,             auto_update を人が読む形にしたもの
     "editor": {"available": bool, "name": "VS Code" | null},     /api/open が使えるか
     "build": null | {"pid": N, "progress": {...}},               自動の更新ではない索引づくり(autoindex.read_build)
+                  | {"pid": N, "action": "...", "stoppable": true, "progress": {...}}   この画面から始めたもの
     "busy": bool,                                                索引を書き直しているものがあるか
+    "job": null | {"id", "state": "running" | "done" | "stopped", "action", "pid", "started", "finished",
+                   "seconds", "result": "ok" | "failed" | "stopped", "code", "message"},
+                                                                 この画面から始めた、いちばん新しい索引づくり
+                                                                 (indexjob.read_job。message はログの終わりの行)
+    "no_index": bool,                                            索引がまだ無い(0.7.4 から)
     "index_stamp": "<大きさ>-<更新の時刻>"                        索引のファイルが替わったかを見る印
   }
 
 GET /api/activity[?watch=1] → 200(0.7.3 から)
-  {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "index_stamp": ...}(status と同じ項目)
+  {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "job": ..., "index_stamp": ...}
+  (status と同じ項目)
   索引を開かない軽い問い合わせ。画面は、見えている間、これを数秒おきに引いて、自動の更新や索引づくりが始まった
   ことを知る。watch=1 を付けた問い合わせは、何も走っていなければ、使われていない時間を数え直さない(開いたままの
   画面が、サーバーを終わらせなくしない)。走っている間は数え直す(進み具合を見ている間は終わらない)。
@@ -86,7 +96,16 @@ GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取り
                            {"name", "revision", "license" | null, "dim" | null, "note" | null, "installed": bool,
                             "folder": "<置き場>", "folder_source": "config" | "user" | "cache"},
                   "user_settings": "<利用者ごとの設定のファイル>"},
-    "auto_update": ..., "auto_update_text": ..., "build": ..., "busy": bool     status と同じ
+    "folders": {"items": [{"path": "<作業フォルダからの相対か絶対>", "checked": bool, "exists": bool,
+                           "listed": bool}], "whole": bool, "omitted": N},
+               フォルダ選びの候補(0.7.4 から)。作業フォルダの直下のフォルダ(道具のフォルダと . で始まるものを
+               除く。40 個まで。omitted は出せなかった数)と、直下に無い今の source(listed が偽)。checked は、今の
+               検索するフォルダ(索引がまだ無ければ、直下のすべて)。whole は、作業フォルダ全体が source か
+    "no_index": bool,
+    "index_place": "<索引ができる場所>", "preset": null | {"config": "<設定ファイル>", "error": "..." | null,
+               "sources": [{"id", "root", "folder", "exists"}]}
+               索引がまだ無いときだけ。preset は、設定ファイル(.cf/config.toml)が先にあるときの、その中身
+    "auto_update": ..., "auto_update_text": ..., "build": ..., "busy": bool, "job": ...     status と同じ
   }
 
 GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(source は繰り返せる)
@@ -127,6 +146,31 @@ POST /api/open  (Content-Type: application/json、本文は 4 KB まで)
   VS Code は PATH を自分でたどって探す(PATH の相対の項目と、作業フォルダ・索引の source のルートの下にあるものは
   使わない。そこに置かれた code.exe を起動しない)
 
+POST /api/index  (Content-Type: application/json、本文は 32 KB まで。0.7.4 から)
+  索引づくりを始める。本文 {"action": "create" | "update" | "rebuild" | "folders", "folders"?: ["<フォルダ>", ...],
+  "dry_run"?: true}。
+    create   索引がまだ無いときだけ。folders(1〜64 個)で作る。設定ファイルが先にあれば、その source で作る
+             (folders は見ない)
+    update   変わったファイルだけを読み直す    rebuild  すべて読み直す(--full)
+    folders  検索するフォルダを folders に替えて、索引を更新する(索引に持たせた設定は --reconfigure、
+             設定ファイルは [[source]] を書き直してから)
+  受けるのは、合言葉に加えて、この画面の中からの要求だけ(Origin がこのサーバーのものか、Sec-Fetch-Site が
+  same-origin。どちらも無ければ 403 not_from_page)。流すのは、ここで組み立てた決まった CLI のコマンドだけで、
+  本文から入るのは、フォルダの名前だけ(- で始まる名前には ./ を付ける)。索引づくりは、切り離したプロセスで
+  動く(indexjob.py。サーバーや Copilot が終わっても続く)。canvas の actions には載せない(エージェントが
+  呼べる操作にしない)。
+  200 {"started": true, "job": {...}, "plan": {...}}
+      {"started": false, "result": "would_start", "plan": {...}}   dry_run のとき(始めない・書き換えない)
+      {"started": false, "result": "unchanged", "plan": {...}}     folders が今と同じ
+      plan は {"keep": [{"id", "root"}], "add": [...], "remove": [...]}(create は add だけ。update と rebuild は空)
+  400 bad_request(action や folders の形)・bad_folder(無いフォルダ、ほかの source の中、など)、
+  409 busy(索引を書き直しているものがある)・no_index_yet・has_index・snapshot(保存用の索引は書き直さない)・
+      config_error(設定を読めない・書き換えられない)、500 job_failed(始められなかった)
+
+POST /api/index/stop  (本文は {}。受ける条件は /api/index と同じ。0.7.4 から)
+  この画面から始めた索引づくりを止める。200 {"stopped": bool}(走っていなければ false)。途中のファイルは、次の
+  索引づくりが片づける。前の索引は、そのまま使える
+
 CSP: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
      connect-src 'self'; base-uri 'none'; form-action 'none'
   インラインのスクリプトとスタイル(style 属性を含む)は動かない。すべて ui フォルダのファイルに置く。
@@ -150,7 +194,7 @@ from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
-from .config import MODES, Config
+from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, Config
 
 UI_DIR = Path(__file__).parent / "ui"
 TOKEN_PLACEHOLDER = b"__CF_TOKEN__"
@@ -170,6 +214,16 @@ CORP = {"Cross-Origin-Resource-Policy": "same-origin"}
 TRACE = os.environ.get("CF_UI_TRACE") == "1"     # 調べるとき用。要求ごとに 1 行を標準エラーへ(問いと合言葉は書かない)
 DEFAULT_TOP_K, MAX_TOP_K = 20, 50
 MAX_OPEN_BODY = 4096
+MAX_INDEX_BODY = 32 * 1024  # /api/index の本文の上限
+MAX_FOLDERS = 64            # /api/index の folders の数の上限
+MAX_FOLDER_CHARS = 8000     # folders の字数の合計の上限(子に引数で渡すので、コマンド行の長さの内に収める)
+MAX_FOLDER_CHOICES = 40     # 設定の表示に並べる、作業フォルダの直下のフォルダの数(拡張の lib.mjs と同じ)
+# フォルダ選びの候補に出さない名前(小文字で比べる。拡張の lib.mjs の SKIP_DIRS と同じ)
+SKIP_DIRS = frozenset((
+    ".git", ".svn", ".hg", ".p4", ".vs", ".vscode", ".idea", ".cf", ".index", ".cache", ".venv", "venv",
+    "__pycache__", "node_modules", "build", "out", "bin", "obj", "dist", "target", "intermediate", "binaries",
+    "deriveddatacache", "saved", ".gradle", "packages",
+))
 MAX_LINE = 10_000_000       # /api/open の line の上限
 REQUEST_TIMEOUT = 30        # 1 つのつながりで、要求を待つ秒数(来ないまま つながりを持ち続けない)
 IDLE_MINUTES = 30.0
@@ -356,29 +410,122 @@ class UiState:
     検索は lock で 1 つずつ。埋め込みモデルは、裏のスレッドで別の Searcher に読み込み、済んだらそれに替える
     (読み込みの間の検索は、keyword だけの Searcher で答え、そう返す)。"""
 
-    def __init__(self, cfg: Config, *, editor: list[str] | None | bool = True,
+    def __init__(self, cfg: Config | None, *, workspace: Path | None = None,
+                 editor: list[str] | None | bool = True,
                  launch: Callable[[list[str]], None] = launch_detached):
-        """editor: VS Code を起動するコマンドの頭。True なら find_vscode() で探す。None なら使えない。
+        """cfg: 索引の設定。None なら、索引がまだ無い作業フォルダ(workspace)で開く(設定の表示から索引を作れる。
+        できたら、adopt が使い始める)。
+        editor: VS Code を起動するコマンドの頭。True なら find_vscode() で探す。None なら使えない。
         launch: argv を受けて起動する関数(テストでは差し替える)。"""
-        from .search import Searcher
-        self.cfg = cfg
+        if cfg is None and workspace is None:
+            raise ValueError("cfg か workspace が要ります")
         self.lock = threading.Lock()
-        self.keyword_searcher = Searcher.from_config(cfg, workspace=cfg.workspace)
-        self.searcher = self.keyword_searcher       # 埋め込みを読み込めたら、読み込んだ Searcher に替える
-        self.embedding = "loading"
+        self.job_lock = threading.Lock()            # 索引づくりを、同時に 2 つ始めない
+        self.cfg: Config | None = None
+        self.workspace = Path(cfg.workspace if cfg is not None else workspace)
+        self.cf_dir = Path(cfg.cf_dir) if cfg is not None else self.workspace / CONFIG_DIR_NAME
+        self.keyword_searcher = None
+        self.searcher = None                        # 埋め込みを読み込めたら、読み込んだ Searcher に替える
+        self.embedding = "unavailable"
         self.embedding_reason: str | None = None
-        roots = [s.root for s in cfg.sources] + [cfg.workspace]
-        self.editor = find_vscode(exclude=roots) if editor is True else (editor or None)
+        self._editor_arg = editor
+        self.editor = None
         self.launch = launch
         self.warm_thread: threading.Thread | None = None
         self.warm_sig: tuple | None = None          # 埋め込みを読み込もうとしたときの、索引の署名
+        self.cfg_stamp: tuple | None = None         # 設定を読んだときの、設定と索引のファイルの署名
+        if cfg is not None:
+            self._use(cfg)
+        else:
+            self.editor = find_vscode(exclude=[self.workspace]) if editor is True else (editor or None)
+
+    def _use(self, cfg: Config) -> None:
+        from .search import Searcher
+        searcher = Searcher.from_config(cfg, workspace=cfg.workspace)
+        self.cfg = cfg
+        self.cf_dir = Path(cfg.cf_dir)
+        self.keyword_searcher = searcher
+        self.searcher = searcher
+        self.embedding, self.embedding_reason = "loading", None
+        roots = [s.root for s in cfg.sources] + [cfg.workspace]
+        editor = self._editor_arg
+        self.editor = find_vscode(exclude=roots) if editor is True else (editor or None)
+        self.cfg_stamp = self._config_stamp()
+
+    def _config_stamp(self) -> tuple:
+        out: list = [self.index_stamp()]
+        try:
+            st = os.stat(self.cfg.config_path)
+            out.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append(None)
+        return tuple(out)
+
+    def refresh_config(self) -> bool:
+        """検索するフォルダの設定が替わっていたら(この画面やターミナルで、フォルダを変えた)、読み直す。
+        読み直したら True。設定や索引のファイルが替わったときだけ、中を見る。"""
+        if self.cfg is None:
+            return False
+        from .config import load_config
+        stamp = self._config_stamp()
+        if stamp == self.cfg_stamp:
+            return False
+        try:
+            fresh = load_config(self.cfg.config_path)
+        except Exception:               # 書きかけ・壊れた設定。前の設定のまま使う(次の問い合わせで見直す)
+            return False
+        key = lambda c: [(s.id, str(s.root)) for s in c.sources]     # noqa: E731
+        with self.lock:
+            self.cfg_stamp = stamp
+            if key(fresh) == key(self.cfg):
+                return False
+            self._use(fresh)
+        self.start_warm_up()
+        return True
+
+    def adopt(self) -> bool:
+        """索引がまだ無い状態で開いたとき、できた索引を使い始める(使い始めたら True)。あるときは何もしない。"""
+        if self.cfg is not None:
+            return False
+        from .config import load_config
+        with self.lock:
+            if self.cfg is not None:
+                return False
+            path = next((q for q in (self.cf_dir / CONFIG_FILE_NAME, self.cf_dir / INDEX_FILE_NAME) if q.is_file()),
+                        None)
+            if path is None:
+                return False
+            try:
+                cfg = load_config(path)
+                if not cfg.index_path.is_file():
+                    return False
+                self._use(cfg)
+                self.keyword_searcher.meta()
+            except Exception:           # 書きかけ・壊れた索引など。まだ無いものとして扱う(次の問い合わせで見直す)
+                self.cfg = self.keyword_searcher = self.searcher = None
+                self.embedding, self.embedding_reason = "unavailable", None
+                return False
+        self.start_warm_up()
+        return True
+
+    def preset(self) -> tuple[Config | None, str | None]:
+        """索引はまだ無いが、設定ファイル(.cf/config.toml)はあるときの、その設定。(設定, 読めないわけ)。
+        設定ファイルが無ければ (None, None)。"""
+        from .config import ConfigError, load_config
+        path = self.cf_dir / CONFIG_FILE_NAME
+        if not path.is_file():
+            return None, None
+        try:
+            return load_config(path), None
+        except (ConfigError, OSError, ValueError) as e:
+            return None, _hide_paths((str(e).splitlines() or [""])[0])[:300]
 
     def index_signature(self) -> tuple:
         """索引のファイルの署名(大きさと更新の時刻。WAL があればそれも)。作り直し・更新で替わる。
         利用者ごとの設定(`model use` で覚えたモデルのフォルダ)も合わせて見る(/context-setup でモデルを入れたとき)。"""
         from .embed import user_settings_path
         out = []
-        idx = self.keyword_searcher.index_path
+        idx = self._index_path()
         for p in (idx, Path(str(idx) + "-wal"), user_settings_path()):
             try:
                 st = os.stat(p)
@@ -387,9 +534,14 @@ class UiState:
                 out.append(None)
         return tuple(out)
 
-    # 索引が読めることを、起動の前に確かめる(読めなければ IndexError_)
+    def _index_path(self) -> Path:
+        return Path(self.keyword_searcher.index_path) if self.keyword_searcher is not None \
+            else self.cf_dir / INDEX_FILE_NAME
+
+    # 索引が読めることを、起動の前に確かめる(読めなければ IndexError_)。索引がまだ無いときは、確かめるものが無い
     def check_index(self) -> None:
-        self.keyword_searcher.meta()
+        if self.keyword_searcher is not None:
+            self.keyword_searcher.meta()
 
     def start_warm_up(self) -> threading.Thread:
         self.warm_sig = self.index_signature()
@@ -401,8 +553,9 @@ class UiState:
     def _warm_up(self) -> None:
         from .embed import ModelUnavailable
         from .search import Searcher
+        cfg = self.cfg
         try:
-            s = Searcher.from_config(self.cfg, workspace=self.cfg.workspace)
+            s = Searcher.from_config(cfg, workspace=cfg.workspace)
             emb_meta = s.meta().get("embedding")
             if not emb_meta:
                 self._set_embedding("unavailable", "索引に埋め込みがありません(keyword だけで作った索引)")
@@ -423,6 +576,8 @@ class UiState:
                                 + (str(e).splitlines() or [""])[0])
             return
         with self.lock:
+            if self.cfg is not cfg:     # 読み込んでいる間に、設定が替わった(替わった設定で、読み込み直している)
+                return
             self.searcher = s
             self.embedding, self.embedding_reason = "ready", None
 
@@ -436,6 +591,8 @@ class UiState:
         サーバーは使い回されるので、keyword だけの索引で開いた後に /context-setup・/context-index で埋め込みを
         足しても、そのままでは keyword だけのままになる。"""
         with self.lock:
+            if self.cfg is None:
+                return False
             if self.embedding != "unavailable" or (self.warm_thread is not None and self.warm_thread.is_alive()):
                 return False
             if self.index_signature() == self.warm_sig:
@@ -448,7 +605,7 @@ class UiState:
     def index_stamp(self) -> str:
         """索引のファイルが替わったかを見る印(大きさと更新の時刻)。読めなければ ""。"""
         try:
-            st = os.stat(self.keyword_searcher.index_path)
+            st = os.stat(self._index_path())
         except OSError:
             return ""
         return f"{st.st_size}-{st.st_mtime_ns}"
@@ -456,19 +613,63 @@ class UiState:
     def activity(self) -> dict:
         """索引を書き直しているものの様子(自動の更新と、手動の索引づくり)。索引は開かない(軽い)。例外は出さない
         (read_state・read_build が出さない)。"""
+        from types import SimpleNamespace
+
         from .autoindex import read_build, read_state
+        from .indexjob import read_job
         from .render import _auto_update_human
-        au = read_state(self.cfg)
-        build = read_build(self.cfg, au)
+        cfg = self.cfg
+        au = read_state(cfg) if cfg is not None else None
+        job = read_job(self.cf_dir)
+        if job and job.get("state") == "running":
+            # この画面から始めた索引づくり(止められる)
+            build = {"pid": job.get("pid"), "action": job.get("action"), "stoppable": True}
+            if job.get("progress"):
+                build["progress"] = job["progress"]
+        else:
+            where = cfg if cfg is not None else SimpleNamespace(index_path=self._index_path(), cf_dir=self.cf_dir)
+            build = read_build(where, au)
+        if job and job.get("message"):
+            job = dict(job, message=_hide_paths(str(job["message"])))
         return {
             "busy": bool(build) or bool(au and au.get("state") == "running"),
             "auto_update": au,
-            "auto_update_text": "\n".join(line.strip() for line in _auto_update_human(au)) or None,
+            "auto_update_text": ("\n".join(line.strip() for line in _auto_update_human(au)) or None) if au else None,
             "build": build,
+            "job": job,
             "index_stamp": self.index_stamp(),
         }
 
+    def _workspace_info(self) -> dict:
+        return {"name": self.workspace.name or str(self.workspace), "path": str(self.workspace)}
+
+    def _status_without_index(self) -> dict:
+        act = self.activity()
+        return {
+            "version": __version__,
+            "workspace": self._workspace_info(),
+            "config": None,
+            "index": None,
+            "no_index": True,
+            "modes": [],
+            "default_mode": "hybrid",
+            "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K},
+            "max_query_bytes": _max_query_bytes(),
+            "embedding": {"state": "unavailable", "reason": None},
+            "auto_update": None,
+            "auto_update_text": None,
+            "editor": {"available": bool(self.editor), "name": "VS Code" if self.editor else None},
+            "build": act["build"],
+            "busy": act["busy"],
+            "job": act["job"],
+            "index_stamp": act["index_stamp"],
+        }
+
     def status(self) -> dict:
+        self.adopt()
+        if self.cfg is None:
+            return self._status_without_index()
+        self.refresh_config()
         self.retry_warm_up_if_index_changed()
         with self.lock, _index_errors():
             st = self.searcher.status()
@@ -481,9 +682,9 @@ class UiState:
         emb = st.get("embedding") or {}
         return {
             "version": __version__,
-            "workspace": {"name": self.cfg.workspace.name or str(self.cfg.workspace),
-                          "path": str(self.cfg.workspace)},
+            "workspace": self._workspace_info(),
             "config": str(self.cfg.config_path),
+            "no_index": False,
             "index": {"created_at": st.get("created_at"), "files": stats.get("files", 0),
                       "passages": stats.get("chunks", 0), "bytes": st.get("index_bytes", 0),
                       "tool_version": st.get("tool_version"), "embedding_model": emb.get("model"),
@@ -502,29 +703,50 @@ class UiState:
             "editor": {"available": bool(self.editor), "name": "VS Code" if self.editor else None},
             "build": act["build"],
             "busy": act["busy"],
+            "job": act["job"],
             "index_stamp": act["index_stamp"],
         }
 
-    def settings(self) -> dict:
-        """設定の表示の中身(読み取りだけ)。索引・検索するフォルダ・埋め込みモデル・自動の更新。
-        モデルは読み込まない(ファイルの有無だけを見る)。索引が読めなければ、status と同じ 503。"""
+    def folder_choices(self, cfg: Config | None) -> dict:
+        """フォルダ選びの候補。{items: [{path, checked, exists, listed}], whole, omitted}。
+        items は、作業フォルダの直下のフォルダ(名前の順で MAX_FOLDER_CHOICES 個まで。omitted は出せなかった数)と、
+        直下に無い今の source(listed: false)。checked は、今の検索するフォルダ(設定が無ければ、直下のすべて)。
+        whole は、作業フォルダ全体(.)が source か(直下にフォルダが無く、設定も無ければ true)。
+        ほかの source の中にある source は出さない(親を選べば残る)。無くなった source は、選ばない。"""
+        from .cli import _is_inside, _path_key
         from .config import source_root
-        from .embed import (MODEL_PRESETS, ModelUnavailable, gpu_provider, model_files, model_folder, resolve_model,
-                            user_settings_path)
-        st = self.status()
-        cfg = self.cfg
-        counted = {s["id"]: s for s in st["index"]["sources"]}
-        sources = []
-        for s in cfg.sources:
-            c = counted.pop(s.id, None) or {}
-            sources.append({"id": s.id, "root": str(s.root), "folder": source_root(s.root, cfg.workspace),
-                            "exists": s.root.is_dir(), "in_config": True,
-                            "files": c.get("files"), "passages": c.get("passages")})
-        for sid, c in counted.items():           # 設定からは外したが、索引にはまだ残っているもの
-            sources.append({"id": sid, "root": c.get("root"), "folder": c.get("folder"),
-                            "exists": bool(c.get("root")) and os.path.isdir(c["root"]), "in_config": False,
-                            "files": c.get("files"), "passages": c.get("passages")})
-        ecfg = cfg.embedding
+        try:
+            names = sorted((e.name for e in os.scandir(self.workspace)
+                            if not e.name.startswith(".") and e.name.lower() not in SKIP_DIRS and e.is_dir()),
+                           key=str.casefold)
+        except OSError:
+            names = []
+        omitted = max(0, len(names) - MAX_FOLDER_CHOICES)
+        names = names[:MAX_FOLDER_CHOICES]
+        items = [{"path": n, "checked": cfg is None, "exists": True, "listed": True} for n in names]
+        key = lambda v: str(v).replace("/", "\\").rstrip("\\").lower()     # noqa: E731
+        by_key = {key(i["path"]): i for i in items}
+        whole = cfg is None and not names
+        if cfg is not None:
+            keys = {s.id: _path_key(s.root) for s in cfg.sources}
+            for s in cfg.sources:
+                if any(o.id != s.id and _is_inside(keys[s.id], keys[o.id]) for o in cfg.sources):
+                    continue
+                root = source_root(s.root, cfg.workspace)
+                exists = s.root.is_dir()
+                if root == ".":
+                    whole = whole or exists
+                    continue
+                item = by_key.get(key(root))
+                if item is not None:
+                    item["checked"] = exists
+                else:
+                    items.append({"path": root, "checked": exists, "exists": exists, "listed": False})
+        return {"items": items, "whole": whole, "omitted": omitted}
+
+    def _embedding_info(self, ecfg) -> tuple[dict | None, str]:
+        """設定のモデルの様子(読み込まない。ファイルの有無だけ)と、索引づくりの計算先。"""
+        from .embed import MODEL_PRESETS, ModelUnavailable, gpu_provider, model_files, model_folder, resolve_model
         model, provider = None, ""
         if ecfg.enabled:
             try:
@@ -540,12 +762,70 @@ class UiState:
             except ModelUnavailable as e:
                 model = {"error": (str(e).splitlines() or [""])[0][:300]}
             provider = (gpu_provider() or "") if ecfg.device != "cpu" else ""
+        return model, provider
+
+    def _settings_without_index(self) -> dict:
+        from .config import EmbeddingConfig, source_root
+        from .embed import user_settings_path
+        act = self.activity()
+        cfg, error = self.preset()
+        ecfg = cfg.embedding if cfg is not None else EmbeddingConfig()
+        model, provider = self._embedding_info(ecfg)
+        preset = None
+        if cfg is not None or error:
+            preset = {"config": str(self.cf_dir / CONFIG_FILE_NAME), "error": error,
+                      "sources": [{"id": s.id, "root": str(s.root), "folder": source_root(s.root, cfg.workspace),
+                                   "exists": s.root.is_dir()} for s in (cfg.sources if cfg is not None else [])]}
+        return {
+            "workspace": self._workspace_info(),
+            "config": None,
+            "config_kind": None,
+            "no_index": True,
+            "index": None,
+            "index_place": str(self._index_path()),
+            "preset": preset,
+            "sources": [],
+            "folders": self.folder_choices(None),
+            "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
+                          "index_model": None, "index_provider": None,
+                          "model": model, "user_settings": str(user_settings_path())},
+            "auto_update": None,
+            "auto_update_text": None,
+            "build": act["build"],
+            "busy": act["busy"],
+            "job": act["job"],
+        }
+
+    def settings(self) -> dict:
+        """設定の表示の中身(読み取りだけ)。索引・検索するフォルダ・埋め込みモデル・自動の更新。
+        モデルは読み込まない(ファイルの有無だけを見る)。索引が読めなければ、status と同じ 503。"""
+        from .config import source_root
+        from .embed import user_settings_path
+        st = self.status()
+        cfg = self.cfg
+        if cfg is None:
+            return self._settings_without_index()
+        counted = {s["id"]: s for s in st["index"]["sources"]}
+        sources = []
+        for s in cfg.sources:
+            c = counted.pop(s.id, None) or {}
+            sources.append({"id": s.id, "root": str(s.root), "folder": source_root(s.root, cfg.workspace),
+                            "exists": s.root.is_dir(), "in_config": True,
+                            "files": c.get("files"), "passages": c.get("passages")})
+        for sid, c in counted.items():           # 設定からは外したが、索引にはまだ残っているもの
+            sources.append({"id": sid, "root": c.get("root"), "folder": c.get("folder"),
+                            "exists": bool(c.get("root")) and os.path.isdir(c["root"]), "in_config": False,
+                            "files": c.get("files"), "passages": c.get("passages")})
+        ecfg = cfg.embedding
+        model, provider = self._embedding_info(ecfg)
         return {
             "workspace": st["workspace"],
             "config": st["config"],
             "config_kind": "toml" if cfg.config_path.suffix.lower() == ".toml" else "stored",
-            "index": dict(st["index"], path=str(self.keyword_searcher.index_path)),
+            "no_index": False,
+            "index": dict(st["index"], path=str(self._index_path())),
             "sources": sources,
+            "folders": self.folder_choices(cfg),
             "embedding": {"enabled": bool(ecfg.enabled), "device": ecfg.device, "provider": provider,
                           "index_model": st["index"]["embedding_model"],
                           "index_provider": st["index"]["embedding_provider"],
@@ -554,10 +834,127 @@ class UiState:
             "auto_update_text": st["auto_update_text"],
             "build": st["build"],
             "busy": st["busy"],
+            "job": st["job"],
         }
+
+    # ---- 索引づくり(画面のボタンから。決まった操作だけを、切り離したプロセスで流す)
+    @staticmethod
+    def _folders(body: dict) -> list[str]:
+        raw = body.get("folders")
+        if not isinstance(raw, list) or not raw or len(raw) > MAX_FOLDERS:
+            raise ApiError(400, "bad_request", f"folders は、フォルダの並びです(1〜{MAX_FOLDERS} 個)")
+        out: list[str] = []
+        for f in raw:
+            if not isinstance(f, str) or not f.strip() or any(ord(c) < 32 for c in f):
+                raise ApiError(400, "bad_request", "folders の中身は、空でない文字列です")
+            _check_text(f, "フォルダ")
+            f = f.strip()
+            f = "./" + f if f.startswith("-") else f     # オプションと読まれないように(拡張の folderArgs と同じ)
+            if f not in out:
+                out.append(f)
+        if sum(len(f) for f in out) > MAX_FOLDER_CHARS:
+            raise ApiError(400, "bad_request", f"フォルダの指定が長すぎます(合わせて {MAX_FOLDER_CHARS:,} 字まで)")
+        return out
+
+    def _missing_folder(self, folders: list[str]) -> str | None:
+        for f in folders:
+            q = Path(f)
+            q = q if q.is_absolute() else self.workspace / q
+            if not q.is_dir():
+                return f
+        return None
+
+    def start_index(self, body: object) -> dict:
+        """索引づくりを始める。本文は {"action": "create" | "update" | "rebuild" | "folders", "folders"?: [...],
+        "dry_run"?: true}。dry_run は、始めずに、何が変わるか(plan)だけを返す。
+        {"started": true, "job": {...}} か、{"started": false, "result": "would_start" | "unchanged", "plan": {...}}。"""
+        from .cli import _rewritten_config, _sources_plan
+        from .config import ConfigError, load_config, source_root
+        from .indexjob import ACTIONS, JobError, start
+        if not isinstance(body, dict) or body.get("action") not in ACTIONS:
+            raise ApiError(400, "bad_request", "本文は {\"action\": \"create\" | \"update\" | \"rebuild\" | "
+                                               "\"folders\", ...} の JSON です")
+        action = body["action"]
+        dry = body.get("dry_run") is True
+        self.adopt()
+        cfg = self.cfg
+        plan: dict = {}
+        if action == "create":
+            if cfg is not None:
+                raise ApiError(409, "has_index", "索引は、もうあります。更新か、作り直しを選んでください")
+            preset, error = self.preset()
+            if error:
+                raise ApiError(409, "config_error", f"設定ファイルを読めません: {error}")
+            if preset is not None:
+                # 設定ファイルがあるときは、その検索するフォルダで作る(フォルダは受け取らない)
+                commands = [["index", "--config", str(preset.config_path)]]
+                plan = {"add": [{"id": s.id, "root": source_root(s.root, preset.workspace)} for s in preset.sources]}
+            else:
+                folders = self._folders(body)
+                missing = self._missing_folder(folders)
+                if missing is not None:
+                    raise ApiError(400, "bad_folder", f"フォルダがありません: {_hide_paths(missing)}")
+                commands = [["index", "--workspace", str(self.workspace), *folders]]
+                plan = {"add": [{"id": "", "root": f} for f in folders]}
+        else:
+            if cfg is None:
+                raise ApiError(409, "no_index_yet", "索引がまだありません。先に作ってください")
+            if self.status()["index"].get("snapshot"):
+                raise ApiError(409, "snapshot", "保存用の索引(スナップショット)は、この画面からは書き直せません")
+            config = str(cfg.config_path)
+            if action == "update":
+                commands = [["index", "--config", config]]
+            elif action == "rebuild":
+                commands = [["index", "--config", config, "--full"]]
+            else:
+                folders = self._folders(body)
+                try:
+                    fresh = load_config(cfg.config_path)
+                    made = _sources_plan(fresh, folders)
+                    if isinstance(made, str):
+                        raise ApiError(400, "bad_folder", _hide_paths(made))
+                    keep, add, remove = made
+                    stored = fresh.config_path.suffix.lower() != ".toml"
+                    if (add or remove) and not stored:
+                        # 設定ファイルを書き換えられる形かを、始める前に確かめる(書かない)
+                        old = fresh.config_path.read_bytes()
+                        bom = b"\xef\xbb\xbf" if old.startswith(b"\xef\xbb\xbf") else b""
+                        _rewritten_config(fresh.config_path, old[len(bom):].decode("utf-8"), keep, add)
+                except (ConfigError, OSError, UnicodeDecodeError) as e:
+                    raise ApiError(409, "config_error",
+                                   _hide_paths((str(e).splitlines() or [""])[0])[:300]) from None
+                show = lambda srcs: [{"id": x.id, "root": source_root(x.root, fresh.workspace)}     # noqa: E731
+                                     for x in srcs]
+                plan = {"keep": show(keep), "add": [{"id": sid, "root": root} for sid, root in add],
+                        "remove": show(remove)}
+                if not add and not remove:
+                    return {"started": False, "result": "unchanged", "plan": plan}
+                commands = ([["index", "--config", config, "--reconfigure", *folders]] if stored else
+                            [["sources", "--config", config, "--set", *folders, "--json"],
+                             ["index", "--config", config]])
+        if dry:
+            return {"started": False, "result": "would_start", "plan": plan}
+        with self.job_lock:
+            if self.activity()["busy"]:
+                raise ApiError(409, "busy", "いま、索引を書き直しているものがあります。終わってから始めてください")
+            try:
+                job = start(self.cf_dir, action, commands)
+            except JobError as e:
+                sys.stderr.write(f"検索の画面のサーバー: {e}\n")
+                raise ApiError(500, "job_failed", _hide_paths(str(e))[:300]) from None
+        return {"started": True, "job": job, "plan": plan}
+
+    def stop_index(self) -> dict:
+        """この画面から始めた索引づくりを止める。{"stopped": bool}(走っていなければ false)。"""
+        from .indexjob import stop
+        with self.job_lock:
+            return {"stopped": stop(self.cf_dir)}
 
     def search(self, params: dict[str, list[str]]) -> dict:
         from .search import UnknownSourceError
+        self.adopt()
+        if self.cfg is None:
+            raise ApiError(409, "no_index_yet", "索引がまだありません。設定の表示で作れます")
         q = (params.get("q") or [""])[0].strip()
         if not q:
             raise ApiError(400, "empty_query", "質問を入れてください")
@@ -626,6 +1023,8 @@ class UiState:
             raise ApiError(400, "bad_request", f"source と path は文字列、line は 1〜{MAX_LINE:,} の整数です")
         _check_text(source, "source")
         _check_text(path, "path")
+        if self.cfg is None:
+            raise ApiError(409, "no_index_yet", "索引がまだありません。設定の表示で作れます")
         with self.lock, _index_errors():
             meta = self.keyword_searcher.meta()
             with closing(open_readonly(self.keyword_searcher.index_path)) as db:
@@ -759,6 +1158,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _from_this_page(self) -> bool:
+        # ブラウザーは、ページの中からの POST に Origin を付ける(新しいものは Sec-Fetch-Site: same-origin も)。
+        # ほかの origin は _guard が断っているので、ここでは「どちらかがある」ことを確かめる
+        if (self.headers.get("Sec-Fetch-Site") or "").lower() == "same-origin":
+            return True
+        return self.headers.get("Origin") in self.server.origins
+
     def _seen(self):
         # 使われていない時間は、token が合った要求でだけ数え直す(外からの要求で、終わるのを引き延ばさない)
         self.server.last_seen = time.monotonic()
@@ -860,8 +1266,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._api_token_ok():
             return
-        if url.path != "/api/open":
+        state = self.server.state
+        routes = {"/api/open": (MAX_OPEN_BODY, state.open_in_editor),
+                  "/api/index": (MAX_INDEX_BODY, state.start_index),
+                  "/api/index/stop": (MAX_OPEN_BODY, lambda _body: state.stop_index())}
+        if url.path not in routes:
             self._error(ApiError(404, "not_found", "知らない API です"))
+            return
+        limit, handle = routes[url.path]
+        # 索引を書き直す要求は、この画面の中から来たものだけを受ける(Origin か Sec-Fetch-Site が要る。
+        # 合言葉だけでは受けない)
+        if url.path != "/api/open" and not self._from_this_page():
+            self._error(ApiError(403, "not_from_page", "この画面の中からの要求だけを受けます"))
             return
         try:
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
@@ -873,15 +1289,15 @@ class Handler(BaseHTTPRequestHandler):
                 length = -1
             if length < 0:
                 raise ApiError(400, "bad_request", "Content-Length が要ります")
-            if length > MAX_OPEN_BODY:
+            if length > limit:
                 self.close_connection = True       # 読まない本文が残るので、つながりは閉じる
-                raise ApiError(413, "too_large", f"本文が大きすぎます({MAX_OPEN_BODY:,} バイトまで)")
+                raise ApiError(413, "too_large", f"本文が大きすぎます({limit:,} バイトまで)")
             raw = self.rfile.read(length)
             try:
                 body = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError, RecursionError):
                 raise ApiError(400, "bad_request", "本文が JSON ではありません") from None
-            self._json(200, self.server.state.open_in_editor(body))
+            self._json(200, handle(body))
         except ApiError as e:
             self._error(e)                         # 200 のほかは、つながりを閉じる(_send)
         except Exception as e:
@@ -911,18 +1327,20 @@ def parent_gone(pid: int, started: str | None, alive: Callable[[int], bool | Non
     return False
 
 
-def run(cfg: Config, *, port: int = 0, as_json: bool = False, open_browser: bool = True,
+def run(cfg: Config | None, *, port: int = 0, as_json: bool = False, open_browser: bool = True,
         idle_minutes: float = IDLE_MINUTES, parent_pid: int | None = None, out=None,
-        poll_seconds: float = POLL_SECONDS) -> int:
-    """サーバーを動かし、終わる条件(使われない時間・親のプロセス・Ctrl+C)まで待つ。終わったら 0。"""
+        poll_seconds: float = POLL_SECONDS, workspace: Path | None = None) -> int:
+    """サーバーを動かし、終わる条件(使われない時間・親のプロセス・Ctrl+C)まで待つ。終わったら 0。
+    cfg が None なら、索引がまだ無い作業フォルダ(workspace)で開く。"""
     from .sysinfo import pid_alive, process_start_id
     out = out or sys.stdout
     # 親の pid が、親が終わった後に別のプロセスに使い回されても取り違えないように、起動の識別子も合わせて見る
     parent_started = process_start_id(parent_pid) if parent_pid is not None else None
-    state = UiState(cfg)
+    state = UiState(cfg, workspace=workspace)
     state.check_index()
     server = UiServer(state, port=port)
-    state.start_warm_up()
+    if cfg is not None:
+        state.start_warm_up()
     th = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, name="cf-ui-http", daemon=True)
     th.start()
     try:

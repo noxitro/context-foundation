@@ -1162,9 +1162,10 @@ export function findArgs(args) {
   return m ? { browser: true, query: text.slice(m[0].length).trim() } : { browser: false, query: text };
 }
 
-// ctxf.py ui の引数
-export const uiArgs = (ctxf, config, parentPid) =>
-  [ctxf, "ui", "--json", "--no-open", "--config", config, "--parent-pid", String(parentPid)];
+// ctxf.py ui の引数。workspace を渡すと、索引がまだ無い作業フォルダで開く(画面の設定の表示から、索引を作れる)
+export const uiArgs = (ctxf, config, parentPid, workspace = "") =>
+  [ctxf, "ui", "--json", "--no-open", ...(workspace ? ["--workspace", workspace] : ["--config", config]),
+    "--parent-pid", String(parentPid)];
 
 // ctxf.py ui --json の用意ができた 1 行を読む。形が違えば null(この形の URL だけを開く)
 const UI_URL = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/\?t=[A-Za-z0-9_-]{16,}$/;

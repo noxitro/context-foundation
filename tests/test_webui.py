@@ -1187,3 +1187,238 @@ def test_settings_lists_the_index_the_folders_and_the_model_without_loading_it(u
     assert emb["model"]["folder_source"] in ("config", "user", "cache")
     assert st["busy"] is False and st["build"] is None
     assert request(ui, "GET", "/api/settings")[0] == 403
+
+
+# ---- 索引づくりを画面から(0.7.4): 索引が無くても開く・POST /api/index・止める
+
+def post_json(ui, path, payload, *, origin=True, headers=None):
+    h = {"Content-Type": "application/json"}
+    if origin:
+        h["Origin"] = f"http://127.0.0.1:{ui.port}"
+    h.update(headers or {})
+    status, _, out = request(ui, "POST", path, token=True, body=json.dumps(payload).encode("utf-8"), headers=h)
+    try:
+        return status, json.loads(out.decode("utf-8"))
+    except ValueError:                  # 入口の守りが断ったときは、JSON ではない
+        return status, None
+
+
+def start_empty(ws):
+    """索引がまだ無い作業フォルダで、サーバーを起こす。"""
+    state = UiState(None, workspace=ws, editor=None)
+    server = UiServer(state)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+    return SimpleNamespace(server=server, state=state, token=server.token, port=server.port)
+
+
+def wait_idle(ui, seconds=120):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        act = api(ui, "/api/activity")[1]
+        if not act["busy"]:
+            return act
+        time.sleep(0.2)
+    raise AssertionError("索引づくりが終わりません")
+
+
+def test_without_an_index_the_page_opens_and_offers_the_folders(corpus_copy):
+    (corpus_copy / "node_modules").mkdir()            # 候補に出さない名前
+    (corpus_copy / ".hidden").mkdir()
+    server = start_empty(corpus_copy)
+    try:
+        status, st = api(server, "/api/status")
+        assert status == 200 and st["no_index"] is True and st["index"] is None and st["config"] is None
+        assert st["modes"] == [] and st["busy"] is False and st["job"] is None and st["index_stamp"] == ""
+        assert st["workspace"]["name"] == corpus_copy.name
+        d = api(server, "/api/settings")[1]
+        assert d["no_index"] is True and d["preset"] is None and d["sources"] == []
+        assert d["index_place"] == str(corpus_copy / ".cf" / "index.db")
+        # 直下のフォルダを、すべて選んだ形で出す(道具のフォルダと、. で始まるものは出さない)
+        assert d["folders"] == {"items": [{"path": n, "checked": True, "exists": True, "listed": True}
+                                          for n in ("app", "docs", "engine")], "whole": False, "omitted": 0}
+        assert d["embedding"]["index_model"] is None
+        # 検索と、エディターで開くのは、まだできない
+        status, body = api(server, "/api/search?q=buffer")
+        assert status == 409 and body["error"]["code"] == "no_index_yet"
+        status, body = post_open(server, {"source": "engine", "path": "a.cpp", "line": 1})
+        assert status == 409 and body["error"]["code"] == "no_index_yet"
+        # 索引が無いのに、更新は頼めない
+        status, body = post_json(server, "/api/index", {"action": "update"})
+        assert status == 409 and body["error"]["code"] == "no_index_yet"
+        assert not (corpus_copy / ".cf").exists()         # 見ただけでは、何も作らない
+    finally:
+        stop(server)
+
+
+def test_a_settings_file_without_an_index_is_offered_as_it_is(tmp_path):
+    ws = tmp_path / "ws"
+    write_config(ws)
+    server = start_empty(ws)
+    try:
+        d = api(server, "/api/settings")[1]
+        assert d["no_index"] is True and d["preset"]["error"] is None
+        assert [s["id"] for s in d["preset"]["sources"]] == ["engine", "app", "docs"]
+        status, body = post_json(server, "/api/index", {"action": "create", "dry_run": True})
+        assert status == 200 and body["started"] is False and body["result"] == "would_start"
+        assert [s["id"] for s in body["plan"]["add"]] == ["engine", "app", "docs"]
+    finally:
+        stop(server)
+
+
+def test_index_requests_must_come_from_this_page(ui):
+    ask = {"action": "folders", "folders": ["nowhere"], "dry_run": True}
+    # 合言葉だけでは受けない(Origin も Sec-Fetch-Site も無い = ページの外から)
+    status, body = post_json(ui, "/api/index", ask, origin=False)
+    assert status == 403 and body["error"]["code"] == "not_from_page"
+    status, body = post_json(ui, "/api/index/stop", {}, origin=False)
+    assert status == 403 and body["error"]["code"] == "not_from_page"
+    # ほかの origin は、前からの守りが断る
+    status, _ = post_json(ui, "/api/index", ask, origin=False, headers={"Origin": "http://evil.example"})
+    assert status == 403
+    # 合言葉が無ければ、Origin があっても断る
+    status, _, _ = request(ui, "POST", "/api/index", body=json.dumps(ask).encode(),
+                           headers={"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{ui.port}"})
+    assert status == 403
+    # このページからなら、中身を確かめるところまで進む(Origin でも、Sec-Fetch-Site でも)
+    status, body = post_json(ui, "/api/index", ask)
+    assert status == 400 and body["error"]["code"] == "bad_folder"
+    status, body = post_json(ui, "/api/index", ask, origin=False, headers={"Sec-Fetch-Site": "same-origin"})
+    assert status == 400 and body["error"]["code"] == "bad_folder"
+    # JSON でなければ受けない(フォームからの送信を通さない)
+    status, _, _ = request(ui, "POST", "/api/index", token=True, body=b"action=update",
+                           headers={"Content-Type": "application/x-www-form-urlencoded",
+                                    "Origin": f"http://127.0.0.1:{ui.port}"})
+    assert status == 415 or status == 400
+
+
+def test_index_requests_are_checked_before_anything_starts(ui, indexed_workspace):
+    from context_foundation import indexjob
+    for bad in ({}, {"action": "delete"}, {"action": ["update"]}, [], "update"):
+        status, body = post_json(ui, "/api/index", bad)
+        assert status == 400 and body["error"]["code"] == "bad_request", bad
+    for folders in (None, [], "app", [""], [3], ["a\nb"], ["x"] * 65, ["y" * 9000]):
+        status, body = post_json(ui, "/api/index", {"action": "folders", "folders": folders, "dry_run": True})
+        assert status == 400 and body["error"]["code"] == "bad_request", folders
+    status, body = post_json(ui, "/api/index", {"action": "create", "folders": ["app"]})
+    assert status == 409 and body["error"]["code"] == "has_index"
+    assert indexjob.read_job(indexed_workspace / ".cf") is None        # ここまで、何も始めていない
+
+
+def test_changing_folders_is_planned_first_and_refuses_while_something_runs(tmp_path, corpus_copy):
+    import os
+
+    from context_foundation import indexjob
+    from context_foundation.indexer import build_index
+    from context_foundation.sysinfo import process_start_id
+    ws = tmp_path / "ws"
+    cfg = load_config(write_config(ws, corpus_copy))
+    build_index(cfg, progress=False, log=lambda s: None)
+    server = start(cfg, warm=False)
+    try:
+        folders = [str(corpus_copy / n) for n in ("engine", "app", "docs")]
+        d = api(server, "/api/settings")[1]
+        # 作業フォルダの外にある source は、一覧に足して、選んだ形で出す
+        assert [(i["path"], i["checked"], i["listed"]) for i in d["folders"]["items"]] == [(f, True, False) for f in folders]
+        status, body = post_json(server, "/api/index", {"action": "folders", "folders": folders, "dry_run": True})
+        assert status == 200 and body == {"started": False, "result": "unchanged", "plan": body["plan"]}
+        status, body = post_json(server, "/api/index", {"action": "folders", "folders": folders[:2], "dry_run": True})
+        assert status == 200 and body["started"] is False and body["result"] == "would_start"
+        assert [s["id"] for s in body["plan"]["keep"]] == ["engine", "app"] and body["plan"]["add"] == []
+        assert [s["id"] for s in body["plan"]["remove"]] == ["docs"]
+        assert "docs" in (ws / ".cf" / "config.toml").read_text(encoding="utf-8")       # 確かめるだけでは、書き換えない
+        # この画面から始めた索引づくりが走っている間(様子のファイルに、生きている pid)は、始めない
+        cf = ws / ".cf"
+        indexjob._write(indexjob.state_path(cf), {
+            "id": "abc", "action": "update", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+            "started": indexjob._now(), "state": "running"})
+        act = api(server, "/api/activity")[1]
+        assert act["busy"] is True and act["build"]["stoppable"] is True and act["build"]["action"] == "update"
+        assert act["job"]["state"] == "running"
+        for ask in ({"action": "update"}, {"action": "rebuild"}, {"action": "folders", "folders": folders[:2]}):
+            status, body = post_json(server, "/api/index", ask)
+            assert status == 409 and body["error"]["code"] == "busy", ask
+        # プロセスがいなくなっていれば、止まったものとして出す(走っているとは言わない)
+        indexjob._write(indexjob.state_path(cf), {"id": "abc", "action": "update", "pid": 2 ** 22 + 12345,
+                                                 "started": indexjob._now(), "state": "running"})
+        act = api(server, "/api/activity")[1]
+        assert act["busy"] is False and act["job"]["state"] == "stopped"
+        assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": False})
+    finally:
+        stop(server)
+
+
+def test_an_index_is_built_from_the_page_and_then_its_folders_changed(corpus_copy):
+    server = start_empty(corpus_copy)
+    try:
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["nope"]})
+        assert status == 400 and body["error"]["code"] == "bad_folder"
+        status, body = post_json(server, "/api/index", {"action": "create", "folders": ["app", "engine"]})
+        assert status == 200 and body["started"] is True and body["job"]["action"] == "create"
+        act = wait_idle(server)
+        assert act["job"]["state"] == "done" and act["job"]["result"] == "ok" and act["job"]["code"] == 0, act["job"]
+        # できた索引を、そのまま使い始める(開き直さなくてよい)
+        st = api(server, "/api/status")[1]
+        assert st["no_index"] is False and [s["id"] for s in st["index"]["sources"]] == ["app", "engine"]
+        assert st["job"]["result"] == "ok"
+        status, body = api(server, "/api/search?q=buffer+pool&mode=keyword")
+        assert status == 200 and body["passages"]
+        d = api(server, "/api/settings")[1]
+        assert d["config_kind"] == "stored"
+        assert [(i["path"], i["checked"]) for i in d["folders"]["items"]] == [("app", True), ("docs", False), ("engine", True)]
+        # フォルダを替える(索引に持たせた設定)。替わったあと、画面の一覧も新しい設定になる
+        status, body = post_json(server, "/api/index", {"action": "folders", "folders": ["app", "docs"]})
+        assert status == 200 and body["started"] is True
+        assert [s["id"] for s in body["plan"]["remove"]] == ["engine"] and body["plan"]["add"] == [{"id": "docs", "root": "docs"}]
+        act = wait_idle(server)
+        assert act["job"]["result"] == "ok", act["job"]
+        d = api(server, "/api/settings")[1]
+        assert [s["id"] for s in d["sources"]] == ["app", "docs"]
+        assert [(i["path"], i["checked"]) for i in d["folders"]["items"]] == [("app", True), ("docs", True), ("engine", False)]
+        # 更新と、作り直し
+        for action in ("update", "rebuild"):
+            status, body = post_json(server, "/api/index", {"action": action})
+            assert status == 200 and body["started"] is True, action
+            assert wait_idle(server)["job"]["result"] == "ok"
+    finally:
+        stop(server)
+
+
+def test_ui_workspace_opens_a_folder_that_has_no_index_yet(tmp_path, corpus_copy):
+    p = ui_process(tmp_path, "--workspace", str(corpus_copy), "--idle-minutes", "0.02")
+    try:
+        info = ready_line(p)
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+        conn.request("GET", "/api/status", headers={"X-CF-Token": info["url"].split("?t=")[1]})
+        st = json.loads(conn.getresponse().read())
+        conn.close()
+        assert st["no_index"] is True and st["workspace"]["path"] == str(corpus_copy.resolve())
+        assert p.wait(timeout=60) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.communicate()
+    # --config とは、同時に使えない。無いフォルダは、開かない
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", "--workspace",
+                        str(corpus_copy), "--config", str(tmp_path / "x.toml")], cwd=tmp_path, env=ENV,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 2 and r.stdout == ""
+    r = subprocess.run([sys.executable, "-m", "context_foundation", "ui", "--json", "--no-open", "--workspace",
+                        str(tmp_path / "missing")], cwd=tmp_path, env=ENV,
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 2 and r.stdout == ""
+
+
+def test_ui_workspace_uses_the_index_when_there_is_one(indexed_workspace, tmp_path):
+    p = ui_process(tmp_path, "--workspace", str(indexed_workspace), "--idle-minutes", "0.02")
+    try:
+        info = ready_line(p)
+        conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
+        conn.request("GET", "/api/status", headers={"X-CF-Token": info["url"].split("?t=")[1]})
+        st = json.loads(conn.getresponse().read())
+        conn.close()
+        assert st["no_index"] is False and st["index"]["files"] > 0
+        assert p.wait(timeout=60) == 0
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.communicate()

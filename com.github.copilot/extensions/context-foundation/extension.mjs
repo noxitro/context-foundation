@@ -621,11 +621,13 @@ async function setupCommand(ctx) {
 
 // ctxf.py ui を起こす。標準エラーは .cf\context-search.log。POSIX では、子をプロセスのグループの頭にする(止めるときに
 // グループごと止める)。Windows はグループにせず、止めるときに taskkill /T で子のプロセスごと止める
+// 索引がまだ無ければ、作業フォルダを渡して開く(画面の設定の表示から、索引を作れる。0.7.4 から)
 const uiCtxf = () => join(plugin(), "ctxf.py");
 function startUiServer(config) {
   const fd = openLog(join(dirname(config), "context-search.log"));
+  const workspace = existsSync(indexFile(config)) ? "" : workspaceOf(config);
   try {
-    return spawn(pythonExe(), ["-I", ...uiArgs(uiCtxf(), config, process.pid)],
+    return spawn(pythonExe(), ["-I", ...uiArgs(uiCtxf(), config, process.pid, workspace)],
       childOptions(undefined, { stdio: ["ignore", "pipe", fd === null ? "ignore" : fd], detached: process.platform !== "win32" }));
   } finally {
     if (fd !== null) closeSync(fd);
@@ -683,7 +685,9 @@ function openBrowser(url) {
   });
 }
 
-// 作業フォルダの設定を探す。無ければ { message }
+// 作業フォルダの設定を探す。{ config }。索引がまだ無くても、画面は開く(設定の表示から作れる)。そのときの config は、
+// 設定ファイルがあればそれ、無ければ、これから索引ができる場所(サーバーを作業フォルダごとに 1 つにする鍵にもなる)。
+// 開けないときは { message }
 function searchConfig(cwd) {
   let config;
   try {
@@ -691,10 +695,12 @@ function searchConfig(cwd) {
   } catch (err) {
     return { message: `${err.message}(CF_CONFIG を外すか、指す先を直してください)` };
   }
-  if (!config || !existsSync(indexFile(config))) {
-    return { message: `この作業フォルダ(${resolve(cwd)})には、まだ索引がありません。/context-index を打つと作れます` };
+  if (config && existsSync(indexFile(config))) return { config };
+  if (process.env.CF_CONFIG) {
+    // CF_CONFIG で設定を指しているときは、画面からは作らない(ctxf.py ui --workspace は、CF_CONFIG と同時に使えない)
+    return { message: `CF_CONFIG の指す設定(${config})には、まだ索引がありません。/context-index を打つと作れます` };
   }
-  return { config };
+  return { config: config ?? join(resolve(cwd), ".cf", "index.db") };
 }
 
 let canvasDeclared = false;

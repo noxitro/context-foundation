@@ -42,6 +42,11 @@
     setSeq: 0,
     done: null,                 // 終わった書き直しの知らせ { kind: "ok" | "info" | "warn", text }
     doneTimer: 0,
+    edit: null,                 // フォルダ選び { mode: "create" | "folders", picked, whole, extra, typed, plan, note, err }
+    ask: "",                    // 確かめを出している操作("rebuild")
+    sending: "",                // サーバーに送っている操作(その間は、ボタンを押せない)
+    actErr: null,               // 索引の面の操作の誤り(文)
+    jobId: "",                  // この画面から始めた索引づくり(終わりを、1 度だけ知らせる)
     offer: null,                // "ready"(意味の検索が使えるようになった) | "updated"(索引を更新した)
     err: null,
     wide: true,
@@ -153,7 +158,8 @@
   function focusKey(n) {
     if (!n || !n.dataset) return "";
     const d = n.dataset;
-    return [n.tagName, n.className, d.act || "", d.mode || "", d.q || "", d.source || "", d.all || ""].join("\u0001");
+    return [n.tagName, n.className, d.act || "", d.mode || "", d.q || "", d.source || "", d.all || "", d.k || ""]
+      .join("\u0001");
   }
 
   function keepFocus(box, draw) {
@@ -161,7 +167,8 @@
     const key = a && box.contains(a) ? focusKey(a) : "";
     draw();
     if (!key || !focusLost()) return;
-    const again = Array.from(box.querySelectorAll("button, [tabindex]")).find((n) => focusKey(n) === key && !n.disabled);
+    const again = Array.from(box.querySelectorAll("button, input, [tabindex]"))
+      .find((n) => focusKey(n) === key && !n.disabled);
     if (again) again.focus({ preventScroll: true });
   }
 
@@ -245,23 +252,36 @@
     const run = runOf(st);
     // 索引のファイルが替わった(更新・作り直しが済んだ)。確かめだけで済んだ自動の更新では替わらない
     const replaced = !!(prev && prev.index_stamp && st.index_stamp && prev.index_stamp !== st.index_stamp);
+    // 索引が無い ⇄ ある が替わった(この画面から作った・ターミナルで作った)
+    const flipped = !!prev && !!prev.no_index !== !!st.no_index;
+    // この画面から始めた索引づくりが、終わっている
+    const mine = !!(S.jobId && st.job && st.job.id === S.jobId && st.job.state !== "running");
+    if (flipped) {
+      S.edit = null;
+      S.err = null;
+    }
+    if (run) S.ask = "";
     if (prev && !first) {
       const becameReady = prev.embedding.state !== "ready" && st.embedding.state === "ready";
       if (replaced && S.resp) S.offer = "updated";
       if (becameReady && S.resp && S.resp.mode !== S.mode) S.offer = "ready";    // 方法が替わるほうを先に知らせる
       if (!was && run) announce(t("prog_" + run.kind));
       if (was && !run) finishRun(was, st, replaced);
+      else if (!was && !run && mine) finishRun({ kind: "build", here: true }, st, replaced);   // 見に行く前に終わった
     }
+    if (mine) S.jobId = "";
     renderBand();
     renderModes();
-    if (first && !S.resp) renderResults();
+    if ((first || flipped) && !S.resp) renderResults();
     renderNotes();
     if (S.resp) renderListFoot();
     // つなぎ直せたら(押した「つなぎ直す」は消えている)、検索欄に戻す
     if (wasDead && focusLost() && S.view === "search") focusQuery();
     if (S.view === "settings") {
       // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
-      if (first || replaced || (was && !run) || !S.settings) loadSettings();
+      if (first || replaced || flipped || mine || (was && !run) || !S.settings) loadSettings();
+      // ボタンを押せるか・止められるかが替わる。意味の検索の状態が替わる
+      else if (!was !== !run || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
       else renderSetNow();
     }
     schedulePoll();
@@ -276,7 +296,8 @@
     if (au && au.state === "running") {
       return { kind: au.phase === "updating" ? "update" : "check", progress: au.progress || null, reason: au.reason || "" };
     }
-    if (st.build) return { kind: "build", progress: st.build.progress || null, reason: "" };
+    // here: この画面から始めた索引づくり(止められる)
+    if (st.build) return { kind: "build", progress: st.build.progress || null, reason: "", here: !!st.build.stoppable };
     return null;
   }
 
@@ -321,7 +342,19 @@
   function finishRun(was, st, replaced) {
     let kind = "ok";
     let text = "";
-    if (was.kind === "build") {
+    const job = st.job;
+    if (was.kind === "build" && was.here && job && job.state !== "running") {
+      // この画面から始めた索引づくり: 終わり方を、サーバーの記録から
+      if (job.result === "ok") {
+        text = t("doneBuilt");
+      } else if (job.result === "stopped" || job.state === "stopped") {
+        kind = "warn";
+        text = t("doneJobStopped");
+      } else {
+        kind = "warn";
+        text = t("doneJobFailed");
+      }
+    } else if (was.kind === "build") {
       kind = replaced ? "ok" : "info";
       text = t(replaced ? "doneBuilt" : "doneBuildSame");
     } else {
@@ -380,14 +413,24 @@
     ws.textContent = st.workspace.name;
     ws.title = st.workspace.path;
     const idx = st.index || {};
+    const none = !!st.no_index;
     const facts = $("facts");
-    fill(facts, "facts", {
-      files: idx.files || 0,
-      passages: idx.passages || 0,
-      built: el("span", "num", formatTime(idx.created_at)),
-    });
+    if (none) {
+      facts.textContent = t("noIndexFacts");
+    } else {
+      fill(facts, "facts", {
+        files: idx.files || 0,
+        passages: idx.passages || 0,
+        built: el("span", "num", formatTime(idx.created_at)),
+      });
+    }
     if (idx.snapshot) facts.append(document.createTextNode(t("factsSnapshot")));
+    // 索引が無い間は、検索欄を使えない(空の状態が、設定の表示へ案内する)
+    $("q").disabled = none;
+    $("go").disabled = none;
+    $("modes").parentElement.hidden = none;
     const emb = $("emb");
+    emb.hidden = none && !S.dead;
     emb.replaceChildren();
     if (S.dead) {
       emb.className = "emb is-closed";
@@ -474,7 +517,7 @@
     schedulePoll();
   }
 
-  // ---- 設定の表示(索引・検索するフォルダ・埋め込みモデル。読み取りだけ)
+  // ---- 設定の表示(索引・検索するフォルダ・埋め込みモデル)。索引づくりは、ここのボタンから始める
 
   async function loadSettings() {
     const seq = ++S.setSeq;
@@ -625,12 +668,426 @@
       ledRow("setPlace", [para("led-path", idx.path || "")]),
       ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),
     );
-    s.append(dl, fill(el("p", "set-foot"), "setIndexHow", { cmd: cmdCode("/context-index") }));
+    const last = lastJobRow();
+    if (last) dl.append(last);
+    s.append(dl, indexActs(d));
+    return s;
+  }
+
+  // ---- 索引づくりのボタン(更新・作り直し・止める・フォルダ選び)
+
+  function actButton(act, key, opts) {
+    const o = opts || {};
+    const b = button("btn" + (o.big ? "" : " sm") + (o.primary ? " primary" : ""), t(key));
+    b.dataset.act = act;
+    if (o.disabled) b.disabled = true;
+    return b;
+  }
+
+  // ボタンの下の 1 行: 送っている間・走っている間は、押せないわけを言う
+  function hintLine(idleKey, run) {
+    return el("p", "set-hint", t(S.sending && S.sending !== "check" ? "actSending" : (run ? "actBusy" : idleKey)));
+  }
+
+  function actsRow(...nodes) {
+    const r = el("div", "set-acts");
+    for (const n of nodes) {
+      if (n) r.append(n);
+    }
+    return r;
+  }
+
+  function focusAct(act) {
+    const b = $("setv").querySelector('[data-act="' + act + '"]:not(:disabled), [data-k="' + act + '"]:not(:disabled)');
+    if (b) b.focus({ preventScroll: true });
+    else if (focusLost()) $("setv").focus({ preventScroll: true });
+  }
+
+  // 前の索引づくり(この画面から始めたもの)の終わり方
+  function lastJobRow() {
+    const job = S.status ? S.status.job : null;
+    if (!job || job.state === "running") return null;
+    const when = el("span", "num", formatTime(job.finished || job.started));
+    const failed = job.result !== "ok";
+    const stopped = job.result === "stopped" || job.state === "stopped";
+    const line = el("p");
+    if (!failed) fill(line, "jobOk", { when, sec: job.seconds !== undefined && job.seconds !== null ? job.seconds : "?" });
+    else fill(line, stopped ? "jobStopped" : "jobFailed", { when });
+    const nodes = [failed ? flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent) : line];
+    // わけ(ログの終わりの行)は、サーバーの日本語の文。英語の画面には出さない
+    if (failed && !stopped && LANG === "ja" && job.message) nodes.push(para("led-sub", job.message));
+    return ledRow("setLastJob", nodes);
+  }
+
+  function indexActs(d) {
+    const run = S.dead ? null : runOf(S.status);
+    const wrap = el("div", "set-do");
+    if (d.index && d.index.snapshot) {
+      wrap.append(flagLine("warn", "info", t("actSnapshot")));
+      return wrap;
+    }
+    const off = !!run || !!S.sending || !!S.dead;
+    if (S.ask === "rebuild" && !run) {
+      wrap.append(
+        el("p", "set-ask", t("askRebuild")),
+        actsRow(actButton("idx-rebuild-yes", "actRebuildYes", { primary: true, disabled: off }),
+          actButton("idx-cancel", "actCancel")),
+      );
+    } else {
+      wrap.append(
+        actsRow(
+          actButton("idx-update", "actUpdate", { disabled: off }),
+          actButton("idx-rebuild", "actRebuild", { disabled: off }),
+          run && run.here ? actButton("idx-stop", "actStop", { disabled: !!S.sending }) : null,
+        ),
+        hintLine("actUpdateHint", run),
+      );
+    }
+    if (S.actErr) wrap.append(flagLine("err", "error", S.actErr));
+    return wrap;
+  }
+
+  // 誤りの文。フォルダ・設定・起動の誤りは、日本語の画面では、サーバーの詳しい文を出す
+  function actErrorText(e) {
+    const detailed = e.code === "bad_folder" || e.code === "config_error" || e.code === "job_failed";
+    return detailed && LANG === "ja" && e.serverMessage ? e.serverMessage : errorText(e);
+  }
+
+  async function post(path, body) {
+    return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  }
+
+  // 索引づくりを始める。始まったら true。誤りは、フォルダ選びの中(ed があれば)か、索引の面に出す
+  async function startIndex(action, folders) {
+    if (S.sending || S.dead) return false;
+    const ed = folders ? S.edit : null;
+    S.sending = action;
+    S.actErr = null;
+    if (ed) ed.err = null;
+    renderSettings();
+    let r = null;
+    let fail = null;
+    try {
+      r = await post("/api/index", folders ? { action, folders } : { action });
+    } catch (e) {
+      fail = e;
+    }
+    S.sending = "";
+    if (fail) {
+      if (fail.code === "network") return goDead("gone");
+      if (fail.status === 403 && fail.code !== "not_from_page") return goDead("forbidden");
+      const text = actErrorText(fail);
+      if (ed) ed.err = text;
+      else S.actErr = text;
+      renderSettings();
+      announce(text);
+      return false;
+    }
+    S.ask = "";
+    if (r.started) {
+      S.jobId = r.job && r.job.id ? r.job.id : "";
+      if (action !== "create") S.edit = null;       // 作っている間は、選んだフォルダをそのまま見せる
+    } else if (ed) {
+      ed.plan = null;
+      ed.note = t("foldSame");
+    }
+    await loadStatus(false);
+    if (S.view === "settings") {
+      renderSettings();
+      if (r.started) focusAct("idx-stop");
+    }
+    return !!r.started;
+  }
+
+  async function stopIndex() {
+    if (S.sending || S.dead) return;
+    S.sending = "stop";
+    renderSettings();
+    try {
+      await post("/api/index/stop", {});
+    } catch (e) {
+      S.sending = "";
+      if (e.code === "network") return goDead("gone");
+      if (e.status === 403 && e.code !== "not_from_page") return goDead("forbidden");
+      S.actErr = errorText(e);
+      renderSettings();
+      announce(S.actErr);
+      return;
+    }
+    S.sending = "";
+    await loadStatus(false);
+    if (S.view === "settings") {
+      renderSettings();
+      focusAct("idx-update");
+    }
+  }
+
+  // ---- フォルダ選び(索引を作るとき・検索するフォルダを変えるとき)
+
+  function folderData(d) {
+    return (d && d.folders) || { items: [], whole: false, omitted: 0 };
+  }
+
+  // 一覧に出すフォルダ: サーバーが知らせたもの(直下のフォルダと、今の検索するフォルダ)と、欄で足したもの
+  function folderItems(d) {
+    const items = folderData(d).items;
+    const seen = new Set(items.map((i) => i.path.toLowerCase()));
+    const extra = (S.edit ? S.edit.extra : []).filter((p) => !seen.has(p.toLowerCase()))
+      .map((p) => ({ path: p, exists: true, listed: false }));
+    return items.concat(extra);
+  }
+
+  function startEdit(mode, d) {
+    const f = folderData(d);
+    S.edit = {
+      mode,
+      picked: new Set(f.items.filter((i) => i.checked).map((i) => i.path)),
+      whole: !!f.whole,
+      extra: [],
+      typed: "",
+      plan: null,
+      sent: null,
+      note: null,
+      err: null,
+    };
+  }
+
+  // 作業フォルダの外を指しているか(絶対パスか、.. で始まる)
+  function isOutside(path) {
+    return /^([a-zA-Z]:[\\/]|[\\/]|\.\.([\\/]|$))/.test(path);
+  }
+
+  function pickedList() {
+    const ed = S.edit;
+    const out = [];
+    if (!ed) return out;
+    if (ed.whole) out.push(".");
+    for (const it of folderItems(S.settings)) {
+      if (it.exists === false || !ed.picked.has(it.path)) continue;
+      if (ed.whole && (it.listed || !isOutside(it.path))) continue;     // 全体に入っている
+      out.push(it.path);
+    }
+    return out;
+  }
+
+  function pickItem(key, value, checked, disabled, nodes) {
+    const lab = el("label", "fold-i" + (disabled ? " is-off" : ""));
+    const box = el("input");
+    box.type = "checkbox";
+    box.value = value;
+    box.dataset.k = key;
+    box.checked = checked;
+    box.disabled = disabled;
+    const text = el("span", "fold-t");
+    for (const n of nodes) {
+      if (n) text.append(n);
+    }
+    lab.append(box, text);
+    return lab;
+  }
+
+  function folderPicker(d) {
+    const ed = S.edit;
+    const f = folderData(d);
+    // 作っている間(索引がまだ無いときの面)は、選び直せない
+    const off = !!S.sending || !!S.dead || (ed.mode === "create" && !!runOf(S.status));
+    const box = el("fieldset", "fold");
+    box.append(el("legend", "fold-h", t("pickH")));
+    const list = el("ul", "fold-l");
+    const whole = el("li", "fold-whole");
+    whole.append(pickItem("whole", ".", ed.whole, off, [
+      el("span", "fold-n", t("pickWhole")), el("span", "fold-sub", t("pickWholeSub")),
+    ]));
+    list.append(whole);
+    for (const it of folderItems(d)) {
+      const covered = ed.whole && (it.listed || !isOutside(it.path));
+      const gone = it.exists === false;
+      const name = el("span", "fold-n mono", it.path);
+      name.setAttribute("translate", "no");
+      const li = el("li");
+      li.append(pickItem("f:" + it.path, it.path, !gone && (covered || ed.picked.has(it.path)), off || covered || gone,
+        [name, gone ? el("span", "fold-sub", t("srcMissing")) : null]));
+      list.append(li);
+    }
+    box.append(list);
+    if (f.omitted) box.append(el("p", "set-hint", t("pickOmitted", { n: NF.format(f.omitted) })));
+    const add = el("div", "fold-add");
+    const label = el("label", "fold-add-l", t("pickAddLabel"));
+    label.htmlFor = "pick-path";
+    const row = el("div", "fold-add-r");
+    const input = el("input", "fold-path");
+    input.type = "text";
+    input.id = "pick-path";
+    input.name = "folder";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("autocapitalize", "off");
+    input.dataset.k = "path";
+    input.value = ed.typed;
+    input.disabled = off;
+    row.append(input, actButton("pick-add", "pickAdd", { disabled: off }));
+    add.append(label, row);
+    box.append(add);
+    return box;
+  }
+
+  function addTyped() {
+    const ed = S.edit;
+    if (!ed) return;
+    const path = ed.typed.trim();
+    if (!path) return;
+    ed.typed = "";
+    ed.plan = null;
+    ed.note = null;
+    ed.err = null;
+    if (path === ".") {
+      ed.whole = true;
+    } else {
+      const known = folderItems(S.settings).find((i) => i.path.toLowerCase() === path.toLowerCase());
+      if (!known) ed.extra.push(path);
+      ed.picked.add(known ? known.path : path);
+    }
+    renderSettings();
+    focusAct("path");
+    announce(t("pickAdded", { path }));
+  }
+
+  function editError(text) {
+    S.edit.err = text;
+    renderSettings();
+    announce(text);
+  }
+
+  // フォルダを変える前に、何が変わるかをサーバーに確かめる(書き換えない)
+  async function checkFolders() {
+    const ed = S.edit;
+    if (!ed || S.sending || S.dead) return;
+    const folders = pickedList();
+    if (!folders.length) return editError(t("pickNone"));
+    S.sending = "check";
+    ed.err = null;
+    ed.note = null;
+    renderSettings();
+    let r = null;
+    let fail = null;
+    try {
+      r = await post("/api/index", { action: "folders", folders, dry_run: true });
+    } catch (e) {
+      fail = e;
+    }
+    S.sending = "";
+    if (S.edit !== ed) return;
+    if (fail) {
+      if (fail.code === "network") return goDead("gone");
+      if (fail.status === 403 && fail.code !== "not_from_page") return goDead("forbidden");
+      return editError(actErrorText(fail));
+    }
+    if (r.result === "unchanged") {
+      ed.note = t("foldSame");
+      renderSettings();
+      focusAct("fold-check");
+      announce(ed.note);
+      return;
+    }
+    ed.plan = r.plan || {};
+    ed.sent = folders;
+    renderSettings();
+    focusAct("fold-apply");
+    announce(t("planLead"));
+  }
+
+  function createIndex(d) {
+    if (d.preset) return startIndex("create");
+    const folders = pickedList();
+    if (!folders.length) return editError(t("pickNone"));
+    return startIndex("create", folders);
+  }
+
+  function planNames(list) {
+    const p = para("led-mono", (list || []).map((x) => x.root || x.id).join(LANG === "ja" ? "、" : ", "));
+    return p;
+  }
+
+  function planBox(plan) {
+    const box = el("div", "plan");
+    box.append(el("p", "set-ask", t("planLead")));
+    const dl = el("dl", "led");
+    if ((plan.add || []).length) dl.append(ledRow("planAdd", [planNames(plan.add)]));
+    if ((plan.remove || []).length) dl.append(ledRow("planRemove", [planNames(plan.remove), para("led-sub", t("planRemoveSub"))]));
+    if ((plan.keep || []).length) dl.append(ledRow("planKeep", [planNames(plan.keep)]));
+    box.append(dl);
+    return box;
+  }
+
+  // 索引がまだ無いときの面: フォルダを選んで、索引を作る
+  function createSection(d) {
+    const s = section("create", "setCreateH");
+    const run = S.dead ? null : runOf(S.status);
+    const off = !!run || !!S.sending || !!S.dead;
+    s.append(el("p", "set-lead", t("setCreateLead")));
+    const dl = el("dl", "led");
+    const now = ledRow("setState", setNowNodes());
+    now.lastChild.id = "set-now";
+    dl.append(now, ledRow("setPlace", [para("led-path", d.index_place || "")]));
+    const last = lastJobRow();
+    if (last) dl.append(last);
+    s.append(dl);
+    const body = el("div", "set-do");
+    let can = true;
+    if (d.preset) {
+      // 設定ファイルがあるときは、そこに書いてあるフォルダで作る
+      if (d.preset.error) {
+        can = false;
+        body.append(flagLine("err", "error", t("setPresetError")), para("led-path", d.preset.config || ""));
+        if (LANG === "ja") body.append(para("led-sub", d.preset.error));
+      } else {
+        body.append(el("p", "set-ask", t("setPresetLead")), para("led-path", d.preset.config || ""),
+          planNames((d.preset.sources || []).map((x) => ({ root: x.folder || x.id }))));
+      }
+    } else {
+      body.append(folderPicker(d));
+    }
+    if (S.edit && S.edit.err) body.append(flagLine("err", "error", S.edit.err));
+    if (S.actErr) body.append(flagLine("err", "error", S.actErr));
+    body.append(
+      actsRow(
+        actButton("idx-create", "actCreate", { primary: true, big: true, disabled: off || !can }),
+        run && run.here ? actButton("idx-stop", "actStop", { big: true, disabled: !!S.sending }) : null,
+      ),
+      hintLine("setCreateNote", run),
+    );
+    s.append(body);
     return s;
   }
 
   function sourcesSection(d) {
     const s = section("sources", "setSourcesH");
+    const ed = S.edit && S.edit.mode === "folders" ? S.edit : null;
+    const run = S.dead ? null : runOf(S.status);
+    const off = !!run || !!S.sending || !!S.dead;
+    if (ed) {
+      const body = el("div", "set-do is-first");
+      if (ed.plan) {
+        body.append(planBox(ed.plan));
+        if (ed.err) body.append(flagLine("err", "error", ed.err));
+        body.append(actsRow(
+          actButton("fold-apply", "foldApply", { primary: true, disabled: off }),
+          actButton("fold-back", "foldBack", { disabled: !!S.sending }),
+          actButton("fold-cancel", "actCancel", { disabled: !!S.sending }),
+        ));
+        if (run) body.append(el("p", "set-hint", t("actBusy")));
+      } else {
+        body.append(folderPicker(d));
+        if (ed.err) body.append(flagLine("err", "error", ed.err));
+        if (ed.note) body.append(flagLine("warn", "info", ed.note));
+        body.append(actsRow(
+          actButton("fold-check", "foldCheck", { primary: true, disabled: !!S.sending || !!S.dead }),
+          actButton("fold-cancel", "actCancel", { disabled: !!S.sending }),
+        ));
+      }
+      s.append(body);
+      return s;
+    }
     const table = el("table", "srcs");
     const head = el("tr");
     head.append(el("th", null, t("colFolder")), el("th", "n", t("colFiles")), el("th", "n", t("colPassages")));
@@ -659,6 +1116,11 @@
     }
     table.append(thead, body);
     s.append(table);
+    if (!(d.index && d.index.snapshot)) {
+      const acts = el("div", "set-do");
+      acts.append(actsRow(actButton("fold-edit", "foldEdit", { disabled: off })));
+      s.append(acts);
+    }
     return s;
   }
 
@@ -667,7 +1129,7 @@
     const e = d.embedding || {};
     const st = S.status;
     const dl = el("dl", "led");
-    if (st) {
+    if (st && !st.no_index) {
       const state = st.embedding.state;
       const why = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
       dl.append(ledRow("setSemantic", [el("p", "led-strong", t("emb_" + state)), why ? para("led-sub", why) : null]));
@@ -703,10 +1165,12 @@
       );
     }
     const differs = !!(e.enabled && m && m.name && e.index_model && e.index_model !== m.name);
-    dl.append(ledRow("setIndexModel", [
-      e.index_model ? para("led-mono", e.index_model) : t("setIndexModelNone"),
-      differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
-    ]));
+    if (!d.no_index) {
+      dl.append(ledRow("setIndexModel", [
+        e.index_model ? para("led-mono", e.index_model) : t("setIndexModelNone"),
+        differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
+      ]));
+    }
     s.append(dl, fill(el("p", "set-foot"), "setModelHow", { cmd: cmdCode("/context-setup") }));
     return s;
   }
@@ -728,7 +1192,13 @@
     }
     const left = el("div", "set-col");
     const right = el("div", "set-col");
-    left.append(indexSection(d), sourcesSection(d));
+    if (d.no_index) {
+      if (!d.preset && !(S.edit && S.edit.mode === "create")) startEdit("create", d);
+      left.append(createSection(d));
+    } else {
+      if (S.edit && S.edit.mode === "create") S.edit = null;
+      left.append(indexSection(d), sourcesSection(d));
+    }
     right.append(modelSection(d));
     const grid = el("div", "set-grid");
     grid.append(left, right);
@@ -1532,8 +2002,26 @@
 
   // ---- 何も無いとき・0 件・当たらないとき
 
+  // 索引がまだ無い: 設定の表示で作る
+  function noIndexState(st) {
+    const box = el("div", "empty");
+    box.append(el("h2", "empty-h", t("noIndexTitle")));
+    const p = el("p", "empty-lead");
+    const ws = el("b", "mono", st.workspace.name);
+    ws.setAttribute("translate", "no");
+    fill(p, "noIndexBody", { ws });
+    box.append(p);
+    const go = button("btn primary", t("noIndexGo"));
+    go.dataset.act = "to-settings";
+    const row = el("div", "set-acts");
+    row.append(go);
+    box.append(row);
+    return box;
+  }
+
   function emptyState() {
     const st = S.status;
+    if (st && st.no_index) return noIndexState(st);
     const box = el("div", "empty");
     box.append(el("h2", "empty-h", t("emptyTitle")));
     if (st) {
@@ -1844,6 +2332,59 @@
 
   // ---- 入力
 
+  // 設定の表示のボタン
+  const SET_ACTS = {
+    "to-settings": () => setView("settings", { focus: true }),
+    "idx-create": () => createIndex(S.settings || {}),
+    "idx-update": () => startIndex("update"),
+    "idx-rebuild": () => {
+      S.ask = "rebuild";
+      S.actErr = null;
+      renderSettings();
+      focusAct("idx-rebuild-yes");
+    },
+    "idx-rebuild-yes": () => startIndex("rebuild"),
+    "idx-cancel": () => {
+      S.ask = "";
+      renderSettings();
+      focusAct("idx-rebuild");
+    },
+    "idx-stop": () => stopIndex(),
+    "fold-edit": () => {
+      startEdit("folders", S.settings);
+      renderSettings();
+      focusAct("whole");
+    },
+    "fold-check": () => checkFolders(),
+    "fold-apply": () => (S.edit && S.edit.sent ? startIndex("folders", S.edit.sent) : undefined),
+    "fold-back": () => {
+      if (!S.edit) return;
+      S.edit.plan = null;
+      S.edit.err = null;
+      renderSettings();
+      focusAct("fold-check");
+    },
+    "fold-cancel": () => {
+      S.edit = null;
+      renderSettings();
+      focusAct("fold-edit");
+    },
+    "pick-add": () => addTyped(),
+  };
+
+  // フォルダ選びのチェック
+  function onChange(e) {
+    const n = e.target;
+    const ed = S.edit;
+    if (!ed || !(n instanceof HTMLInputElement) || n.type !== "checkbox" || !n.closest(".fold")) return;
+    if (n.dataset.k === "whole") ed.whole = n.checked;
+    else if (n.checked) ed.picked.add(n.value);
+    else ed.picked.delete(n.value);
+    ed.note = null;
+    ed.err = null;
+    renderSettings();
+  }
+
   function onClick(e) {
     const target = e.target instanceof Element ? e.target : null;
     if (!target) return;
@@ -1858,6 +2399,7 @@
       $("q").value = b.dataset.q;
       return search(b.dataset.q, { focusAfter: true });
     }
+    if (act && Object.prototype.hasOwnProperty.call(SET_ACTS, act)) return SET_ACTS[act]();
     const rowEl = b.closest(".row");
     const i = rowEl ? Number(rowEl.dataset.i) : S.sel;
     switch (act) {
@@ -1890,6 +2432,11 @@
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     const tgt = e.target instanceof Element ? e.target : null;
     const typing = isTextField(tgt);
+    if (e.key === "Enter" && tgt && tgt.id === "pick-path") {
+      e.preventDefault();
+      addTyped();
+      return;
+    }
     if (e.key === "Escape") {
       if (tgt && tgt.id === "q") {
         e.preventDefault();
@@ -1968,6 +2515,10 @@
     renderResults();
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
+    $("setv").addEventListener("change", onChange);
+    $("setv").addEventListener("input", (e) => {
+      if (S.edit && e.target && e.target.id === "pick-path") S.edit.typed = e.target.value;
+    });
     $("find").addEventListener("submit", (e) => {
       e.preventDefault();
       search($("q").value, {});
@@ -2007,12 +2558,14 @@
       // iframe で focus を許されないときは、そのまま
     }
     loadStatus(true).then((ok) => {
+      // 索引がまだ無ければ、作るところ(設定の表示)から始める
+      if (ok && S.status && S.status.no_index && S.view === "search") setView("settings", { silent: true });
       const q = hashQuery();
       if (ok) {
         applyHashMode();
         applyHashSources();
       }
-      if (ok && q) {
+      if (ok && q && !(S.status && S.status.no_index)) {
         $("q").value = q;
         search(q, {});
       }

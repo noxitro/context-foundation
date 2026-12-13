@@ -1395,6 +1395,183 @@ kbd {
   color: var(--ink);
 }
 
+/* ---- 設定の表示の操作(索引づくりのボタン・フォルダ選び)。台帳の下に、太い線で仕切って置く */
+
+.set-lead {
+  max-width: 68ch;
+  padding: 0 20px 12px;
+}
+
+.set-do {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.set-do.is-first {
+  padding-top: 4px;
+  border-top: 0;
+}
+
+.set-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-ask {
+  max-width: 68ch;
+}
+
+.set-hint {
+  max-width: 68ch;
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.fold {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fold-h {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--mute);
+}
+
+.fold-l {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15em, 1fr));
+  column-gap: var(--gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair);
+}
+
+.fold-whole {
+  grid-column: 1 / -1;
+  border-bottom: 1px solid var(--hair);
+}
+
+.fold-i {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 36px;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.fold-i.is-off {
+  cursor: default;
+}
+
+.fold-i.is-off .fold-n {
+  color: var(--mute);
+}
+
+.fold-i input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+}
+
+.fold-t {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.fold-n {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.fold-n.mono {
+  font: 600 13.5px/20px var(--mono);
+}
+
+.fold-sub {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.fold-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fold-add-l {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.fold-add-r {
+  display: flex;
+  gap: 8px;
+  max-width: 40em;
+}
+
+.fold-path {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  font: 13px var(--mono);
+  color: var(--ink);
+  background: var(--label);
+  border: 1px solid var(--field);
+  border-radius: 3px;
+}
+
+.fold-path:focus-visible {
+  outline-offset: -2px;
+}
+
+.fold-path:disabled {
+  opacity: 0.6;
+}
+
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan .led-r {
+  padding-right: 0;
+  padding-left: 0;
+}
+
+@media (pointer: coarse) {
+  .set-acts .btn,
+  .fold-i {
+    min-height: 44px;
+  }
+
+  .fold-i {
+    align-items: center;
+  }
+
+  .fold-path {
+    height: 44px;
+  }
+}
+
 .srcs {
   width: 100%;
   border-collapse: collapse;
@@ -2089,6 +2266,21 @@ mark {
     grid-template-columns: 7em minmax(0, 1fr);
     column-gap: 10px;
     padding: 9px var(--pad);
+  }
+
+  .set-lead {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .set-do {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  /* 16px より小さい入力欄は、iOS が focus で画面を拡大する */
+  .fold-path {
+    font-size: 16px;
   }
 
   .set-foot {

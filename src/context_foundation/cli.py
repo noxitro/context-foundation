@@ -790,15 +790,34 @@ def cmd_ui(args) -> int:
     if args.idle_minutes < 0:
         sys.stderr.write("--idle-minutes は 0 以上です(0 なら使わなくても終わらない)\n")
         return EXIT_USAGE
-    path = find_config(args.config)
-    if path is None:
-        sys.stderr.write("索引(.cf/index.db)が見つかりません。作業フォルダで "
-                         f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` を実行するか、"
-                         "--config で場所を指定してください\n")
-        return EXIT_NO_INDEX
+    cfg, workspace = None, None
+    if args.workspace:
+        # 索引がまだ無くても開く(設定の表示から索引を作れる)。あれば、その索引で開く
+        from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME
+        if args.config or os.environ.get("CF_CONFIG"):
+            raise ConfigError("--workspace と --config / CF_CONFIG は同時に使えません")
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            sys.stderr.write(f"作業フォルダがありません: {workspace}\n")
+            return EXIT_USAGE
+        cf = workspace / CONFIG_DIR_NAME
+        path = next((q for q in (cf / CONFIG_FILE_NAME, cf / INDEX_FILE_NAME) if q.is_file()), None)
+        if path is not None:
+            loaded = load_config(path)
+            if loaded.index_path.is_file():
+                cfg, workspace = loaded, None
+    else:
+        path = find_config(args.config)
+        if path is None:
+            sys.stderr.write("索引(.cf/index.db)が見つかりません。作業フォルダで "
+                             f"`{command_hint('index <フォルダ> [<フォルダ> ...]')}` を実行するか、"
+                             "--config で場所を指定してください(`ui --workspace <フォルダ>` なら、索引が無くても"
+                             "開き、画面から作れます)\n")
+            return EXIT_NO_INDEX
+        cfg = load_config(path)
     try:
-        return run(load_config(path), port=args.port, as_json=args.json, open_browser=not args.no_open,
-                   idle_minutes=args.idle_minutes, parent_pid=args.parent_pid)
+        return run(cfg, port=args.port, as_json=args.json, open_browser=not args.no_open,
+                   idle_minutes=args.idle_minutes, parent_pid=args.parent_pid, workspace=workspace)
     except IndexError_ as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_NO_INDEX
@@ -945,6 +964,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ui", help="人が使う検索の画面(127.0.0.1 だけの HTTP サーバー。モデルは呼ばない)",
                        allow_abbrev=False)
     common(p)
+    p.add_argument("--workspace", help="この作業フォルダで開く。索引がまだ無くても開き、画面から作れる")
     p.add_argument("--port", type=int, default=0, help="待ち受ける番号(既定 0: 空いている番号)")
     p.add_argument("--no-open", action="store_true", help="ブラウザーを開かない")
     p.add_argument("--json", action="store_true",
