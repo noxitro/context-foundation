@@ -500,10 +500,20 @@
     return Object.prototype.hasOwnProperty.call(TEXT, key);
   }
 
+  // 大きさ。数は、その言語の書き方で(小数点と桁の区切り)。数と単位の間は、行を分けない空白
   function sizeText(bytes) {
     const n = Number(bytes) || 0;
-    if (n >= 1e9) return (n / 1e9).toFixed(2) + " GB";
-    return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + " MB";
+    const num = (v, digits) => new Intl.NumberFormat(LANG === "ja" ? "ja-JP" : "en-US",
+      { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(v);
+    if (n >= 1e9) return num(n / 1e9, 2) + "\u00a0GB";
+    return num(n / 1e6, n >= 1e7 ? 0 : 1) + "\u00a0MB";
+  }
+
+  // コマンドの名前(訳させない)
+  function cmdCode(text) {
+    const c = el("code", null, text);
+    c.setAttribute("translate", "no");
+    return c;
   }
 
   // 実行先の名前(onnxruntime の DmlExecutionProvider など)を、短い呼び名にする
@@ -615,7 +625,7 @@
       ledRow("setPlace", [para("led-path", idx.path || "")]),
       ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),
     );
-    s.append(dl, fill(el("p", "set-foot"), "setIndexHow", { cmd: el("code", null, "/context-index") }));
+    s.append(dl, fill(el("p", "set-foot"), "setIndexHow", { cmd: cmdCode("/context-index") }));
     return s;
   }
 
@@ -697,7 +707,7 @@
       e.index_model ? para("led-mono", e.index_model) : t("setIndexModelNone"),
       differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
     ]));
-    s.append(dl, fill(el("p", "set-foot"), "setModelHow", { cmd: el("code", null, "/context-setup") }));
+    s.append(dl, fill(el("p", "set-foot"), "setModelHow", { cmd: cmdCode("/context-setup") }));
     return s;
   }
 

@@ -315,6 +315,13 @@ button {
   border-left: 0;
 }
 
+/* 指で押す画面では、押せる高さを 44px に広げる */
+@media (pointer: coarse) {
+  .view-b {
+    min-height: 44px;
+  }
+}
+
 .view-b:hover:not([aria-pressed="true"]) {
   background: color-mix(in srgb, var(--band-ink) 14%, transparent);
 }
@@ -1294,6 +1301,7 @@ kbd {
   font-size: 18px;
   font-weight: 700;
   line-height: 1.4;
+  text-wrap: balance;
   border-bottom: 1px solid var(--line);
 }
 
