@@ -148,6 +148,7 @@ def test_extension_adds_the_index_command_and_its_library_passes_its_tests():
     assert ext.count("openLog(") >= 3 and 'fd === null ? "ignore" : fd' in ext
     # 誤りの文は、合言葉を伏せてから出す
     assert "hideToken(err?.message ?? err)" in ext and "hideToken(canvasDeclineText(" in ext
+    assert "hideToken(settingsCanvasDeclineText(" in ext
     # 子は家のフォルダで動くので、利用者が入れたモデルのフォルダは、渡す前にセッションの作業フォルダから
     # 数えた絶対パスにする。索引のフォルダは相対のまま渡すが、そのときは必ず --workspace か --config(どちらも
     # 絶対パス)を添え、ctxf.py に作業フォルダから数えさせる(今のフォルダを見させない)

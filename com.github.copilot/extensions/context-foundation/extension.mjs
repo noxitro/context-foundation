@@ -775,8 +775,9 @@ const session = joined.session;
 canvasDeclared = joined.canvases;
 // canvas を宣言できなかったわけは黙って捨てずに、タイムラインに 1 行出す(コマンドは使える)
 if (joined.error) {
-  const text = joined.canvases ? settingsCanvasDeclineText(joined.error) : canvasDeclineText(joined.error);
-  say(hideToken(text), "warning").catch(() => { });
+  // 誤りの文は、合言葉を伏せてから出す
+  const text = joined.canvases ? hideToken(settingsCanvasDeclineText(joined.error)) : hideToken(canvasDeclineText(joined.error));
+  say(text, "warning").catch(() => { });
 }
 
 // pid のプロセスが生きているか。分からなければ null(Windows でも、kill の 0 は有無を確かめるだけ)

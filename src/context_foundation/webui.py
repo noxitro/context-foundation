@@ -68,13 +68,13 @@ GET /api/status → 200
     "index_stamp": "<大きさ>-<更新の時刻>"                        索引のファイルが替わったかを見る印
   }
 
-GET /api/activity[?watch=1] → 200(0.8.0 から)
+GET /api/activity[?watch=1] → 200(0.7.3 から)
   {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "index_stamp": ...}(status と同じ項目)
   索引を開かない軽い問い合わせ。画面は、見えている間、これを数秒おきに引いて、自動の更新や索引づくりが始まった
   ことを知る。watch=1 を付けた問い合わせは、何も走っていなければ、使われていない時間を数え直さない(開いたままの
   画面が、サーバーを終わらせなくしない)。走っている間は数え直す(進み具合を見ている間は終わらない)。
 
-GET /api/settings → 200(0.8.0 から。設定の表示の中身。読み取りだけで、モデルは読み込まない)
+GET /api/settings → 200(0.7.3 から。設定の表示の中身。読み取りだけで、モデルは読み込まない)
   {
     "workspace": {"name", "path"}, "config": "<設定か索引のパス>", "config_kind": "stored" | "toml",
     "index": status の index に {"path": "<索引のファイル>"} を足したもの,

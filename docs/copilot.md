@@ -667,7 +667,7 @@ canvas「コード検索」(id は `context-search`)に開きます。
 - Copilot を使わないときは、`search-ui.bat`(ダブルクリック)か `ctxf ui`
   で、ブラウザーに開きます
 
-#### 設定の表示と、進み具合の帯(次の版から)
+#### 設定の表示と、進み具合の帯(0.7.3 から)
 
 索引づくりと用意を、コマンドのダイアログではなく canvas の画面でできる
 ようにする作業の 1 段目です(この段は読み取りだけ)。
@@ -1861,7 +1861,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.7.2"
+  "version": "0.7.3"
 }
 ```
 

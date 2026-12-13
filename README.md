@@ -173,7 +173,7 @@ time it starts, never calls the model, and never writes to the index.
 | GitHub Copilot app | Command palette (Ctrl+Shift+P) → Canvases → "コード検索", or `/context-find` once the session has started |
 | Without Copilot | Double-click `search-ui.bat` (asks for the workspace), or run `ctxf ui` |
 
-Index status (next version): the "検索 | 設定" (Search | Settings) switch at
+Index status (since 0.7.3): the "検索 | 設定" (Search | Settings) switch at
 the top right shows the settings view: the index (when it was built, file
 and passage counts, the last automatic update, where it is), the folders
 that are searched, and the embedding model (whether its files are on this

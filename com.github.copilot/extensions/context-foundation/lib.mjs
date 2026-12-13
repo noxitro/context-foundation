@@ -1094,7 +1094,7 @@ export const searchCanvasDeclaration = () => ({
   inputSchema: { type: "object", properties: { q: { type: "string", description: "Initial search text" } } },
 });
 
-// canvas「コード検索の設定」(0.8.0 から)。検索の画面と同じページの、設定の表示(#view=settings)を開く。
+// canvas「コード検索の設定」(0.7.3 から)。検索の画面と同じページの、設定の表示(#view=settings)を開く。
 // 索引の状況・検索するフォルダ・埋め込みモデルと、索引の書き直しの進み具合を見る。actions は宣言しない
 // (actions はエージェントが呼べる。索引づくりや用意を、エージェントが始められる形にしない)
 export const SETTINGS_CANVAS_ID = "context-settings";

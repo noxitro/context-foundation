@@ -1101,7 +1101,7 @@ def test_cross_site_requests_are_refused_even_with_the_token(ui):
         assert status in (200, 204) and headers.get("cross-origin-resource-policy") == "same-origin", path
 
 
-# ---- 設定の表示と、進み具合(0.8.0)
+# ---- 設定の表示と、進み具合(0.7.3)
 
 def test_activity_is_quiet_and_light_when_nothing_runs(ui):
     status, act = api(ui, "/api/activity")
