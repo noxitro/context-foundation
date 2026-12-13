@@ -326,6 +326,11 @@ def _read_state(cfg: Config) -> dict | None:
     for k in ("state", "result", "message", "started", "finished", "seconds", "pid"):
         if raw.get(k) is not None:
             out[k] = raw[k]
+    # 確かめで済まず、索引を書き直している印と、そのわけ(走っている間だけ。画面が、進み具合の帯に出す)
+    if raw.get("state") == "running":
+        for k in ("phase", "reason"):
+            if isinstance(raw.get(k), str):
+                out[k] = raw[k]
     if out.get("state") == "running":
         pid = out.get("pid")
         if not isinstance(pid, int) or pid_alive(pid) is False:
@@ -335,6 +340,38 @@ def _read_state(cfg: Config) -> dict | None:
             if progress:
                 out["progress"] = progress
     return out
+
+
+# ---- 手動の索引づくりの様子(検索の画面の進み具合の帯に出す。0.8.0 から) ----
+
+BUILD_LOG_NAME = "context-index.log"     # 拡張と検索の画面から始めた索引づくりのログ(毎回書き直す)
+BUILD_LOG_FRESH_SECONDS = 120            # ログが、これより前に書かれたままなら、今の索引づくりのものとはみなさない
+
+
+def read_build(cfg: Config, auto: dict | None = None) -> dict | None:
+    """作業フォルダの索引を書き直している、自動の更新ではない索引づくり(`ctxf index`・/context-index)の様子。
+    {pid, progress?}。走っていなければ None。auto は read_state の結果(その pid の書き直しは、自動の更新として
+    出すので、ここでは数えない)。ターミナルから流した索引づくりは、ログがここに無いので、進み具合は付かない。
+    例外は出さない。"""
+    try:
+        pid = running_index_build(cfg.index_path)
+        if pid is None or (auto and auto.get("state") == "running" and auto.get("pid") == pid):
+            return None
+        out: dict = {"pid": pid}
+        since = time.time() - BUILD_LOG_FRESH_SECONDS
+        try:
+            st = cfg.index_path.with_name(cfg.index_path.name + f".tmp-{pid}").stat()
+            born = getattr(st, "st_birthtime", None) or (st.st_ctime if os.name == "nt" else None)
+            if born:
+                since = max(since, born)
+        except OSError:
+            pass
+        progress = read_progress(cfg.cf_dir / BUILD_LOG_NAME, since)
+        if progress:
+            out["progress"] = progress
+        return out
+    except Exception:
+        return None
 
 
 # ---- 進み具合(status に出す。0.6.3 から) ----

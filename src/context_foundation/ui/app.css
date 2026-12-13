@@ -290,13 +290,135 @@ button {
   font-weight: 700;
 }
 
-.upd {
+/* 表示の切り替え(検索 | 設定)。押されているほうは、白い札(閉じた状態の札と同じ反転) */
+
+.views {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--band-line);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.view-b {
+  min-height: 32px;
+  padding: 0 14px;
+  font: 600 13px var(--sans);
+  color: var(--band-ink);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--band-line);
+  cursor: pointer;
+}
+
+.view-b:first-child {
+  border-left: 0;
+}
+
+.view-b:hover:not([aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--band-ink) 14%, transparent);
+}
+
+.view-b[aria-pressed="true"] {
+  background: var(--band-ink);
+  color: var(--band);
+  font-weight: 700;
+}
+
+.view-b:focus-visible {
+  outline-offset: -4px;
+}
+
+.view-b[aria-pressed="true"]:focus-visible {
+  outline-color: var(--band);
+}
+
+/* 進み具合の帯(案内板の下の段)。索引の書き直しが走っている間と、終わった直後にだけ出る。
+   何 % かが分からない間は、棒の枠を破線にする(動きは足さない) */
+
+.prog {
   flex: 1 0 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 14px;
+  margin-top: 4px;
+  padding-top: 9px;
+  border-top: 1px solid var(--band-line);
   font-size: 12.5px;
   color: var(--band-mute);
+}
+
+.prog-what {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+
+.prog-what b {
+  color: var(--band-ink);
+  font-weight: 700;
+}
+
+.prog.is-done .prog-what {
+  align-items: center;
+  gap: 0 8px;
+  color: var(--band-ink);
+}
+
+.prog-bar {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 160px;
+  min-width: 96px;
+  max-width: 420px;
+  height: 10px;
+  border: 1px solid var(--band-ink);
+  border-radius: 1px;
+  background: transparent;
+  color: var(--band-ink);
+  overflow: hidden;
+}
+
+.prog-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.prog-bar::-webkit-progress-value {
+  background: var(--band-ink);
+}
+
+.prog-bar::-moz-progress-bar {
+  background: var(--band-ink);
+}
+
+.prog-bar:indeterminate {
+  border-style: dashed;
+  border-color: var(--band-line);
+}
+
+.prog-bar:indeterminate::-webkit-progress-value {
+  background: transparent;
+}
+
+.prog-bar:indeterminate::-moz-progress-bar {
+  background: transparent;
+}
+
+.prog-num {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.prog-num .num {
+  min-width: 4ch;
+  text-align: right;
+  font-weight: 700;
+  color: var(--band-ink);
 }
 
 /* ---- 検索欄と方法 */
@@ -1129,6 +1251,215 @@ kbd {
   font-weight: 600;
 }
 
+/* ---- 設定の表示(索引の台帳)。書架の面に、項目と値を細線で仕切って並べる */
+
+.setv {
+  min-height: 0;
+  padding: 20px var(--pad) 32px;
+  overflow: auto;
+}
+
+.setv:focus {
+  outline: 0;
+}
+
+.setv-in {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 1240px;
+}
+
+.set-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.set-col {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.set {
+  background: var(--surf);
+  border: 1px solid var(--line);
+}
+
+.set-h {
+  padding: 14px 20px 10px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--line);
+}
+
+.set-wait {
+  color: var(--mute);
+}
+
+.led {
+  margin: 0;
+}
+
+.led-r {
+  display: grid;
+  grid-template-columns: 9.5em minmax(0, 1fr);
+  column-gap: var(--gap);
+  padding: 10px 20px;
+  border-top: 1px solid var(--hair);
+}
+
+.led-r:first-child {
+  border-top: 0;
+}
+
+.led dt {
+  padding-top: 2px;
+  font-size: 12px;
+  color: var(--mute);
+}
+
+.led dd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.led-strong {
+  font-weight: 700;
+}
+
+.led-sub {
+  font-size: 12.5px;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+.led-sub .num,
+.led-sub .val {
+  color: var(--ink);
+}
+
+.led-mono {
+  font: 600 14px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.led-path {
+  font: 12.5px/20px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.led-flag {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.led-flag > .ico {
+  margin-top: 2px;
+}
+
+.led-flag.is-warn {
+  color: var(--warn);
+}
+
+.led-flag.is-err {
+  color: var(--err);
+}
+
+.set-foot {
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.set-foot code {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.srcs {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.srcs th,
+.srcs td {
+  padding: 10px 20px;
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.srcs thead th {
+  padding: 8px 20px 6px;
+  font-size: 12px;
+  color: var(--mute);
+  border-bottom: 1px solid var(--hair);
+}
+
+.srcs tbody tr + tr > * {
+  border-top: 1px solid var(--hair);
+}
+
+.srcs .n {
+  width: 1%;
+  padding-left: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.srcs thead .n {
+  font-family: var(--sans);
+}
+
+.src-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 14px/1.45 var(--mono);
+}
+
+.src-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.src > .led-path {
+  margin-top: 2px;
+  padding-left: 21px;
+  color: var(--mute);
+}
+
+.src > .led-flag {
+  margin-top: 2px;
+  padding-left: 21px;
+}
+
+.setv .note {
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+}
+
+.setv .note > .ico {
+  margin-left: 0;
+}
+
+.setv .closed {
+  border: 1px solid var(--line);
+}
+
 /* ---- 本文の側(選んだ passage) */
 
 .pv {
@@ -1531,6 +1862,11 @@ mark {
     grid-template-rows: auto auto minmax(0, 1fr) auto;
     overflow: hidden;
   }
+
+  /* 設定の表示: 帯の下の残りを、設定の面が使う(検索欄・作業の場所・最近の問いは出ていない) */
+  body.is-settings {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
 }
 
 /* 広いが低い画面(768×432・960×540 など): 列を潰さず、ページを流す。本文の側は、送っても見えるところに留める */
@@ -1685,8 +2021,85 @@ mark {
     padding: 2px 8px;
   }
 
-  .upd {
+  /* 1 段目は名前と表示の切り替え(名前が残りの幅を取る)、2 段目に作業フォルダと意味の検索の札 */
+  .name {
+    flex: 1 1 auto;
+  }
+
+  .views {
+    order: 1;
+    margin-left: auto;
+  }
+
+  /* 切り替えの後ろで段を替える(高さの無い 1 行。行の間を二重にしないよう、上を詰める) */
+  .band::after {
+    content: "";
+    order: 1;
+    flex: 1 0 100%;
+    height: 0;
+    margin-top: -4px;
+  }
+
+  .ws,
+  .emb {
+    order: 2;
+  }
+
+  .view-b {
+    padding: 0 12px;
+  }
+
+  .prog {
     order: 4;
+  }
+
+  .setv {
+    padding: 14px 0 24px;
+  }
+
+  .set-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .set-col {
+    gap: 14px;
+  }
+
+  .set,
+  .setv .note,
+  .setv .closed {
+    border-left: 0;
+    border-right: 0;
+  }
+
+  .set-h {
+    padding: 12px var(--pad) 8px;
+  }
+
+  .led-r {
+    grid-template-columns: 7em minmax(0, 1fr);
+    column-gap: 10px;
+    padding: 9px var(--pad);
+  }
+
+  .set-foot {
+    padding: 9px var(--pad) 11px;
+  }
+
+  .srcs th,
+  .srcs td,
+  .srcs thead th {
+    padding-left: var(--pad);
+    padding-right: var(--pad);
+  }
+
+  .srcs .n {
+    padding-left: 0;
+  }
+
+  .set-wait {
+    padding: 0 var(--pad);
   }
 
   .bar {

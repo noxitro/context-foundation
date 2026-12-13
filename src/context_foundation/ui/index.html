@@ -19,9 +19,17 @@
   <span class="ws" id="ws" translate="no"></span>
   <p class="facts" id="facts"></p>
   <p class="emb" id="emb"></p>
-  <p class="upd" id="upd" hidden></p>
+  <nav class="views" id="views" data-i18n-label="viewsLabel">
+    <button class="view-b" type="button" data-view="search" aria-pressed="true" data-i18n="viewSearch"></button>
+    <button class="view-b" type="button" data-view="settings" aria-pressed="false" data-i18n="viewSettings"></button>
+  </nav>
+  <div class="prog" id="prog" hidden>
+    <p class="prog-what" id="prog-what"></p>
+    <progress class="prog-bar" id="prog-bar" max="100" aria-labelledby="prog-what"></progress>
+    <p class="prog-num" id="prog-num"></p>
+  </div>
 </header>
-<div class="bar">
+<div class="bar" id="bar">
   <form class="find" id="find" role="search" data-i18n-label="searchRegion" novalidate>
     <input class="q" id="q" type="text" name="q" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" autofocus aria-describedby="q-msg" data-i18n-label="queryLabel" data-i18n-ph="queryPlaceholder">
     <button class="go" id="go" type="submit" data-i18n="search"></button>
@@ -33,7 +41,7 @@
   </div>
   <p class="count" id="count"></p>
 </div>
-<main class="work">
+<main class="work" id="work">
   <section class="list" id="list" data-i18n-label="listLabel">
     <div class="list-head">
       <div class="filter" id="filter" role="group" data-i18n-label="filterLabel"></div>
@@ -59,6 +67,7 @@
   <p class="foot-hint" data-i18n="footHint"></p>
   <div class="recent" id="recent" role="group" data-i18n-label="recentLabel"></div>
 </footer>
+<main class="setv" id="setv" tabindex="-1" data-i18n-label="settingsLabel" hidden></main>
 <div class="vh" id="live" role="status" aria-live="polite"></div>
 <noscript><p class="noscript">This page needs JavaScript. / この画面には JavaScript が要ります。</p></noscript>
 </body>

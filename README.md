@@ -173,6 +173,18 @@ time it starts, never calls the model, and never writes to the index.
 | GitHub Copilot app | Command palette (Ctrl+Shift+P) → Canvases → "コード検索", or `/context-find` once the session has started |
 | Without Copilot | Double-click `search-ui.bat` (asks for the workspace), or run `ctxf ui` |
 
+Index status (next version): the "検索 | 設定" (Search | Settings) switch at
+the top right shows the settings view: the index (when it was built, file
+and passage counts, the last automatic update, where it is), the folders
+that are searched, and the embedding model (whether its files are on this
+PC, where they are kept, what computes the index). In the GitHub Copilot
+app the canvas "コード検索の設定" opens the same view. While the index is
+being rewritten (the automatic update at session start, or
+`/context-index`), both views show a progress strip under the header: what
+is running, the percentage and the time left. The view is read-only for
+now; building the index and setup are still `/context-index` and
+`/context-setup` (moving them to buttons on this page is in progress).
+
 What was checked by hand (other behaviour is not claimed):
 
 - Copilot CLI 1.0.118 with `--experimental`: `/context-find <question>` opened

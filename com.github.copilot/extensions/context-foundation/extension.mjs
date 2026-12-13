@@ -59,6 +59,7 @@ import {
   AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStateOf,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand,
   SEARCH_CANVAS_ID, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId, searchOpenedText,
+  settingsCanvasDeclaration, settingsCanvasDeclineText,
   searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
 } from "./lib.mjs";
 
@@ -699,15 +700,18 @@ function searchConfig(cwd) {
 let canvasDeclared = false;
 
 // canvas が開かれたとき(/context-find から、またはホストの画面から): サーバーを用意して URL を返す。
-// 作業フォルダはホストが知らせるもの(無ければセッションの出来事から)。input の q は最初の質問
-async function openCanvas(ctx) {
-  const cwd = ctx?.session?.workingDirectory || lastCwd(await session.getEvents().catch(() => [])) || process.cwd();
+// 作業フォルダはホストが知らせるもの(無ければセッションの出来事から)。input の q は最初の質問。
+// view が settings なら、同じページの設定の表示(索引の状況と、書き直しの進み具合)を開く
+async function openCanvas(ctx, view = "") {
+  const cwd = ctx?.workingDirectory || ctx?.session?.workingDirectory
+    || lastCwd(await session.getEvents().catch(() => [])) || process.cwd();
   sessionDir = cwd;
   const found = searchConfig(cwd);
   if (found.message) throw new Error(found.message);
   const info = await ensureUiServer(found.config);
   const q = typeof ctx?.input?.q === "string" ? ctx.input.q : "";
-  return { url: searchUrl(info.url, q), title: `コード検索: ${basename(workspaceOf(found.config))}` };
+  const name = basename(workspaceOf(found.config));
+  return { url: searchUrl(info.url, q, view), title: view === "settings" ? `コード検索の設定: ${name}` : `コード検索: ${name}` };
 }
 
 async function searchCommand(ctx) {
@@ -752,20 +756,28 @@ const commands = [
 ];
 // canvas は、SDK が createCanvas を持つときだけ宣言する(実験的な API。持たない SDK・知らないホストでは宣言しない)。
 // 宣言を付けた joinSession が断られたら、付けずにつなぎ直す(ほかのコマンドを使えなくしない)
-const searchCanvas = typeof sdk.createCanvas === "function"
-  ? (() => {
-    try {
-      return sdk.createCanvas({ ...searchCanvasDeclaration(), open: openCanvas });
-    } catch {
-      return null;
-    }
-  })()
-  : null;
-const joined = await joinWithCanvas(joinSession, joinOptions(commands), searchCanvas ? canvasOptions(searchCanvas) : null);
+const declareCanvas = (declaration, open) => {
+  if (typeof sdk.createCanvas !== "function") return null;
+  try {
+    return sdk.createCanvas({ ...declaration, open });
+  } catch {
+    return null;
+  }
+};
+const searchCanvas = declareCanvas(searchCanvasDeclaration(), (ctx) => openCanvas(ctx));
+// 設定の表示(索引の状況と進み具合)。検索の canvas を宣言できたときだけ、並べて宣言する
+const settingsCanvas = searchCanvas ? declareCanvas(settingsCanvasDeclaration(), (ctx) => openCanvas(ctx, "settings")) : null;
+const canvases = [searchCanvas, settingsCanvas].filter(Boolean);
+// 2 つの canvas を受けないホストでは、検索の canvas だけでつなぎ直す(今までの形を残す)
+const joined = await joinWithCanvas(joinSession, joinOptions(commands), canvases.length ? canvasOptions(...canvases) : null,
+  settingsCanvas ? canvasOptions(searchCanvas) : null);
 const session = joined.session;
 canvasDeclared = joined.canvases;
 // canvas を宣言できなかったわけは黙って捨てずに、タイムラインに 1 行出す(コマンドは使える)
-if (joined.error) say(hideToken(canvasDeclineText(joined.error)), "warning").catch(() => { });
+if (joined.error) {
+  const text = joined.canvases ? settingsCanvasDeclineText(joined.error) : canvasDeclineText(joined.error);
+  say(hideToken(text), "warning").catch(() => { });
+}
 
 // pid のプロセスが生きているか。分からなければ null(Windows でも、kill の 0 は有無を確かめるだけ)
 function pidAlive(pid) {
