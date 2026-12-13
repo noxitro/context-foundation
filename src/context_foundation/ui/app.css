@@ -1552,6 +1552,24 @@ kbd {
   gap: 8px;
 }
 
+/* 候補を 1 行ずつ並べる(モデルの名前は長い) */
+.fold-l.is-rows {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 確かめで気づいたこと・覚えた後の注意 */
+.set-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 68ch;
+  margin: 0;
+  padding: 0 0 0 1.2em;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--mute);
+}
+
 .plan .led-r {
   padding-right: 0;
   padding-left: 0;

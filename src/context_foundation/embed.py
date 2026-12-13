@@ -523,6 +523,28 @@ def size_notes(spec: ModelSpec) -> list[str]:
     return notes
 
 
+def probe_model_folder(cfg: EmbeddingConfig, folder: str, *, model: str = "", onnx_file: str = "",
+                       check: bool = True, log=None) -> tuple[ModelSpec, LocatedModel, str, int, list[str]]:
+    """利用者が入れたフォルダを、`model use` で覚える前に確かめる(覚えはしない)。CLI の `model use` と、検索の画面の
+    設定の表示が使う。(覚えるモデルの指定, 見つけたフォルダ, ONNX のファイル(既定と同じなら ""), 次元(確かめを
+    省いたら 0), 気づいたことの並び)。使えなければ ModelUnavailable。
+    覚えるのは、名指ししたモデル(無ければ作業フォルダの設定のモデル、前に `model use` で選んだモデル、既定の
+    モデルの順)。log は、読み込む前に 1 行を受け取る関数。"""
+    name = model or cfg.model or user_model() or DEFAULT_MODEL
+    # フォルダは、渡されたものを仮に入れて決める(既定の候補でないモデルは、フォルダか ONNX が無いと決まらない)
+    spec = resolve_model(replace(cfg, model=name, model_dir=folder, onnx_file=onnx_file or ""), user_settings=False)
+    spec = replace(spec, model_dir="", model_dir_source="")
+    located = locate_model_folder(folder, spec)
+    onnx = located.onnx_file or (onnx_file or "")
+    found = replace(spec, model_dir=str(located.folder), model_dir_source="user", onnx_file=onnx or spec.onnx_file)
+    if not check:
+        return spec, located, onnx, 0, size_notes(found)
+    if log is not None:
+        log(f"モデルを読み込んで確かめます: {located.folder}" + (f"(ONNX: {onnx})" if onnx else ""))
+    dim, notes = check_model(found)
+    return spec, located, onnx, dim, notes
+
+
 def check_model(spec: ModelSpec) -> tuple[int, list[str]]:
     """モデルを読み込んで、文を 1 つ埋め込んでみる。(次元, 気づいたことの並び) を返す。読めなければ ModelUnavailable。
     既定の候補のモデルなら、ファイルの大きさと次元を、控えてある値と比べる(違っても誤りにはしない)。"""

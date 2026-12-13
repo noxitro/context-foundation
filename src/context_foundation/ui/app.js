@@ -12,6 +12,9 @@
   const POLL_MS = 2000;
   const WATCH_MS = 5000;        // 何も走っていない間、索引の書き直しが始まったかを見に行く間隔
   const DONE_MS = 8000;         // 終わった知らせを、進み具合の帯に出しておく時間
+  const GRACE_MS = 30000;       // サーバーが入れ替わる間(用意の前後)、つながらなくても待つ時間
+  const RETRY_MS = 700;         // その間、つなぎ直す間隔
+  const INDEX_SENDS = ["create", "update", "rebuild", "folders", "stop"];
   const NARROW = "(max-width: 759.98px)";
   const RECENT_KEY = "cf.recent";
   const RECENT_MAX = 8;
@@ -43,7 +46,12 @@
     done: null,                 // 終わった書き直しの知らせ { kind: "ok" | "info" | "warn", text }
     doneTimer: 0,
     edit: null,                 // フォルダ選び { mode: "create" | "folders", picked, whole, extra, typed, plan, note, err }
-    ask: "",                    // 確かめを出している操作("rebuild")
+    ask: "",                    // 確かめを出している操作("rebuild" | "swap" | "forget")
+    setup: { gpu: null, err: null },    // 用意の面: 選んだ計算先(null は、今のまま)と、誤り
+    model: null,                // モデルのフォルダの指定 { name, folder, touched, notes, err }
+    modelMsg: null,             // モデルの面の知らせ { text, notes }
+    failSince: 0,               // サーバーが入れ替わる間、つながらなくなった時刻
+    graceUntil: 0,              // 用意のやり直しを頼んだ(この時刻まで、入れ替わりを待つ)
     sending: "",                // サーバーに送っている操作(その間は、ボタンを押せない)
     actErr: null,               // 索引の面の操作の誤り(文)
     jobId: "",                  // この画面から始めた索引づくり(終わりを、1 度だけ知らせる)
@@ -219,9 +227,27 @@
     return t("err_http", { status: e.status || "?" });
   }
 
+  // 用意(setup)の前の画面か(サーバーが、標準ライブラリだけで動いている)
+  function isBare(st) {
+    return !!st && st.runtime === false;
+  }
+
+  // 用意の前後は、サーバーが同じ URL のまま入れ替わる。その間は、つながらなくても、閉じた状態にせずに待つ
+  function lostServer(quiet) {
+    if (isBare(S.status) || Date.now() < S.graceUntil) {
+      if (!S.failSince) S.failSince = Date.now();
+      if (Date.now() - S.failSince < GRACE_MS) {
+        clearTimeout(S.pollTimer);
+        S.pollTimer = setTimeout(() => loadStatus(false), RETRY_MS);
+        return undefined;
+      }
+    }
+    return goDead("gone", quiet);
+  }
+
   // 通信が切れた・合言葉が違う → 画面を閉じた状態にする。ほかは、そのわけを出す
   function handleFail(e) {
-    if (e.code === "network") return goDead("gone");
+    if (e.code === "network") return lostServer();
     if (e.status === 403) return goDead("forbidden");
     S.err = errorText(e);
     renderNotes();
@@ -240,6 +266,7 @@
     }
     const wasDead = !!S.dead;
     if (S.dead) revive();
+    S.failSince = 0;
     const prev = S.status;
     S.status = st;
     setupSources(st);
@@ -256,9 +283,17 @@
     const flipped = !!prev && !!prev.no_index !== !!st.no_index;
     // この画面から始めた索引づくりが、終わっている
     const mine = !!(S.jobId && st.job && st.job.id === S.jobId && st.job.state !== "running");
-    if (flipped) {
+    // サーバーが入れ替わった(用意の前の画面 ⇄ 本来の画面)
+    const swapped = !!prev && isBare(prev) !== isBare(st);
+    if (flipped || swapped) {
       S.edit = null;
       S.err = null;
+    }
+    if (swapped) {
+      S.graceUntil = 0;
+      S.ask = "";
+      S.model = null;
+      S.setup.err = null;
     }
     if (run) S.ask = "";
     if (prev && !first) {
@@ -272,14 +307,14 @@
     if (mine) S.jobId = "";
     renderBand();
     renderModes();
-    if ((first || flipped) && !S.resp) renderResults();
+    if ((first || flipped || swapped) && !S.resp) renderResults();
     renderNotes();
     if (S.resp) renderListFoot();
     // つなぎ直せたら(押した「つなぎ直す」は消えている)、検索欄に戻す
     if (wasDead && focusLost() && S.view === "search") focusQuery();
     if (S.view === "settings") {
       // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
-      if (first || replaced || flipped || mine || (was && !run) || !S.settings) loadSettings();
+      if (first || replaced || flipped || swapped || mine || (was && !run) || !S.settings) loadSettings();
       // ボタンを押せるか・止められるかが替わる。意味の検索の状態が替わる
       else if (!was !== !run || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
       else renderSetNow();
@@ -292,6 +327,11 @@
   // "build"(手動の索引づくり), progress, reason }。無ければ null
   function runOf(st) {
     if (!st) return null;
+    // この PC の用意(パッケージの導入)。やり直しを頼んでから、サーバーが入れ替わるまでの間も
+    const sj = st.setup ? st.setup.job : null;
+    if ((sj && sj.state === "running") || (Date.now() < S.graceUntil && !isBare(st))) {
+      return { kind: "setup", progress: sj && sj.state === "running" ? sj.progress || null : null, reason: "" };
+    }
     const au = st.auto_update;
     if (au && au.state === "running") {
       return { kind: au.phase === "updating" ? "update" : "check", progress: au.progress || null, reason: au.reason || "" };
@@ -315,7 +355,8 @@
     if (st.embedding.state === "loading" || isUpdating(st)) {
       S.pollTimer = setTimeout(() => loadStatus(false), POLL_MS);
     } else if (document.visibilityState !== "hidden") {
-      S.pollTimer = setTimeout(watch, WATCH_MS);
+      // 用意の前の画面では、用意が済んだこと(サーバーの入れ替わり)に、早く気づく
+      S.pollTimer = setTimeout(watch, isBare(st) ? POLL_MS : WATCH_MS);
     }
   }
 
@@ -325,13 +366,14 @@
       act = await api("/api/activity?watch=1");
     } catch (e) {
       // 見に行っただけのときは、focus を動かさずに、閉じた状態にする(読んでいる途中の結果はそのまま残る)
-      if (e.code === "network") goDead("gone", true);
+      if (e.code === "network") lostServer(true);
       else if (e.status === 403) goDead("forbidden", true);
       else schedulePoll();
       return;
     }
     if (S.dead) return;
-    if (act.busy || (S.status && act.index_stamp !== S.status.index_stamp)) {
+    if (act.busy || (S.status && (act.index_stamp !== S.status.index_stamp
+      || (act.runtime === false) !== isBare(S.status)))) {
       loadStatus(false);
       return;
     }
@@ -343,7 +385,15 @@
     let kind = "ok";
     let text = "";
     const job = st.job;
-    if (was.kind === "build" && was.here && job && job.state !== "running") {
+    if (was.kind === "setup") {
+      const sj = st.setup ? st.setup.job : null;
+      if (sj && sj.state !== "running" && sj.result !== "ok") {
+        kind = "warn";
+        text = t("doneSetupFailed");
+      } else {
+        text = t("doneSetup");
+      }
+    } else if (was.kind === "build" && was.here && job && job.state !== "running") {
       // この画面から始めた索引づくり: 終わり方を、サーバーの記録から
       if (job.result === "ok") {
         text = t("doneBuilt");
@@ -416,7 +466,8 @@
     const none = !!st.no_index;
     const facts = $("facts");
     if (none) {
-      facts.textContent = t("noIndexFacts");
+      const redo = isBare(st) && st.setup && st.setup.reason === "requested";
+      facts.textContent = t(redo ? "noRuntimeRedo" : (isBare(st) ? "noRuntimeFacts" : "noIndexFacts"));
     } else {
       fill(facts, "facts", {
         files: idx.files || 0,
@@ -452,6 +503,7 @@
     if (p.phase === "embed") return t("progEmbed", { done: NF.format(p.done || 0), total: NF.format(p.total || 0) });
     if (p.phase === "ingested") return t("progIngested");
     if (p.phase === "embedded") return t("progEmbedded");
+    if (p.phase === "venv" || p.phase === "packages" || p.phase === "packaged") return t("setupPhase_" + p.phase);
     return "";
   }
 
@@ -526,7 +578,7 @@
       d = await api("/api/settings");
     } catch (e) {
       if (seq !== S.setSeq) return;
-      if (e.code === "network") return goDead("gone");
+      if (e.code === "network") return lostServer();
       if (e.status === 403) return goDead("forbidden");
       S.settingsErr = errorText(e);
       renderSettings();
@@ -614,6 +666,8 @@
     if (now) now.replaceChildren(...setNowNodes());
     const auto = $("set-auto");
     if (auto) auto.replaceChildren(...autoNodes(liveAuto()));
+    const su = $("setup-now");
+    if (su && liveSetup(S.settings)) su.replaceChildren(...setupNowNodes(liveSetup(S.settings)));
   }
 
   function liveAuto() {
@@ -686,7 +740,7 @@
 
   // ボタンの下の 1 行: 送っている間・走っている間は、押せないわけを言う
   function hintLine(idleKey, run) {
-    return el("p", "set-hint", t(S.sending && S.sending !== "check" ? "actSending" : (run ? "actBusy" : idleKey)));
+    return el("p", "set-hint", t(INDEX_SENDS.includes(S.sending) ? "actSending" : (run ? "actBusy" : idleKey)));
   }
 
   function actsRow(...nodes) {
@@ -749,7 +803,7 @@
 
   // 誤りの文。フォルダ・設定・起動の誤りは、日本語の画面では、サーバーの詳しい文を出す
   function actErrorText(e) {
-    const detailed = e.code === "bad_folder" || e.code === "config_error" || e.code === "job_failed";
+    const detailed = ["bad_folder", "config_error", "job_failed", "model_error"].includes(e.code);
     return detailed && LANG === "ja" && e.serverMessage ? e.serverMessage : errorText(e);
   }
 
@@ -1171,8 +1225,377 @@
         differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
       ]));
     }
-    s.append(dl, fill(el("p", "set-foot"), "setModelHow", { cmd: cmdCode("/context-setup") }));
+    s.append(dl);
+    const acts = modelActs(d);
+    if (acts) s.append(acts);
     return s;
+  }
+
+  // ---- モデルのフォルダの指定(この PC の設定に覚える。取得はしない)
+
+  function radioItem(group, value, checked, disabled, nodes) {
+    const lab = el("label", "fold-i" + (disabled ? " is-off" : ""));
+    const box = el("input");
+    box.type = "radio";
+    box.name = group;
+    box.value = value;
+    box.dataset.k = group + ":" + value;
+    box.checked = checked;
+    box.disabled = disabled;
+    const text = el("span", "fold-t");
+    for (const n of nodes) {
+      if (n) text.append(n);
+    }
+    lab.append(box, text);
+    return lab;
+  }
+
+  function noteList(notes) {
+    // 中身は、サーバーが返した日本語の文。英語の画面でも、何が気になるのかは見せる(読み上げの言語を合わせる)
+    const ul = el("ul", "set-notes");
+    if (LANG !== "ja") ul.lang = "ja";
+    for (const n of notes || []) ul.append(el("li", null, n));
+    return ul;
+  }
+
+  function startModelEdit(d) {
+    const e = (d && d.embedding) || {};
+    const models = e.models || [];
+    const now = e.model && e.model.name;
+    const pick = models.find((m) => m.name === now) || models.find((m) => m.default) || models[0];
+    const name = pick ? pick.name : "";
+    S.model = { name, folder: (e.remembered || {})[name] || "", touched: false, notes: null, err: null };
+    S.modelMsg = null;
+    S.ask = "";
+  }
+
+  function modelPicker(e, off) {
+    const ed = S.model;
+    const box = el("fieldset", "fold");
+    box.append(el("legend", "fold-h", t("modelPickH")));
+    const list = el("ul", "fold-l is-rows");
+    for (const m of e.models || []) {
+      const name = el("span", "fold-n mono", m.name);
+      name.setAttribute("translate", "no");
+      const meta = t("modelMeta", { license: m.license || t("unknown"), size: NF.format(m.size_mb || 0) })
+        + (m.default ? t("modelDefault") : "");
+      const li = el("li");
+      li.append(radioItem("model", m.name, ed.name === m.name, off, [
+        name, el("span", "fold-sub", meta), LANG === "ja" && m.note ? el("span", "fold-sub", m.note) : null,
+      ]));
+      list.append(li);
+    }
+    box.append(list);
+    const add = el("div", "fold-add");
+    const label = el("label", "fold-add-l", t("modelFolderLabel"));
+    label.htmlFor = "model-path";
+    const row = el("div", "fold-add-r");
+    const input = el("input", "fold-path");
+    input.type = "text";
+    input.id = "model-path";
+    input.name = "model-folder";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("autocapitalize", "off");
+    input.setAttribute("aria-describedby", "model-path-hint");
+    input.dataset.k = "model-path";
+    input.value = ed.folder;
+    input.disabled = off;
+    if (ed.err) input.setAttribute("aria-invalid", "true");
+    row.append(input);
+    const hint = el("p", "set-hint", t("modelFolderHint"));
+    hint.id = "model-path-hint";
+    add.append(label, row, hint);
+    box.append(add);
+    return box;
+  }
+
+  function modelActs(d) {
+    const e = d.embedding || {};
+    if (!e.enabled || !(e.models || []).length) return null;
+    const run = S.dead ? null : runOf(S.status);
+    const off = !!run || !!S.sending || !!S.dead;
+    const ed = S.model;
+    const wrap = el("div", "set-do");
+    if (ed && ed.notes) {
+      // 確かめると、気になる点があった。覚えるかを、同じ場所で尋ねる
+      wrap.append(el("p", "set-ask", t("modelWarn")));
+      wrap.append(noteList(ed.notes));
+      if (ed.err) wrap.append(flagLine("err", "error", ed.err));
+      wrap.append(actsRow(
+        actButton("model-yes", "modelUseAnyway", { primary: true, disabled: off }),
+        actButton("model-back", "foldBack", { disabled: !!S.sending }),
+        actButton("model-cancel", "actCancel", { disabled: !!S.sending }),
+      ));
+    } else if (ed) {
+      wrap.append(modelPicker(e, off));
+      if (ed.err) wrap.append(flagLine("err", "error", ed.err));
+      wrap.append(
+        actsRow(
+          actButton("model-use", "modelUse", { primary: true, disabled: off }),
+          actButton("model-cancel", "actCancel", { disabled: !!S.sending }),
+        ),
+        el("p", "set-hint", t(S.sending === "model" ? "modelChecking" : (run ? "actBusy" : "modelUseHint"))),
+      );
+    } else if (S.ask === "forget" && !run) {
+      wrap.append(
+        el("p", "set-ask", t("askForget")),
+        actsRow(actButton("model-forget-yes", "modelForgetYes", { primary: true, disabled: off }),
+          actButton("model-ask-cancel", "actCancel")),
+      );
+    } else {
+      const mine = !!(e.model && e.model.folder_source === "user");
+      wrap.append(
+        actsRow(
+          actButton("model-edit", "modelEdit", { disabled: off }),
+          mine ? actButton("model-forget", "modelForget", { disabled: off }) : null,
+        ),
+        el("p", "set-hint", t(run ? "actBusy" : "modelEditHint")),
+      );
+    }
+    if (S.modelMsg) {
+      const ok = el("p", "led-flag");
+      ok.append(icon("check"), el("span", null, S.modelMsg.text));
+      wrap.append(ok);
+      if ((S.modelMsg.notes || []).length) wrap.append(noteList(S.modelMsg.notes));
+    }
+    return wrap;
+  }
+
+  // 操作の誤りを受ける。閉じた状態にしたら true
+  function sendFailed(fail) {
+    if (fail.code === "network") {
+      lostServer();
+      return true;
+    }
+    if (fail.status === 403 && fail.code !== "not_from_page") {
+      goDead("forbidden");
+      return true;
+    }
+    return false;
+  }
+
+  async function useModel(yes) {
+    const ed = S.model;
+    if (!ed || S.sending || S.dead) return;
+    const folder = ed.folder.trim();
+    if (!folder) {
+      ed.err = t("modelNeedFolder");
+      renderSettings();
+      focusAct("model-path");
+      announce(ed.err);
+      return;
+    }
+    S.sending = "model";
+    ed.err = null;
+    S.modelMsg = null;
+    renderSettings();
+    let r = null;
+    let fail = null;
+    try {
+      r = await post("/api/model", { action: "use", folder, model: ed.name, yes: !!yes });
+    } catch (e) {
+      fail = e;
+    }
+    S.sending = "";
+    if (fail) {
+      if (sendFailed(fail)) return;
+      ed.err = actErrorText(fail);
+      renderSettings();
+      focusAct(ed.notes ? "model-back" : "model-path");
+      announce(ed.err);
+      return;
+    }
+    if (!r.saved) {
+      ed.notes = r.notes || [];
+      renderSettings();
+      focusAct("model-yes");
+      announce(t("modelWarn"));
+      return;
+    }
+    S.model = null;
+    S.modelMsg = { text: t("modelSaved", { name: r.name }), notes: LANG === "ja" ? r.notes || [] : [] };
+    await loadStatus(false);
+    await loadSettings();
+    focusAct("model-edit");
+    announce(S.modelMsg ? S.modelMsg.text : "");
+  }
+
+  async function forgetModel() {
+    if (S.sending || S.dead) return;
+    const m = S.settings && S.settings.embedding ? S.settings.embedding.model : null;
+    S.sending = "model";
+    S.modelMsg = null;
+    renderSettings();
+    let r = null;
+    let fail = null;
+    try {
+      r = await post("/api/model", { action: "forget", model: m && m.name ? m.name : "" });
+    } catch (e) {
+      fail = e;
+    }
+    S.sending = "";
+    S.ask = "";
+    if (fail) {
+      if (sendFailed(fail)) return;
+      S.modelMsg = null;
+      S.settingsErr = actErrorText(fail);
+      renderSettings();
+      announce(S.settingsErr);
+      return;
+    }
+    S.modelMsg = { text: t(r.forgotten ? "modelForgotten" : "modelNothing"), notes: [] };
+    await loadStatus(false);
+    await loadSettings();
+    focusAct("model-edit");
+    announce(S.modelMsg ? S.modelMsg.text : "");
+  }
+
+  // ---- この PC の用意(setup)。Python のパッケージを入れる。用意の前の画面では、これだけを出す
+
+  function liveSetup(d) {
+    return (S.status && S.status.setup) || (d ? d.setup : null) || null;
+  }
+
+  function setupNowNodes(su) {
+    const job = su.job;
+    if (job && job.state === "running") {
+      const out = [el("p", "led-strong", t("prog_setup"))];
+      const phase = phaseText(job.progress);
+      if (phase) out.push(el("p", "led-sub", phase));
+      return out;
+    }
+    const key = "setupWhy_" + (su.reason || "not_set_up");
+    return [el("p", null, t(hasText(key) ? key : "setupWhy_not_set_up"))];
+  }
+
+  // 前の用意(この画面から始めたもの)が、うまく終わらなかったとき
+  function lastSetupRow(su) {
+    const job = su.job;
+    if (!job || job.state === "running" || job.result === "ok") return null;
+    const stopped = job.result === "stopped" || job.state === "stopped";
+    const when = el("span", "num", formatTime(job.finished || job.started));
+    const line = fill(el("p"), stopped ? "jobStopped" : "jobFailed", { when });
+    const nodes = [flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent)];
+    if (!stopped && LANG === "ja" && job.message) nodes.push(para("led-sub", job.message));
+    nodes.push(para("led-path", su.log || ""));
+    return ledRow("setupLast", nodes);
+  }
+
+  function computePicker(su, off) {
+    const gpu = S.setup.gpu !== null ? S.setup.gpu : !!su.gpu;
+    const box = el("fieldset", "fold");
+    box.append(el("legend", "fold-h", t("setupCompute")));
+    const list = el("ul", "fold-l");
+    const item = (value, on, nameKey, subKey) => {
+      const li = el("li");
+      li.append(radioItem("compute", value, on, off, [el("span", "fold-n", t(nameKey)), el("span", "fold-sub", t(subKey))]));
+      return li;
+    };
+    list.append(item("cpu", !gpu, "setupCpu", "setupCpuSub"), item("gpu", gpu, "setupGpu", "setupGpuSub"));
+    box.append(list);
+    return box;
+  }
+
+  // 用意の前の画面: 用意を始める
+  function setupFirst(d) {
+    const su = liveSetup(d);
+    const s = section("setup", "setSetupH");
+    if (!su) {
+      s.append(flagLine("err", "error", t("err_not_managed")));
+      return s;
+    }
+    const run = !!(su.job && su.job.state === "running");
+    const off = run || !!S.sending || !!S.dead;
+    s.append(el("p", "set-lead", t("setupLead")));
+    const dl = el("dl", "led");
+    const now = ledRow("setState", setupNowNodes(su));
+    now.lastChild.id = "setup-now";
+    dl.append(now, ledRow("setupHome", [para("led-path", su.home || "")]));
+    const last = lastSetupRow(su);
+    if (last) dl.append(last);
+    s.append(dl);
+    const body = el("div", "set-do");
+    if (su.gpu_supported) body.append(computePicker(su, off));
+    if (S.setup.err) body.append(flagLine("err", "error", S.setup.err));
+    body.append(
+      actsRow(actButton("setup-start", "setupStart", { primary: true, big: true, disabled: off })),
+      el("p", "set-hint", t(S.sending === "setup" ? "actSending" : (run ? "setupRunning" : "setupNote"))),
+    );
+    s.append(body);
+    return s;
+  }
+
+  // 用意が済んでいる画面: 今の様子と、CPU 用・GPU 用の入れ替え
+  function setupSection(d) {
+    const su = liveSetup(d);
+    if (!su) return null;
+    const s = section("setup", "setSetupH");
+    const dl = el("dl", "led");
+    dl.append(
+      ledRow("setState", [su.python ? t("setupReadyPy", { py: su.python }) : t("setupReady")]),
+      ledRow("setupPackage", [t(su.gpu ? "setupPkgGpu" : "setupPkgCpu")]),
+      ledRow("setupHome", [para("led-path", su.home || "")]),
+    );
+    const last = lastSetupRow(su);
+    if (last) dl.append(last);
+    s.append(dl);
+    if (!su.managed) {
+      s.append(el("p", "set-foot", t(su.kind === "local_venv" ? "setupKind_local_venv" : "setupKind_custom")));
+      return s;
+    }
+    if (!su.gpu_supported) return s;
+    const run = S.dead ? null : runOf(S.status);
+    const off = !!run || !!S.sending || !!S.dead;
+    const wrap = el("div", "set-do");
+    if (S.ask === "swap" && !run) {
+      wrap.append(
+        el("p", "set-ask", t(su.gpu ? "askToCpu" : "askToGpu")),
+        actsRow(actButton("setup-swap-yes", "setupSwapYes", { primary: true, disabled: off }),
+          actButton("setup-cancel", "actCancel")),
+      );
+    } else {
+      wrap.append(
+        actsRow(actButton("setup-swap", su.gpu ? "setupToCpu" : "setupToGpu", { disabled: off })),
+        el("p", "set-hint", t(S.sending === "setup" ? "actSending" : (run ? "actBusy" : "setupSwapHint"))),
+      );
+    }
+    if (S.setup.err) wrap.append(flagLine("err", "error", S.setup.err));
+    s.append(wrap);
+    return s;
+  }
+
+  // 用意を始める(用意の前の画面)・やり直しを頼む(済んでいる画面。サーバーが入れ替わって、用意が始まる)
+  async function startSetup(gpu) {
+    if (S.sending || S.dead) return;
+    const su = liveSetup(S.settings);
+    const body = {};
+    if (su && su.gpu_supported) body.gpu = typeof gpu === "boolean" ? gpu : (S.setup.gpu !== null ? S.setup.gpu : !!su.gpu);
+    S.sending = "setup";
+    S.setup.err = null;
+    renderSettings();
+    let r = null;
+    let fail = null;
+    try {
+      r = await post("/api/setup", body);
+    } catch (e) {
+      fail = e;
+    }
+    S.sending = "";
+    S.ask = "";
+    if (fail) {
+      if (sendFailed(fail)) return;
+      S.setup.err = actErrorText(fail);
+      renderSettings();
+      announce(S.setup.err);
+      return;
+    }
+    if (r.restarting) S.graceUntil = Date.now() + GRACE_MS;
+    await loadStatus(false);
+    if (S.view === "settings") {
+      renderSettings();
+      if (focusLost()) $("setv").focus({ preventScroll: true });
+    }
   }
 
   function renderSettings() {
@@ -1190,6 +1613,13 @@
       if (!S.dead && !S.settingsErr) inner.append(el("p", "set-wait", t("setLoading")));
       return;
     }
+    if (d.runtime === false) {
+      // 用意の前の画面: 用意の面だけ(索引とモデルは、用意が済むと出る)
+      const only = el("div", "set-col");
+      only.append(setupFirst(d));
+      inner.append(only);
+      return;
+    }
     const left = el("div", "set-col");
     const right = el("div", "set-col");
     if (d.no_index) {
@@ -1200,6 +1630,8 @@
       left.append(indexSection(d), sourcesSection(d));
     }
     right.append(modelSection(d));
+    const setup = setupSection(d);
+    if (setup) right.append(setup);
     const grid = el("div", "set-grid");
     grid.append(left, right);
     inner.append(grid);
@@ -1279,7 +1711,7 @@
   function renderFilter() {
     const box = $("filter");
     box.replaceChildren(el("span", "filter-k", t("filterLabel")));
-    const sources = (S.status && S.status.index.sources) || [];
+    const sources = (S.status && S.status.index && S.status.index.sources) || [];
     const single = sources.length < 2;
     for (const s of sources) {
       const on = S.active.has(s.id);
@@ -2005,13 +2437,15 @@
   // 索引がまだ無い: 設定の表示で作る
   function noIndexState(st) {
     const box = el("div", "empty");
-    box.append(el("h2", "empty-h", t("noIndexTitle")));
+    const bare = isBare(st);
+    box.append(el("h2", "empty-h", t(bare ? "noRuntimeTitle" : "noIndexTitle")));
     const p = el("p", "empty-lead");
     const ws = el("b", "mono", st.workspace.name);
     ws.setAttribute("translate", "no");
-    fill(p, "noIndexBody", { ws });
+    if (bare) p.textContent = t("noRuntimeBody");
+    else fill(p, "noIndexBody", { ws });
     box.append(p);
-    const go = button("btn primary", t("noIndexGo"));
+    const go = button("btn primary", t(bare ? "noRuntimeGo" : "noIndexGo"));
     go.dataset.act = "to-settings";
     const row = el("div", "set-acts");
     row.append(go);
@@ -2125,7 +2559,7 @@
   function rootOf(source) {
     const r = S.resp && S.resp.roots ? S.resp.roots[source] : null;
     if (r) return r;
-    const s = S.status && S.status.index.sources.find((x) => x.id === source);
+    const s = S.status && S.status.index && (S.status.index.sources || []).find((x) => x.id === source);
     return s ? s.root : null;
   }
 
@@ -2370,11 +2804,73 @@
       focusAct("fold-edit");
     },
     "pick-add": () => addTyped(),
+    "setup-start": () => startSetup(),
+    "setup-swap": () => {
+      S.ask = "swap";
+      S.setup.err = null;
+      renderSettings();
+      focusAct("setup-swap-yes");
+    },
+    "setup-swap-yes": () => {
+      const su = liveSetup(S.settings);
+      return su ? startSetup(!su.gpu) : undefined;
+    },
+    "setup-cancel": () => {
+      S.ask = "";
+      renderSettings();
+      focusAct("setup-swap");
+    },
+    "model-edit": () => {
+      startModelEdit(S.settings);
+      renderSettings();
+      focusAct("model-path");
+    },
+    "model-use": () => useModel(false),
+    "model-yes": () => useModel(true),
+    "model-back": () => {
+      if (!S.model) return;
+      S.model.notes = null;
+      S.model.err = null;
+      renderSettings();
+      focusAct("model-path");
+    },
+    "model-cancel": () => {
+      S.model = null;
+      renderSettings();
+      focusAct("model-edit");
+    },
+    "model-forget": () => {
+      S.ask = "forget";
+      S.modelMsg = null;
+      renderSettings();
+      focusAct("model-forget-yes");
+    },
+    "model-forget-yes": () => forgetModel(),
+    "model-ask-cancel": () => {
+      S.ask = "";
+      renderSettings();
+      focusAct("model-forget");
+    },
   };
 
   // フォルダ選びのチェック
   function onChange(e) {
     const n = e.target;
+    if (n instanceof HTMLInputElement && n.type === "radio" && n.checked) {
+      if (n.name === "compute") {
+        S.setup.gpu = n.value === "gpu";
+      } else if (n.name === "model" && S.model) {
+        S.model.name = n.value;
+        // フォルダを自分で入れる前なら、そのモデルの覚えたフォルダを入れておく
+        const known = (S.settings && S.settings.embedding && S.settings.embedding.remembered) || {};
+        if (!S.model.touched) S.model.folder = known[n.value] || "";
+        S.model.err = null;
+      } else {
+        return;
+      }
+      renderSettings();
+      return;
+    }
     const ed = S.edit;
     if (!ed || !(n instanceof HTMLInputElement) || n.type !== "checkbox" || !n.closest(".fold")) return;
     if (n.dataset.k === "whole") ed.whole = n.checked;
@@ -2435,6 +2931,11 @@
     if (e.key === "Enter" && tgt && tgt.id === "pick-path") {
       e.preventDefault();
       addTyped();
+      return;
+    }
+    if (e.key === "Enter" && tgt && tgt.id === "model-path") {
+      e.preventDefault();
+      useModel(false);
       return;
     }
     if (e.key === "Escape") {
@@ -2518,6 +3019,10 @@
     $("setv").addEventListener("change", onChange);
     $("setv").addEventListener("input", (e) => {
       if (S.edit && e.target && e.target.id === "pick-path") S.edit.typed = e.target.value;
+      if (S.model && e.target && e.target.id === "model-path") {
+        S.model.folder = e.target.value;
+        S.model.touched = true;
+      }
     });
     $("find").addEventListener("submit", (e) => {
       e.preventDefault();
