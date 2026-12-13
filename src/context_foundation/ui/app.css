@@ -1,105 +1,101 @@
-/* 検索の画面。書架の案内板(紺の帯)、スチールの書架(淡い灰緑の地)、白い背ラベル。
-   枠の色(--s0〜--s7)は場所(フォルダ)にだけ使う。暗い配色でも役割は同じ。 */
+/* 検索の画面。色見本帳(Swatch Deck): 結果の 1 件 1 件を、フォルダの色の札と、その下の場所の番号として読ませる。
+   面は明るさの段(地 → 面 → 浮いた面)だけで分け、区切りの線はほとんど引かない。
+   札の色(--s0〜--s7)は場所(フォルダ)にだけ使う。選んだ 1 件だけ札が本来の彩度になり、ほかは控える。
+   暗い配色(GitHub Copilot app の canvas)が主。明るい配色でも、同じ名前の変数が同じ役割を持つ。 */
 
 :root {
   color-scheme: light dark;
-  --sans: system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
-  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace;
 
-  --band: #1d3557;
-  --band-ink: #ffffff;
-  --band-mute: #c9d4e3;
-  --band-line: #8fa3bf;
-  --ground: #e4e9e4;
-  --surf: #f7f6f1;
-  --label: #ffffff;
-  --ink: #1c2330;
-  --mute: #4f5966;
-  --faint: #636c78;
-  --line: #bcc6bd;
-  --hair: #d9ddd6;
-  --shelf: #8a978c;
-  --field: #8a978c;
-  --accent: #1d3557;
+  /* 明るさの段: 地 → 面 → 浮いた面 → 押した面 */
+  --ground: #f4f5f7;
+  --surf: #ffffff;
+  --shelf: #f8f9fa;
+  --raise: #f0f2f4;
+  --high: #e3e6ea;
+  --chip: #eceef2;
+  --well: #f6f7f9;
+
+  --ink: #1a1d21;
+  --mute: #555d68;
+  --faint: #636b76;
+  --hair: #eceef1;
+  --line: #d9dde3;
+  --field: #c9ced6;
+
+  /* 操作の色は 1 つ: 墨の反転(札の色と競わない) */
+  --accent: #1a1d21;
   --accent-ink: #ffffff;
-  --accent-soft: #e3e9f2;
-  --hover: #e2e6dc;
-  --focus: #1f5fa8;
-  --lnno: #636c78;
-  --mark-bg: #ffe28c;
-  --mark-ink: #1c2330;
-  --mark-line: #d9b44a;
+  --focus: #2f6fdf;
+  --lnno: #687079;
+
+  --mark-bg: #ffe69b;
+  --mark-ink: #1a1d21;
+  --mark-line: #e8c65a;
   --warn: #8a4b00;
-  --warn-bg: #fbf0dc;
+  --warn-bg: #fcf1de;
   --err: #a1261d;
-  --err-bg: #fbe5e1;
+  --err-bg: #fce8e5;
   --ok: #1e6b3c;
-  --info-bg: #e7edf5;
-  --sel-bg: #ffffff;
-  --scroll: #9aa69c;
-  --select-bg: #c8d8ee;
+  --info-bg: #eaf0f8;
+  --scroll: #c4c9d0;
+  --select-bg: #cfe0fb;
 
-  /* 枠の色(フォルダ)。白いラベルの上で、文字としても 4.5:1 を超える濃さ */
-  --s0: #b3261e;
-  --s1: #1f5fa8;
-  --s2: #23703f;
-  --s3: #8c6200;
-  --s4: #6b3fa0;
-  --s5: #0f6e78;
-  --s6: #a3306f;
-  --s7: #7a4a2a;
+  /* 札の色(フォルダ)。白い字を載せて 5:1 を超える濃さ。明るい配色と暗い配色で同じ色 */
+  --s0: #c2413a;
+  --s1: #2a72b8;
+  --s2: #2b7d45;
+  --s3: #8f6510;
+  --s4: #7350b8;
+  --s5: #137680;
+  --s6: #a83a73;
+  --s7: #85563a;
 
-  --c-rank: 52px;
-  --c-label: 172px;
-  --c-how: 108px;
+  --c-rank: 28px;
+  --c-label: 112px;
+  --c-how: 96px;
   --c-lc: 52px;
-  --gap: 14px;
-  --pad: 28px;
+  --gap: 12px;
+  --pad: 24px;
+  --r-panel: 14px;
+  --r-ctl: 8px;
+  --r-chip: 7px;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --band: #142744;
-    --band-ink: #f3f6fa;
-    --band-mute: #b9c6d8;
-    --band-line: #5f7697;
-    --ground: #121816;
-    --surf: #1a2120;
-    --label: #232c2a;
-    --ink: #e4e9e5;
-    --mute: #a8b2ab;
-    --faint: #8f9a93;
-    --line: #34403c;
-    --hair: #2b3532;
-    --shelf: #56645e;
-    --field: #5d6b65;
-    --accent: #9cc0ee;
-    --accent-ink: #0f1b2c;
-    --accent-soft: #23324a;
-    --hover: #27312e;
-    --focus: #9cc0ee;
-    --lnno: #8e9992;
-    --mark-bg: #6a5413;
-    --mark-ink: #fff4cf;
-    --mark-line: #a88a2c;
-    --warn: #f0b35c;
-    --warn-bg: #2f2616;
-    --err: #f28b80;
-    --err-bg: #34201d;
-    --ok: #7ccb98;
-    --info-bg: #1d2838;
-    --sel-bg: #232c2a;
-    --scroll: #4b5853;
-    --select-bg: #34507a;
+    --ground: #131518;
+    --surf: #1b1e22;
+    --shelf: #1f2226;
+    --raise: #25292e;
+    --high: #2f343a;
+    --chip: #2a2f35;
+    --well: #15171a;
 
-    --s0: #f2877d;
-    --s1: #84b2ec;
-    --s2: #7cc897;
-    --s3: #e0b24a;
-    --s4: #c4a3ef;
-    --s5: #6dc9d2;
-    --s6: #ee8dc2;
-    --s7: #d6a47e;
+    --ink: #e7e9ec;
+    --mute: #a3aab4;
+    --faint: #8a929d;
+    --hair: #262a2f;
+    --line: #343940;
+    --field: #3d434b;
+
+    --accent: #e7e9ec;
+    --accent-ink: #131518;
+    --focus: #8ab4ff;
+    --lnno: #7f8792;
+
+    --mark-bg: #5a4510;
+    --mark-ink: #ffe7a3;
+    --mark-line: #5a4510;
+    --warn: #f2b45a;
+    --warn-bg: #2e2617;
+    --err: #ff8f84;
+    --err-bg: #33201e;
+    --ok: #7fd19b;
+    --info-bg: #1e2733;
+    --scroll: #3a3f46;
+    --select-bg: #3a4d6e;
   }
 }
 
@@ -129,8 +125,9 @@ body {
   background: var(--ground);
   color: var(--ink);
   font: 14px/1.5 var(--sans);
-  caret-color: var(--accent);
+  caret-color: var(--focus);
   accent-color: var(--accent);
+  -webkit-font-smoothing: antialiased;
 }
 
 h1, h2, h3, p, dl, dd {
@@ -159,6 +156,11 @@ code, kbd, .mono {
 button {
   font: inherit;
   color: inherit;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 3px;
 }
 
 :focus-visible {
@@ -205,35 +207,29 @@ button {
   padding: 24px var(--pad);
 }
 
-/* ---- 帯(書架の案内板) */
+/* ---- 見出しの段(名前・作業フォルダ・索引の事実・意味の検索・表示の切り替え)。地と同じ面に置き、帯にしない */
 
 .band {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 20px;
-  min-height: 64px;
-  padding: 12px var(--pad);
-  background: var(--band);
-  color: var(--band-ink);
-}
-
-.band :focus-visible {
-  outline-color: var(--band-ink);
+  gap: 6px 14px;
+  padding: 14px var(--pad) 6px;
 }
 
 .name {
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  line-height: 1.2;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.005em;
+  line-height: 1.3;
 }
 
 .ws {
-  font: 600 15px/1.4 var(--mono);
-  padding: 1px 10px;
-  border: 1px solid var(--band-line);
-  border-radius: 2px;
+  font: 600 12.5px/1.6 var(--mono);
+  padding: 0 10px;
+  color: var(--ink);
+  background: var(--raise);
+  border-radius: 999px;
   max-width: 28ch;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -245,25 +241,36 @@ button {
 }
 
 .facts {
-  font-size: 13px;
-  color: var(--band-mute);
-  flex: 1 1 auto;
-  min-width: 0;
+  font-size: 12.5px;
+  color: var(--mute);
+  flex: 1 1 0;
+  min-width: 12em;
 }
 
 .facts .num {
-  color: var(--band-ink);
+  color: var(--ink);
 }
 
+/* 意味の検索の状態。頭の印の形でも状態を分ける(塗り: 使える、輪: 読み込み中、横棒: 使えない) */
 .emb {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   font-size: 12.5px;
-  padding: 3px 10px;
-  border: 1px solid var(--band-line);
-  border-radius: 2px;
-  color: var(--band-mute);
+  line-height: 1.6;
+  padding: 1px 10px 1px 9px;
+  color: var(--mute);
+  background: var(--surf);
+  border-radius: 999px;
+}
+
+.emb::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
 }
 
 .emb:empty {
@@ -271,48 +278,56 @@ button {
 }
 
 .emb b {
-  color: var(--band-ink);
-  font-weight: 700;
+  color: var(--ink);
+  font-weight: 600;
 }
 
-.emb.is-loading {
-  border-style: dotted;
+.emb.is-loading::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--warn);
 }
 
-.emb.is-unavailable {
-  border-style: dashed;
+.emb.is-unavailable::before {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--faint);
 }
 
 .emb.is-closed {
-  background: var(--band-ink);
-  color: var(--band);
-  border-color: var(--band-ink);
-  font-weight: 700;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
-/* 表示の切り替え(検索 | 設定)。押されているほうは、白い札(閉じた状態の札と同じ反転) */
+.emb.is-closed::before {
+  background: var(--err);
+}
+
+.emb.is-closed b {
+  color: inherit;
+}
+
+/* 表示の切り替え(検索 | 設定)。並んだ切り替え(segmented control) */
 
 .views {
   display: inline-flex;
   flex: none;
-  border: 1px solid var(--band-line);
-  border-radius: 3px;
-  overflow: hidden;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surf);
+  border-radius: 10px;
 }
 
 .view-b {
-  min-height: 32px;
+  min-height: 28px;
   padding: 0 14px;
-  font: 600 13px var(--sans);
-  color: var(--band-ink);
+  font: 600 12.5px var(--sans);
+  color: var(--mute);
   background: transparent;
   border: 0;
-  border-left: 1px solid var(--band-line);
+  border-radius: 7px;
   cursor: pointer;
-}
-
-.view-b:first-child {
-  border-left: 0;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 /* 指で押す画面では、押せる高さを 44px に広げる */
@@ -323,25 +338,21 @@ button {
 }
 
 .view-b:hover:not([aria-pressed="true"]) {
-  background: color-mix(in srgb, var(--band-ink) 14%, transparent);
+  color: var(--ink);
+  background: var(--raise);
 }
 
 .view-b[aria-pressed="true"] {
-  background: var(--band-ink);
-  color: var(--band);
-  font-weight: 700;
+  background: var(--high);
+  color: var(--ink);
 }
 
 .view-b:focus-visible {
-  outline-offset: -4px;
+  outline-offset: -2px;
 }
 
-.view-b[aria-pressed="true"]:focus-visible {
-  outline-color: var(--band);
-}
-
-/* 進み具合の帯(案内板の下の段)。索引の書き直しが走っている間と、終わった直後にだけ出る。
-   何 % かが分からない間は、棒の枠を破線にする(動きは足さない) */
+/* 進み具合(見出しの段の下)。索引の書き直しが走っている間と、終わった直後にだけ出る。
+   何 % かが分からない間は、棒を点線の枠だけにする(動きは足さない) */
 
 .prog {
   flex: 1 0 100%;
@@ -349,11 +360,12 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 14px;
-  margin-top: 4px;
-  padding-top: 9px;
-  border-top: 1px solid var(--band-line);
+  margin-top: 6px;
+  padding: 9px 14px;
   font-size: 12.5px;
-  color: var(--band-mute);
+  color: var(--mute);
+  background: var(--surf);
+  border-radius: 10px;
 }
 
 .prog-what {
@@ -365,14 +377,18 @@ button {
 }
 
 .prog-what b {
-  color: var(--band-ink);
-  font-weight: 700;
+  color: var(--ink);
+  font-weight: 650;
 }
 
 .prog.is-done .prog-what {
   align-items: center;
   gap: 0 8px;
-  color: var(--band-ink);
+  color: var(--ink);
+}
+
+.prog.is-done .prog-what .ico {
+  color: var(--ok);
 }
 
 .prog-bar {
@@ -381,29 +397,36 @@ button {
   flex: 1 1 160px;
   min-width: 96px;
   max-width: 420px;
-  height: 10px;
-  border: 1px solid var(--band-ink);
-  border-radius: 1px;
-  background: transparent;
-  color: var(--band-ink);
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--ink);
   overflow: hidden;
 }
 
 .prog-bar::-webkit-progress-bar {
-  background: transparent;
+  background: var(--raise);
 }
 
 .prog-bar::-webkit-progress-value {
-  background: var(--band-ink);
+  background: var(--ink);
+  border-radius: 999px;
 }
 
 .prog-bar::-moz-progress-bar {
-  background: var(--band-ink);
+  background: var(--ink);
+  border-radius: 999px;
 }
 
 .prog-bar:indeterminate {
-  border-style: dashed;
-  border-color: var(--band-line);
+  background: transparent;
+  outline: 1px dashed var(--line);
+  outline-offset: -1px;
+}
+
+.prog-bar:indeterminate::-webkit-progress-bar {
+  background: transparent;
 }
 
 .prog-bar:indeterminate::-webkit-progress-value {
@@ -424,8 +447,8 @@ button {
 .prog-num .num {
   min-width: 4ch;
   text-align: right;
-  font-weight: 700;
-  color: var(--band-ink);
+  font-weight: 650;
+  color: var(--ink);
 }
 
 /* ---- 検索欄と方法 */
@@ -433,37 +456,56 @@ button {
 .bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 10px 16px;
-  padding: 16px var(--pad);
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px var(--pad) 14px;
 }
 
+/* 欄とボタンを、角の丸い 1 つの面に収める。focus の輪は面に付ける */
 .find {
-  flex: 1 1 420px;
-  display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 520px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "q seg go"
+    "msg msg msg"
+    "why why why";
+  column-gap: 6px;
+  align-items: center;
   min-width: 0;
+  padding: 6px;
+  background: var(--surf);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--hair);
+  transition: box-shadow 120ms ease-out;
+}
+
+.find:hover {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.find:focus-within {
+  box-shadow: inset 0 0 0 1px var(--line), 0 0 0 2px var(--focus);
 }
 
 .q-msg {
-  flex: 1 0 100%;
-  margin-top: 6px;
-  font-size: 13px;
+  grid-area: msg;
+  padding: 4px 10px 2px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--err);
 }
 
 .q {
-  flex: 1;
+  grid-area: q;
   min-width: 0;
-  height: 52px;
-  padding: 0 16px;
-  font: 400 20px/1.2 var(--sans);
+  height: 40px;
+  padding: 0 10px;
+  font: 400 17px/1.2 var(--sans);
   color: var(--ink);
-  background: var(--label);
-  border: 1px solid var(--field);
-  border-right: 0;
-  border-radius: 3px 0 0 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
 }
 
 .q::placeholder {
@@ -472,7 +514,7 @@ button {
 }
 
 .q:focus-visible {
-  outline-offset: -2px;
+  outline: 0;
 }
 
 .q:disabled {
@@ -480,60 +522,60 @@ button {
 }
 
 .go {
-  flex: none;
-  height: 52px;
-  padding: 0 20px;
-  font-weight: 700;
-  font-size: 15px;
+  grid-area: go;
+  height: 40px;
+  padding: 0 18px;
+  font: 600 14px var(--sans);
   color: var(--accent-ink);
   background: var(--accent);
-  border: 1px solid var(--accent);
-  border-radius: 0 3px 3px 0;
+  border: 0;
+  border-radius: var(--r-ctl);
   cursor: pointer;
+  transition: opacity 120ms ease-out;
 }
 
 .go:hover:not(:disabled) {
-  filter: brightness(1.15);
+  opacity: 0.88;
+}
+
+.go:active:not(:disabled) {
+  transform: translateY(1px);
 }
 
 .go:disabled {
   cursor: default;
-  opacity: 0.7;
+  opacity: 0.6;
 }
 
+/* 方法の切り替えは、検索欄の面の中(欄とボタンの間)に置く */
 .modes {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  display: contents;
 }
 
 .seg {
+  grid-area: seg;
   display: inline-flex;
-  align-self: flex-start;
-  border: 1px solid var(--accent);
-  border-radius: 3px;
-  overflow: hidden;
-  margin-top: 4px;
+  gap: 2px;
+  padding: 3px;
+  background: var(--well);
+  border-radius: var(--r-ctl);
 }
 
 .seg-b {
-  height: 42px;
-  padding: 0 16px;
-  font: 600 14px var(--mono);
-  color: var(--accent);
-  background: var(--surf);
+  height: 34px;
+  padding: 0 14px;
+  font: 600 12.5px var(--sans);
+  color: var(--mute);
+  background: transparent;
   border: 0;
-  border-left: 1px solid var(--accent);
+  border-radius: var(--r-ctl);
   cursor: pointer;
-}
-
-.seg-b:first-child {
-  border-left: 0;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
 }
 
 .seg-b:hover:not([aria-pressed="true"]):not([aria-disabled="true"]):not(:disabled) {
-  background: var(--accent-soft);
+  color: var(--ink);
+  background: var(--raise);
 }
 
 .seg-b[aria-pressed="true"] {
@@ -555,15 +597,18 @@ button {
 }
 
 .seg-b:focus-visible {
-  outline-offset: -4px;
+  outline-offset: -2px;
 }
 
 .seg-b[aria-pressed="true"]:focus-visible {
-  outline-color: var(--accent-ink);
+  outline-color: var(--focus);
+  outline-offset: 1px;
 }
 
 .mode-why {
-  font-size: 12px;
+  grid-area: why;
+  padding: 4px 10px 2px;
+  font-size: 12.5px;
   color: var(--mute);
   max-width: 44ch;
 }
@@ -571,7 +616,7 @@ button {
 .count {
   margin-left: auto;
   align-self: center;
-  font-size: 14px;
+  font-size: 12.5px;
   color: var(--mute);
   white-space: nowrap;
   min-width: 9em;
@@ -582,12 +627,22 @@ button {
   color: var(--ink);
 }
 
+/* いま見えている範囲(辞書の柱のように、送ると変わる) */
+.count-view {
+  color: var(--ink);
+}
+
+.count-view::after {
+  content: " / ";
+  color: var(--faint);
+}
+
 /* ---- 作業の場所(結果 | 本文) */
 
 .work {
   display: grid;
   grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
-  gap: 20px;
+  gap: 14px;
   padding: 0 var(--pad);
   min-height: 0;
 }
@@ -595,7 +650,7 @@ button {
 .list,
 .pv {
   background: var(--surf);
-  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
   min-height: 0;
 }
 
@@ -612,14 +667,13 @@ button {
   transition: opacity 150ms ease-out;
 }
 
-/* 絞り込みと列の見出し。送る箱(.list-body)の外にあるので、選んだ行を覆わない */
+/* 絞り込み。送る箱(.list-body)の外にあるので、選んだ行を覆わない */
 .list-head {
   flex: none;
-  background: var(--surf);
 }
 
-/* 12. はじめ・0 件・閉じた状態には、並べる行が無いので、列の見出しを出さない */
-.list.no-cols .cols {
+/* 列の見出しは出さない(行の札と並びで読める。当たり方と行数は、行の右に言葉と棒で出る) */
+.cols {
   display: none;
 }
 
@@ -629,16 +683,20 @@ button {
   display: flex;
   flex-direction: column;
   overflow: auto;
+  padding-bottom: 6px;
 }
 
 .filter {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
-  padding: 10px 16px 10px calc(var(--c-rank) + var(--gap));
-  border-bottom: 1px solid var(--hair);
+  gap: 6px;
+  padding: 12px 14px 8px;
   font-size: 12.5px;
+}
+
+.filter:empty {
+  display: none;
 }
 
 .filter-k {
@@ -650,14 +708,15 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 2px 10px 2px 8px;
+  min-height: 28px;
+  padding: 0 10px 0 7px;
   font: 600 12.5px var(--mono);
   color: var(--ink);
-  background: var(--label);
-  border: 1px solid var(--line);
-  border-radius: 2px;
+  background: var(--raise);
+  border: 1px solid transparent;
+  border-radius: 999px;
   cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 
 .filt.is-legend {
@@ -665,28 +724,33 @@ button {
 }
 
 .filt .ico {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   stroke-width: 2.4;
 }
 
 .filt[aria-pressed="false"] {
   background: transparent;
   color: var(--mute);
+  border-color: var(--line);
   border-style: dashed;
 }
 
 .filt[aria-pressed="false"] .ico {
-  visibility: hidden;
+  display: none;
 }
 
 .filt[aria-pressed="false"] .sw {
   background: transparent;
-  border-color: var(--faint);
+  box-shadow: inset 0 0 0 2px var(--src);
 }
 
 .filt:hover:not(.is-legend):not(:disabled) {
-  border-color: var(--src);
+  background: var(--high);
+}
+
+.filt[aria-pressed="false"]:hover:not(:disabled) {
+  background: var(--raise);
 }
 
 .filt:disabled {
@@ -703,7 +767,7 @@ button {
   font: inherit;
   font-size: 12.5px;
   padding: 4px 6px;
-  color: var(--accent);
+  color: var(--mute);
   background: none;
   border: 0;
   text-decoration: underline;
@@ -711,12 +775,17 @@ button {
   cursor: pointer;
 }
 
+.filt-all:hover {
+  color: var(--ink);
+}
+
+/* 色の札の見本(絞り込み・設定のフォルダの表) */
 .sw {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
   flex: none;
-  border: 4px double var(--src);
-  background: var(--label);
+  border-radius: 3px;
+  background: var(--src);
 }
 
 .c0 { --src: var(--s0); }
@@ -728,7 +797,6 @@ button {
 .c6 { --src: var(--s6); }
 .c7 { --src: var(--s7); }
 
-.cols,
 .row {
   display: grid;
   grid-template-columns: var(--c-rank) var(--c-label) minmax(0, 1fr);
@@ -736,19 +804,6 @@ button {
   align-items: center;
 }
 
-.cols {
-  height: 30px;
-  padding-right: 16px;
-  font-size: 12px;
-  color: var(--mute);
-  border-bottom: 1px solid var(--line);
-}
-
-.cols-rank {
-  text-align: center;
-}
-
-.cols-pick,
 .pick {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--c-how) var(--c-lc);
@@ -756,11 +811,14 @@ button {
   align-items: center;
 }
 
-.cols-lc {
-  text-align: right;
-}
+/* ---- 通知(面の中の、色の付いた角の丸い面) */
 
-/* ---- 通知 */
+.notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 10px 8px;
+}
 
 .notes:empty {
   display: none;
@@ -770,13 +828,12 @@ button {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 10px 16px 10px calc(var(--c-rank) + var(--gap));
-  border-bottom: 1px solid var(--hair);
-  font-size: 13px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  border-radius: 10px;
 }
 
 .note > .ico {
-  margin-left: -26px;
   margin-top: 2px;
 }
 
@@ -785,12 +842,16 @@ button {
   min-width: 0;
 }
 
+.note .btn {
+  margin: -3px -4px -3px 0;
+}
+
 .note.is-info {
   background: var(--info-bg);
 }
 
 .note.is-info > .ico {
-  color: var(--accent);
+  color: var(--focus);
 }
 
 .note.is-warn {
@@ -812,16 +873,16 @@ button {
 
 .closed {
   display: flex;
-  gap: 16px;
-  padding: 28px 24px 28px var(--gap);
+  gap: 14px;
+  margin: 4px 0;
+  padding: 22px 22px 24px;
   background: var(--err-bg);
-  border-bottom: 1px solid var(--line);
+  border-radius: 12px;
 }
 
 .closed > .ico {
-  width: 28px;
-  height: 28px;
-  margin-left: calc(var(--c-rank) - 28px);
+  width: 26px;
+  height: 26px;
   color: var(--err);
 }
 
@@ -833,38 +894,43 @@ button {
 }
 
 .closed-h {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 650;
 }
 
 .closed-how code,
 .closed-how .val code {
   font-weight: 600;
-  padding: 1px 5px;
-  background: var(--label);
-  border: 1px solid var(--line);
-  border-radius: 2px;
+  padding: 1px 6px;
+  background: var(--surf);
+  border-radius: 5px;
 }
 
 .closed .btn {
   margin-top: 8px;
 }
 
-/* ---- 結果の列(棚) */
+/* ---- 結果の列 */
 
+.results {
+  padding: 0 6px;
+}
+
+/* 同じファイルの結果が続くとき: 少し明るさの違う面にまとめ、ディレクトリを 1 回だけ書く */
 .shelf.is-many {
-  border-bottom: 3px solid var(--shelf);
+  margin: 4px 0;
+  padding-bottom: 4px;
+  background: var(--shelf);
+  border-radius: 12px;
 }
 
 .shelf-h {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 26px;
-  padding: 0 16px 0 calc(var(--c-rank) + var(--gap));
-  font: 600 12px var(--mono);
+  padding: 8px 12px 2px calc(10px + var(--c-rank) + var(--gap));
+  font: 600 12.5px var(--mono);
   color: var(--mute);
-  border-bottom: 1px solid var(--hair);
 }
 
 .shelf-dir {
@@ -882,76 +948,86 @@ button {
 
 .row {
   position: relative;
-  padding: 6px 16px 6px 0;
-  border-bottom: 1px solid var(--hair);
+  padding: 8px 12px 8px 10px;
+  border-radius: 10px;
+  transition: background-color 120ms ease-out;
 }
 
-.shelf.is-many .row:last-child {
-  border-bottom: 0;
+.row + .row {
+  margin-top: 2px;
 }
 
 .row:hover {
-  background: var(--hover);
+  background: var(--raise);
 }
 
 .row.is-sel {
-  background: var(--sel-bg);
+  background: var(--raise);
 }
 
 .rank {
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: -6px 0;
-  font: 300 26px/1 var(--mono);
+  align-self: start;
+  padding-top: 5px;
+  text-align: center;
+  font: 500 12.5px/1 var(--mono);
   font-variant-numeric: tabular-nums;
   color: var(--faint);
 }
 
 .row.is-sel .rank {
-  grid-row: 1 / span 2;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 400;
+  color: var(--ink);
+  font-weight: 700;
 }
 
-/* 請求記号のラベル(3 段: フォルダ / ファイル名 / 行の範囲)。押すと場所を写す */
+/* 色の札(上: フォルダの色に名前 / 下: ファイル名と行の範囲)。押すと場所を写す */
 .cn {
   display: flex;
   flex-direction: column;
   width: 100%;
   min-width: 0;
   padding: 0;
+  overflow: hidden;
   text-align: left;
   color: var(--ink);
-  background: var(--label);
-  border: 3px double var(--src);
-  border-radius: 1px;
+  background: var(--chip);
+  border: 0;
+  border-radius: var(--r-chip);
   cursor: copy;
+  transition: transform 120ms ease-out;
 }
 
 .cn > span {
   display: block;
-  padding: 0 6px;
-  border-top: 1px solid var(--hair);
+  padding: 0 8px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .cn .t1 {
-  border-top: 0;
-  font: 700 11px/15px var(--sans);
-  color: var(--src);
+  padding-top: 4px;
+  padding-bottom: 5px;
+  font: 600 11.5px/14px var(--sans);
+  letter-spacing: 0.01em;
+  color: #ffffff;
+  background: var(--src);
+  transition: background-color 160ms ease-out, color 160ms ease-out;
 }
 
 .cn .t2 {
-  font: 11.5px/16px var(--mono);
+  padding-top: 5px;
+  font: 11.5px/15px var(--mono);
+  color: var(--mute);
+}
+
+.cn-row .t2 {
+  display: none;
 }
 
 .cn .t3 {
-  font: 700 14px/20px var(--mono);
+  padding-top: 3px;
+  padding-bottom: 4px;
+  font: 650 14px/19px var(--mono);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -960,31 +1036,39 @@ button {
   font-size: 12px;
 }
 
+/* 選んでいない行の札は、色を面の色に混ぜて控え、字を墨にする。選んだ行・指した行だけ本来の色に白い字 */
+.row:not(.is-sel):not(:hover) .cn .t1 {
+  color: var(--ink);
+  background: color-mix(in oklab, var(--src) 38%, var(--chip));
+}
+
 .cn:hover {
-  background: color-mix(in srgb, var(--src) 9%, var(--label));
+  transform: translateY(-1px);
 }
 
 .cn:active {
-  transform: translateY(1px);
+  transform: translateY(0);
 }
 
 .pick {
   min-width: 0;
-  min-height: 54px;
-  padding: 2px 0;
+  min-height: 52px;
+  padding: 0;
   text-align: left;
   background: none;
   border: 0;
+  border-radius: 6px;
   cursor: pointer;
 }
 
 .pick:focus-visible {
-  outline-offset: 1px;
+  outline-offset: 3px;
 }
 
 .sig {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -1001,7 +1085,7 @@ button {
   align-items: baseline;
   gap: 4px 10px;
   min-width: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
@@ -1010,6 +1094,17 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ファイル名を先に(切れるのはディレクトリの側) */
+.sig-f {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sig-d {
+  font-family: var(--mono);
+  font-size: 11.5px;
 }
 
 .sig-x {
@@ -1022,7 +1117,7 @@ button {
   align-items: center;
   gap: 3px;
   flex: none;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--warn);
 }
 
@@ -1031,13 +1126,30 @@ button {
 }
 
 .how {
-  font: 600 12px var(--mono);
-  color: var(--accent);
+  font-size: 12.5px;
+  color: var(--mute);
 }
 
+/* 行数: 数と、長さが行数に比べた細い棒(--lc は 0〜1。app.js が入れる) */
 .lc {
-  font-size: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  font-size: 12.5px;
   text-align: right;
+}
+
+.lc::after {
+  content: "";
+  width: calc(4px + var(--lc, 0) * 40px);
+  height: 3px;
+  border-radius: 2px;
+  background: var(--field);
+}
+
+.row.is-sel .lc::after {
+  background: var(--mute);
 }
 
 /* 選んだ行: 本文の頭を、その場で開く */
@@ -1045,13 +1157,13 @@ button {
 .inplace {
   grid-column: 2 / -1;
   min-width: 0;
-  margin-top: 6px;
+  margin-top: 8px;
   animation: open 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .inplace {
   grid-column: 1 / -1;
-  margin: 8px 0 4px 16px;
+  margin: 10px 0 2px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1069,10 +1181,11 @@ button {
 }
 
 .code-ex {
-  font: 12px/18px var(--mono);
+  padding: 6px 0;
+  font: 12.5px/18px var(--mono);
   color: var(--mute);
-  border-top: 1px solid var(--hair);
-  padding-top: 6px;
+  background: var(--well);
+  border-radius: var(--r-ctl);
   tab-size: 4;
 }
 
@@ -1085,24 +1198,24 @@ button {
 .ex-more {
   font-size: 11.5px;
   color: var(--faint);
-  padding: 2px 0 0;
+  padding: 4px 0 0;
 }
 
 /* ---- 何も無いとき・0 件・当たらないとき */
 
 .empty,
 .zero {
-  padding: 28px 24px 32px calc(var(--c-rank) + var(--gap));
+  padding: 26px 24px 30px;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-width: 76ch;
+  max-width: 72ch;
 }
 
 .empty-h,
 .zero-h {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 650;
   line-height: 1.4;
 }
 
@@ -1113,12 +1226,12 @@ button {
 
 .empty-lead .num,
 .empty-lead b {
-  font-weight: 700;
+  font-weight: 650;
 }
 
 .empty-src {
   color: var(--mute);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .tips {
@@ -1137,23 +1250,23 @@ button {
 .keys {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 16px;
-  margin-top: 6px;
+  gap: 8px 16px;
+  margin-top: 8px;
   font-size: 12.5px;
   color: var(--mute);
 }
 
 kbd {
   display: inline-block;
-  min-width: 1.8em;
+  min-width: 1.9em;
   padding: 1px 6px;
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 18px;
   text-align: center;
   color: var(--ink);
-  background: var(--label);
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
-  border-radius: 3px;
+  background: var(--raise);
+  border-radius: 5px;
+  box-shadow: inset 0 -1px 0 var(--line);
 }
 
 .reph {
@@ -1163,14 +1276,16 @@ kbd {
 }
 
 .list-foot .reph {
-  padding: 14px 16px 18px calc(var(--c-rank) + var(--gap));
-  border-top: 1px solid var(--hair);
+  margin: 8px 6px 0;
+  padding: 16px 18px 18px;
+  background: var(--shelf);
+  border-radius: 12px;
 }
 
 /* 見出し(h2)なので、ほかの h2(はじめ・0 件)と同じ段の大きさにする */
 .reph-h {
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 650;
   line-height: 1.4;
 }
 
@@ -1181,7 +1296,7 @@ kbd {
 }
 
 .reph .tips {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
@@ -1195,7 +1310,7 @@ kbd {
 
 .list-foot > .more,
 .foot-end {
-  margin: 12px 16px 4px calc(var(--c-rank) + var(--gap));
+  margin: 10px 16px 6px calc(16px + var(--c-rank) + var(--gap));
 }
 
 .foot-end {
@@ -1210,18 +1325,19 @@ kbd {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 42px;
-  padding: 0 16px;
-  font: 600 14.5px var(--sans);
-  color: var(--accent);
-  background: var(--label);
-  border: 1px solid var(--accent);
-  border-radius: 3px;
+  min-height: 36px;
+  padding: 0 14px;
+  font: 600 14px var(--sans);
+  color: var(--ink);
+  background: var(--raise);
+  border: 0;
+  border-radius: var(--r-ctl);
   cursor: pointer;
+  transition: background-color 120ms ease-out, opacity 120ms ease-out;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--accent-soft);
+  background: var(--high);
 }
 
 .btn.primary {
@@ -1231,11 +1347,7 @@ kbd {
 
 .btn.primary:hover:not(:disabled) {
   background: var(--accent);
-  filter: brightness(1.15);
-}
-
-.btn.primary:focus-visible {
-  outline-color: var(--focus);
+  opacity: 0.88;
 }
 
 .btn:active:not(:disabled) {
@@ -1252,17 +1364,36 @@ kbd {
 }
 
 .btn.sm {
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 12px;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12.5px;
 }
 
-/* ---- 設定の表示(索引の台帳)。書架の面に、項目と値を細線で仕切って並べる */
+/* 選んだ行(浮いた面)の中で開いた本文のボタンは、一段明るくして面から分ける */
+.row.is-sel .btn:not(.primary) {
+  background: var(--high);
+}
+
+.row.is-sel .btn:not(.primary):hover:not(:disabled) {
+  background: var(--line);
+}
+
+/* 浮いた面(.note・.set の操作)の上のボタンは、地の明るさに替えて沈める */
+.note .btn:not(.primary),
+.reph .btn:not(.primary) {
+  background: var(--surf);
+}
+
+.note .btn:not(.primary):hover:not(:disabled),
+.reph .btn:not(.primary):hover:not(:disabled) {
+  background: var(--high);
+}
+
+/* ---- 設定の表示(索引の台帳)。角の丸い面に、項目と値を並べる */
 
 .setv {
   min-height: 0;
-  padding: 20px var(--pad) 32px;
+  padding: 10px var(--pad) 32px;
   overflow: auto;
 }
 
@@ -1273,36 +1404,36 @@ kbd {
 .setv-in {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   max-width: 1240px;
 }
 
 .set-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
-  gap: 20px;
+  gap: 14px;
   align-items: start;
 }
 
 .set-col {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
   min-width: 0;
 }
 
 .set {
   background: var(--surf);
-  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  overflow: hidden;
 }
 
 .set-h {
-  padding: 14px 20px 10px;
-  font-size: 18px;
-  font-weight: 700;
+  padding: 16px 20px 8px;
+  font-size: 17px;
+  font-weight: 650;
   line-height: 1.4;
   text-wrap: balance;
-  border-bottom: 1px solid var(--line);
 }
 
 .set-wait {
@@ -1327,7 +1458,7 @@ kbd {
 
 .led dt {
   padding-top: 2px;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
@@ -1339,7 +1470,7 @@ kbd {
 }
 
 .led-strong {
-  font-weight: 700;
+  font-weight: 650;
 }
 
 .led-sub {
@@ -1385,9 +1516,9 @@ kbd {
 
 .set-foot {
   padding: 10px 20px 12px;
-  border-top: 1px solid var(--line);
   font-size: 12.5px;
   color: var(--mute);
+  background: var(--shelf);
 }
 
 .set-foot code {
@@ -1395,7 +1526,7 @@ kbd {
   color: var(--ink);
 }
 
-/* ---- 設定の表示の操作(索引づくりのボタン・フォルダ選び)。台帳の下に、太い線で仕切って置く */
+/* ---- 設定の表示の操作(索引づくりのボタン・フォルダ選び) */
 
 .set-lead {
   max-width: 68ch;
@@ -1407,7 +1538,7 @@ kbd {
   flex-direction: column;
   gap: 10px;
   padding: 14px 20px 16px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--hair);
 }
 
 .set-do.is-first {
@@ -1445,24 +1576,24 @@ kbd {
 .fold-h {
   margin-bottom: 6px;
   padding: 0;
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
 .fold-l {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(15em, 1fr));
-  column-gap: var(--gap);
+  column-gap: 6px;
+  row-gap: 2px;
   margin: 0;
-  padding: 0;
+  padding: 4px;
   list-style: none;
-  border-top: 1px solid var(--hair);
-  border-bottom: 1px solid var(--hair);
+  background: var(--shelf);
+  border-radius: 10px;
 }
 
 .fold-whole {
   grid-column: 1 / -1;
-  border-bottom: 1px solid var(--hair);
 }
 
 .fold-i {
@@ -1470,8 +1601,13 @@ kbd {
   align-items: flex-start;
   gap: 10px;
   min-height: 36px;
-  padding: 8px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
   cursor: pointer;
+}
+
+.fold-i:hover:not(.is-off) {
+  background: var(--raise);
 }
 
 .fold-i.is-off {
@@ -1501,7 +1637,7 @@ kbd {
 }
 
 .fold-n.mono {
-  font: 600 13.5px/20px var(--mono);
+  font: 600 12.5px/20px var(--mono);
 }
 
 .fold-sub {
@@ -1531,15 +1667,15 @@ kbd {
   min-width: 0;
   height: 32px;
   padding: 0 10px;
-  font: 13px var(--mono);
+  font: 12.5px var(--mono);
   color: var(--ink);
-  background: var(--label);
+  background: var(--well);
   border: 1px solid var(--field);
-  border-radius: 3px;
+  border-radius: var(--r-ctl);
 }
 
 .fold-path:focus-visible {
-  outline-offset: -2px;
+  outline-offset: -1px;
 }
 
 .fold-path:disabled {
@@ -1565,7 +1701,7 @@ kbd {
   max-width: 68ch;
   margin: 0;
   padding: 0 0 0 1.2em;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 20px;
   color: var(--mute);
 }
@@ -1604,10 +1740,9 @@ kbd {
 }
 
 .srcs thead th {
-  padding: 8px 20px 6px;
-  font-size: 12px;
+  padding: 6px 20px;
+  font-size: 12.5px;
   color: var(--mute);
-  border-bottom: 1px solid var(--hair);
 }
 
 .srcs tbody tr + tr > * {
@@ -1641,26 +1776,21 @@ kbd {
 
 .src > .led-path {
   margin-top: 2px;
-  padding-left: 21px;
+  padding-left: 20px;
   color: var(--mute);
 }
 
 .src > .led-flag {
   margin-top: 2px;
-  padding-left: 21px;
+  padding-left: 20px;
 }
 
-.setv .note {
-  padding: 10px 16px;
-  border: 1px solid var(--line);
-}
-
-.setv .note > .ico {
-  margin-left: 0;
+.setv .notes {
+  padding: 0;
 }
 
 .setv .closed {
-  border: 1px solid var(--line);
+  margin: 0;
 }
 
 /* ---- 本文の側(選んだ passage) */
@@ -1670,7 +1800,7 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 20px 24px;
+  padding: 18px 20px 20px;
   overflow: auto;
 }
 
@@ -1682,50 +1812,54 @@ kbd {
   text-align: center;
   color: var(--mute);
   padding: 24px;
-  border: 1px dashed var(--line);
 }
 
 .pv-top {
   display: flex;
-  gap: 20px;
+  gap: 18px;
   align-items: stretch;
 }
 
+/* 大きな札(本文の側)。選んだものなので、いつも本来の色 */
 .cn-big {
-  width: 220px;
+  width: 200px;
   flex: none;
-  border-width: 5px;
+  border-radius: 10px;
 }
 
 .cn-big .t1 {
-  font: 700 15px/26px var(--sans);
+  min-height: 58px;
+  padding: 9px 12px;
+  font: 600 12.5px/18px var(--sans);
 }
 
 .cn-big .t2 {
-  font: 14px/26px var(--mono);
+  padding: 8px 12px 0;
+  font: 12.5px/18px var(--mono);
 }
 
 .cn-big .t3 {
-  font: 700 36px/52px var(--mono);
+  padding: 0 12px 8px;
+  font: 700 28px/40px var(--mono);
   letter-spacing: -0.02em;
 }
 
 /* 行の範囲の字数で、字の大きさを段に分ける(切れて「123456–1…」にならないように) */
 .cn-big .t3.fit1 {
-  font-size: 30px;
+  font-size: 24px;
 }
 
 .cn-big .t3.fit2 {
-  font-size: 25px;
-}
-
-.cn-big .t3.fit3 {
   font-size: 21px;
 }
 
-.cn-big .t3.fit4 {
+.cn-big .t3.fit3 {
   font-size: 18px;
-  line-height: 26px;
+}
+
+.cn-big .t3.fit4 {
+  font-size: 16px;
+  line-height: 24px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1746,7 +1880,7 @@ kbd {
 }
 
 .acts-h {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
@@ -1780,22 +1914,23 @@ kbd {
   flex: 1 1 100%;
   min-width: 0;
   height: 34px;
-  padding: 0 8px;
+  padding: 0 10px;
   font: 12.5px var(--mono);
   color: var(--ink);
-  background: var(--label);
+  background: var(--well);
   border: 1px solid var(--field);
-  border-radius: 2px;
+  border-radius: var(--r-ctl);
 }
 
 .pv-sig {
-  font-size: 18px;
-  line-height: 1.35;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .pv-sig code {
-  font-weight: 700;
+  font-weight: 650;
 }
 
 .inplace .pv-sig {
@@ -1812,12 +1947,9 @@ kbd {
 .meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 18px;
-  padding: 6px 0;
-  font-size: 12px;
+  gap: 4px 16px;
+  font-size: 12.5px;
   color: var(--mute);
-  border-top: 1px solid var(--hair);
-  border-bottom: 1px solid var(--hair);
 }
 
 .meta-i {
@@ -1845,10 +1977,11 @@ kbd {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  padding: 8px 10px;
+  padding: 8px 12px;
   font-size: 12.5px;
   color: var(--ink);
   background: var(--warn-bg);
+  border-radius: var(--r-ctl);
 }
 
 .pv-warn .ico {
@@ -1869,11 +2002,11 @@ kbd {
   flex: 1;
   min-height: 160px;
   overflow: auto;
-  padding: 8px 0;
+  padding: 10px 0;
   font: 12.5px/20px var(--mono);
   color: var(--ink);
-  background: var(--label);
-  border: 1px solid var(--hair);
+  background: var(--well);
+  border-radius: 10px;
   tab-size: 4;
 }
 
@@ -1890,12 +2023,12 @@ kbd {
 .ln {
   display: grid;
   grid-template-columns: var(--gut) minmax(0, 1fr);
-  column-gap: 12px;
-  padding: 0 12px 0 8px;
+  column-gap: 14px;
+  padding: 0 14px 0 10px;
 }
 
 .code-ex .ln {
-  padding-left: 0;
+  padding-left: 8px;
 }
 
 .no {
@@ -1914,7 +2047,7 @@ kbd {
 mark {
   color: var(--mark-ink);
   background: var(--mark-bg);
-  border-radius: 2px;
+  border-radius: 3px;
   box-shadow: 0 0 0 1px var(--mark-line);
 }
 
@@ -1926,7 +2059,7 @@ mark {
   gap: 8px 16px;
   min-height: 48px;
   padding: 8px var(--pad);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--mute);
 }
 
@@ -1938,7 +2071,7 @@ mark {
 .recent {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -1961,26 +2094,29 @@ mark {
 .rq {
   flex: none;
   max-width: 26ch;
-  min-height: 30px;
-  padding: 2px 10px;
-  font: 12.5px var(--mono);
+  min-height: 28px;
+  padding: 2px 12px;
+  font: 12.5px var(--sans);
   color: var(--ink);
   background: var(--surf);
-  border: 1px solid var(--line);
-  border-radius: 2px;
+  border: 0;
+  border-radius: 999px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
+  transition: background-color 120ms ease-out;
 }
 
 .rq:hover:not(:disabled) {
-  border-color: var(--accent);
+  background: var(--raise);
 }
 
+/* いま出ている問い: 縁取りと太さ(色だけで伝えない) */
 .rq[aria-current="true"] {
-  border-color: var(--accent);
-  box-shadow: inset 0 -2px 0 var(--accent);
+  font-weight: 600;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--mute);
 }
 
 .rq:disabled {
@@ -1988,7 +2124,7 @@ mark {
   opacity: 0.6;
 }
 
-/* 本文の側が狭いとき(1024 幅など): ラベルと操作を縦に積む */
+/* 本文の側が狭いとき(Copilot app の canvas・1024 幅など): 札と操作を縦に積み、札を横 1 行に寝かせる */
 @container pv (max-width: 500px) {
   .pv-top {
     flex-wrap: wrap;
@@ -1999,49 +2135,59 @@ mark {
     width: 100%;
     flex-direction: row;
     align-items: stretch;
-    border-width: 4px;
   }
 
   .cn-big > span {
-    border-top: 0;
-    border-left: 1px solid var(--hair);
-    padding: 4px 10px;
+    padding: 6px 12px;
     display: flex;
     align-items: center;
   }
 
   .cn-big .t1 {
-    border-left: 0;
-    flex: none;
-  }
-
-  .cn-big .t2 {
-    flex: 1 1 auto;
-    min-width: 0;
+    min-height: 0;
     display: block;
     line-height: 30px;
   }
 
+  .cn-big {
+    flex-wrap: wrap;
+  }
+
+  .cn-big .t1 {
+    flex: 1 1 auto;
+  }
+
+  .cn-big .t2 {
+    order: 3;
+    flex: 1 0 100%;
+    min-width: 0;
+    display: block;
+    padding-top: 0;
+    line-height: 24px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .cn-big .t3 {
     flex: none;
-    font-size: 24px;
-    line-height: 32px;
+    font-size: 20px;
+    line-height: 30px;
   }
 
   .cn-big .t3.fit1 {
-    font-size: 22px;
+    font-size: 19px;
   }
 
   .cn-big .t3.fit2 {
-    font-size: 20px;
+    font-size: 17px;
   }
 
   .cn-big .t3.fit3 {
-    font-size: 18px;
+    font-size: 16px;
   }
 
   .cn-big .t3.fit4 {
-    font-size: 16px;
+    font-size: 14px;
     white-space: nowrap;
   }
 
@@ -2057,7 +2203,7 @@ mark {
 
 /* ---- 広くて高さもある画面: 画面の高さに収め、列と本文をそれぞれ送る */
 
-@media (min-width: 760px) and (min-height: 620px) {
+@media (min-width: 1024px) and (min-height: 620px) {
   body {
     height: 100vh;
     height: 100dvh;
@@ -2066,14 +2212,14 @@ mark {
     overflow: hidden;
   }
 
-  /* 設定の表示: 帯の下の残りを、設定の面が使う(検索欄・作業の場所・最近の問いは出ていない) */
+  /* 設定の表示: 見出しの段の下の残りを、設定の面が使う(検索欄・作業の場所・最近の問いは出ていない) */
   body.is-settings {
     grid-template-rows: auto minmax(0, 1fr);
   }
 }
 
 /* 広いが低い画面(768×432・960×540 など): 列を潰さず、ページを流す。本文の側は、送っても見えるところに留める */
-@media (min-width: 760px) and (max-height: 619.98px) {
+@media (min-width: 1024px) and (max-height: 619.98px) {
   .work {
     align-items: start;
   }
@@ -2094,17 +2240,30 @@ mark {
   }
 }
 
-/* 結果の列が狭いとき(1024 幅など): 当たり方と行数を、2 行目に入れる */
-@container list (max-width: 600px) {
-  .cols-pick,
-  .pick {
-    grid-template-columns: minmax(0, 1fr);
+/* Copilot app の canvas の幅(760〜1023px)。1 列の組み方は下の max-width: 1023.98px で */
+@media (min-width: 760px) and (max-width: 1023.98px) {
+  :root {
+    --pad: 16px;
   }
 
-  .cols-how,
-  .cols-lc,
-  .pick > .how,
-  .pick > .lc {
+  /* 設定の表示は 1 列にする(2 列では右の列が狭く、パスが細かく折れる) */
+  .set-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .set-col {
+    gap: 12px;
+  }
+}
+
+/* 結果の列が狭いとき: 当たり方と行数を、2 行目に入れる */
+@container list (max-width: 600px) {
+  .pick {
+    grid-template-columns: minmax(0, 1fr) var(--c-lc);
+  }
+
+  .pick > .how {
     display: none;
   }
 
@@ -2114,20 +2273,14 @@ mark {
 }
 
 @container list (max-width: 440px) {
-  .cols,
   .row {
-    --c-rank: 34px;
-    --c-label: 128px;
+    --c-rank: 22px;
+    --c-label: 96px;
     --gap: 10px;
   }
 
-  .filter,
-  .note,
-  .shelf-h,
-  .empty,
-  .zero,
-  .list-foot .reph {
-    padding-left: 16px;
+  .shelf-h {
+    padding-left: 12px;
   }
 
   .list-foot > .more,
@@ -2135,20 +2288,8 @@ mark {
     margin-left: 16px;
   }
 
-  .note > .ico {
-    margin-left: 0;
-  }
-
-  .closed > .ico {
-    margin-left: 0;
-  }
-
-  .rank {
-    font-size: 19px;
-  }
-
   .sig-t {
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .sig-p {
@@ -2158,18 +2299,15 @@ mark {
   .sig-w {
     flex: 1 1 100%;
   }
-}
 
-@container list (max-width: 440px) {
   .cn .t3.fit3 {
     font-size: 12px;
   }
 }
 
 @container list (max-width: 340px) {
-  .cols,
   .row {
-    --c-label: 112px;
+    --c-label: 88px;
   }
 
   .cn .t3.fit2 {
@@ -2187,41 +2325,119 @@ mark {
   }
 }
 
-/* ---- 狭い幅(アプリの横のパネル): 1 列。選んだ結果は、その場で本文を開く */
+/* ---- 1 列(Copilot app の canvas と、それより狭い幅): 本文の側を出さず、選んだ結果はその場で開く */
 
-@media (max-width: 759.98px) {
-  :root {
-    --pad: 14px;
-  }
-
+@media (max-width: 1023.98px) {
   /* 下に貼りつく最近の問いの帯に、focus した行が隠れないように */
   html {
     scroll-padding-bottom: 72px;
   }
 
-  .band {
+  /* 結果が短くても、下の帯を画面の下に置く */
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .foot {
+    margin-top: auto;
+  }
+
+  .work {
+    display: block;
+    padding: 0 var(--pad) 6px;
+  }
+
+  .list,
+  .list-body {
+    overflow: visible;
+  }
+
+  .pv {
+    display: none;
+  }
+
+  .row.is-sel {
+    padding-bottom: 12px;
+  }
+
+  /* その場で開いた行では、行の小さな札を下の大きな札に替える(札が広がって見えるように) */
+  .row.is-sel > .cn {
+    display: none;
+  }
+
+  .row.is-sel > .pick {
+    grid-column: 2 / -1;
+  }
+
+  .inplace {
+    margin-left: calc(var(--c-rank) + var(--gap));
+  }
+
+  .inplace .pv-top {
+    gap: 14px;
+  }
+
+  .inplace .cn-big {
+    width: 168px;
+  }
+
+  .inplace .acts-b {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .inplace .btn {
+    flex: 0 1 auto;
+  }
+
+  .inplace .code {
+    max-height: 60vh;
+    flex: none;
+  }
+
+  .inplace .pv-loc {
+    margin-top: 0;
+  }
+
+  .foot {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
     min-height: 0;
-    padding: 10px var(--pad);
-    gap: 4px 12px;
+    padding: 8px var(--pad);
+    background: color-mix(in srgb, var(--ground) 92%, transparent);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 -1px 0 var(--hair);
   }
 
-  .name {
-    font-size: 18px;
+  .foot:not(.has-recent) {
+    display: none;
+  }
+}
+
+/* ---- 狭い幅(アプリの横の細いパネル・電話) */
+
+@media (max-width: 759.98px) {
+  :root {
+    --pad: 12px;
   }
 
-  .ws {
-    font-size: 13px;
+  .band {
+    padding: 10px var(--pad) 4px;
+    gap: 6px 10px;
   }
 
   .facts {
     flex-basis: 100%;
     order: 3;
-    font-size: 12px;
+    font-size: 12.5px;
   }
 
   .emb {
     font-size: 11.5px;
-    padding: 2px 8px;
   }
 
   /* 1 段目は名前と表示の切り替え(名前が残りの幅を取る)、2 段目に作業フォルダと意味の検索の札 */
@@ -2240,7 +2456,7 @@ mark {
     order: 1;
     flex: 1 0 100%;
     height: 0;
-    margin-top: -4px;
+    margin-top: -6px;
   }
 
   .ws,
@@ -2257,40 +2473,29 @@ mark {
   }
 
   .setv {
-    padding: 14px 0 24px;
+    padding: 8px var(--pad) 24px;
   }
 
   .set-grid {
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
+    gap: 12px;
   }
 
   .set-col {
-    gap: 14px;
-  }
-
-  .set,
-  .setv .note,
-  .setv .closed {
-    border-left: 0;
-    border-right: 0;
+    gap: 12px;
   }
 
   .set-h {
-    padding: 12px var(--pad) 8px;
+    padding: 14px 14px 6px;
   }
 
   .led-r {
     grid-template-columns: 7em minmax(0, 1fr);
     column-gap: 10px;
-    padding: 9px var(--pad);
+    padding: 9px 14px;
   }
 
-  .set-lead {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-
+  .set-lead,
   .set-do {
     padding-right: 14px;
     padding-left: 14px;
@@ -2298,18 +2503,18 @@ mark {
 
   /* 16px より小さい入力欄は、iOS が focus で画面を拡大する */
   .fold-path {
-    font-size: 16px;
+    font-size: 17px;
   }
 
   .set-foot {
-    padding: 9px var(--pad) 11px;
+    padding: 9px 14px 11px;
   }
 
   .srcs th,
   .srcs td,
   .srcs thead th {
-    padding-left: var(--pad);
-    padding-right: var(--pad);
+    padding-left: 14px;
+    padding-right: 14px;
   }
 
   .srcs .n {
@@ -2317,111 +2522,76 @@ mark {
   }
 
   .set-wait {
-    padding: 0 var(--pad);
+    padding: 0 14px;
   }
 
   .bar {
-    padding: 12px var(--pad);
-    gap: 8px 12px;
+    padding: 8px var(--pad) 12px;
+    gap: 8px 10px;
   }
 
   .find {
     flex-basis: 100%;
-  }
-
-  .q {
-    height: 46px;
-    font-size: 17px;
-    padding: 0 12px;
-  }
-
-  .go {
-    height: 46px;
-    padding: 0 14px;
+    padding: 5px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "q go"
+      "seg seg"
+      "msg msg"
+      "why why";
+    row-gap: 4px;
   }
 
   .seg {
-    margin-top: 0;
+    justify-self: start;
+  }
+
+  .q {
+    height: 38px;
+    font-size: 17px;
+  }
+
+  .go {
+    height: 38px;
+    padding: 0 14px;
   }
 
   .seg-b {
-    height: 36px;
+    height: 32px;
     padding: 0 11px;
-    font-size: 13px;
   }
 
   .count {
-    font-size: 13px;
+    font-size: 12.5px;
     min-width: 0;
   }
 
-  .work {
-    display: block;
-    padding: 0 0 4px;
+  .inplace {
+    margin-left: 0;
   }
 
-  .list,
-  .list-body {
-    overflow: visible;
+  .inplace .cn-big {
+    width: 132px;
   }
 
-  .list {
-    border-left: 0;
-    border-right: 0;
+  .inplace .cn-big .t1 {
+    min-height: 40px;
   }
 
-  .pv {
-    display: none;
-  }
-
-  .row.is-sel {
-    padding-bottom: 12px;
-  }
-
-  .row.is-sel .rank {
-    grid-row: 1;
-    margin-bottom: 0;
-    align-self: stretch;
-  }
-
-  .inplace .pv-top {
-    flex-direction: column;
-    gap: 8px;
+  .inplace .cn-big .t3 {
+    font-size: 17px;
+    line-height: 28px;
   }
 
   .inplace .acts-b {
-    flex-direction: row;
-    flex-wrap: wrap;
+    flex-direction: column;
   }
 
   .inplace .btn {
     flex: 1 1 auto;
   }
 
-  .inplace .code {
-    max-height: 60vh;
-    flex: none;
-  }
-
-  .inplace .pv-loc {
-    margin-top: 0;
-  }
-
-  .foot {
-    position: sticky;
-    bottom: 0;
-    z-index: 3;
-    min-height: 0;
-    padding: 8px var(--pad);
-    background: var(--ground);
-    border-top: 1px solid var(--line);
-  }
-
   .foot-hint {
-    display: none;
-  }
-
-  .foot:not(.has-recent) {
     display: none;
   }
 }
@@ -2437,13 +2607,26 @@ mark {
 
 @media (forced-colors: active) {
   .cn,
-  .sw {
-    border-color: CanvasText;
+  .find,
+  .seg,
+  .note,
+  .list,
+  .pv,
+  .set {
+    border: 1px solid CanvasText;
   }
 
-  .row.is-sel .rank {
+  .cn .t1 {
+    border-bottom: 1px solid CanvasText;
+  }
+
+  .sw {
+    border: 2px solid CanvasText;
+  }
+
+  .row.is-sel {
     forced-color-adjust: none;
-    background: Highlight;
-    color: HighlightText;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

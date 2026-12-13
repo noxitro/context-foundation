@@ -2,441 +2,474 @@
 name: context-foundation
 description: コードと設計文書を言葉で引く、この PC の中だけで動く検索の画面
 colors:
-  band: "#1d3557"
-  band-ink: "#ffffff"
-  band-mute: "#c9d4e3"
-  band-line: "#8fa3bf"
-  ground: "#e4e9e4"
-  surf: "#f7f6f1"
-  label: "#ffffff"
-  ink: "#1c2330"
-  mute: "#4f5966"
-  faint: "#636c78"
-  line: "#bcc6bd"
-  hair: "#d9ddd6"
-  shelf: "#8a978c"
-  field: "#8a978c"
-  accent: "#1d3557"
+  ground: "#f4f5f7"
+  surf: "#ffffff"
+  shelf: "#f8f9fa"
+  raise: "#f0f2f4"
+  high: "#e3e6ea"
+  chip: "#eceef2"
+  well: "#f6f7f9"
+  ink: "#1a1d21"
+  mute: "#555d68"
+  faint: "#636b76"
+  hair: "#eceef1"
+  line: "#d9dde3"
+  field: "#c9ced6"
+  accent: "#1a1d21"
   accent-ink: "#ffffff"
-  accent-soft: "#e3e9f2"
-  hover: "#e2e6dc"
-  focus: "#1f5fa8"
-  lnno: "#636c78"
-  mark-bg: "#ffe28c"
-  mark-ink: "#1c2330"
-  mark-line: "#d9b44a"
+  focus: "#2f6fdf"
+  lnno: "#687079"
+  mark-bg: "#ffe69b"
+  mark-ink: "#1a1d21"
+  mark-line: "#e8c65a"
   warn: "#8a4b00"
-  warn-bg: "#fbf0dc"
+  warn-bg: "#fcf1de"
   err: "#a1261d"
-  err-bg: "#fbe5e1"
+  err-bg: "#fce8e5"
   ok: "#1e6b3c"
-  info-bg: "#e7edf5"
-  sel-bg: "#ffffff"
-  scroll: "#9aa69c"
-  select-bg: "#c8d8ee"
-  s0: "#b3261e"
-  s1: "#1f5fa8"
-  s2: "#23703f"
-  s3: "#8c6200"
-  s4: "#6b3fa0"
-  s5: "#0f6e78"
-  s6: "#a3306f"
-  s7: "#7a4a2a"
-  band-dark: "#142744"
-  band-ink-dark: "#f3f6fa"
-  band-mute-dark: "#b9c6d8"
-  band-line-dark: "#5f7697"
-  ground-dark: "#121816"
-  surf-dark: "#1a2120"
-  label-dark: "#232c2a"
-  ink-dark: "#e4e9e5"
-  mute-dark: "#a8b2ab"
-  faint-dark: "#8f9a93"
-  line-dark: "#34403c"
-  hair-dark: "#2b3532"
-  shelf-dark: "#56645e"
-  field-dark: "#5d6b65"
-  accent-dark: "#9cc0ee"
-  accent-ink-dark: "#0f1b2c"
-  accent-soft-dark: "#23324a"
-  hover-dark: "#27312e"
-  focus-dark: "#9cc0ee"
-  lnno-dark: "#8e9992"
-  mark-bg-dark: "#6a5413"
-  mark-ink-dark: "#fff4cf"
-  mark-line-dark: "#a88a2c"
-  warn-dark: "#f0b35c"
-  warn-bg-dark: "#2f2616"
-  err-dark: "#f28b80"
-  err-bg-dark: "#34201d"
-  ok-dark: "#7ccb98"
-  info-bg-dark: "#1d2838"
-  sel-bg-dark: "#232c2a"
-  scroll-dark: "#4b5853"
-  select-bg-dark: "#34507a"
-  s0-dark: "#f2877d"
-  s1-dark: "#84b2ec"
-  s2-dark: "#7cc897"
-  s3-dark: "#e0b24a"
-  s4-dark: "#c4a3ef"
-  s5-dark: "#6dc9d2"
-  s6-dark: "#ee8dc2"
-  s7-dark: "#d6a47e"
+  info-bg: "#eaf0f8"
+  select-bg: "#cfe0fb"
+  scroll: "#c4c9d0"
+  ground-dark: "#131518"
+  surf-dark: "#1b1e22"
+  shelf-dark: "#1f2226"
+  raise-dark: "#25292e"
+  high-dark: "#2f343a"
+  chip-dark: "#2a2f35"
+  well-dark: "#15171a"
+  ink-dark: "#e7e9ec"
+  mute-dark: "#a3aab4"
+  faint-dark: "#8a929d"
+  hair-dark: "#262a2f"
+  line-dark: "#343940"
+  field-dark: "#3d434b"
+  accent-dark: "#e7e9ec"
+  accent-ink-dark: "#131518"
+  focus-dark: "#8ab4ff"
+  lnno-dark: "#7f8792"
+  mark-bg-dark: "#5a4510"
+  mark-ink-dark: "#ffe7a3"
+  mark-line-dark: "#5a4510"
+  warn-dark: "#f2b45a"
+  warn-bg-dark: "#2e2617"
+  err-dark: "#ff8f84"
+  err-bg-dark: "#33201e"
+  ok-dark: "#7fd19b"
+  info-bg-dark: "#1e2733"
+  select-bg-dark: "#3a4d6e"
+  scroll-dark: "#3a3f46"
+  s0: "#c2413a"
+  s1: "#2a72b8"
+  s2: "#2b7d45"
+  s3: "#8f6510"
+  s4: "#7350b8"
+  s5: "#137680"
+  s6: "#a83a73"
+  s7: "#85563a"
+  swatch-ink: "#ffffff"
 typography:
   display:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
-    fontSize: "36px"
+    fontFamily: "Cascadia Mono, Cascadia Code, ui-monospace, SF Mono, Menlo, Consolas, BIZ UDGothic, MS Gothic, monospace"
+    fontSize: "28px"
     fontWeight: 700
-    lineHeight: "52px"
+    lineHeight: "40px"
     letterSpacing: "-0.02em"
+    fontFeature: "tnum"
   headline:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "20px"
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: "0.01em"
-  title:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "18px"
-    fontWeight: 700
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
+    fontSize: "17px"
+    fontWeight: 650
     lineHeight: 1.4
-  query:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "20px"
+  title:
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
+    fontSize: "17px"
     fontWeight: 400
-    lineHeight: 1.2
+    lineHeight: 1.4
   body:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
     fontSize: "14px"
     fontWeight: 400
     lineHeight: 1.5
-  button:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "14.5px"
-    fontWeight: 600
-  label:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "12px"
-    fontWeight: 400
-    lineHeight: 1.5
-  mode:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
-    fontSize: "14px"
-    fontWeight: 600
-  signature:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
+  body-mono:
+    fontFamily: "Cascadia Mono, Cascadia Code, ui-monospace, SF Mono, Menlo, Consolas, BIZ UDGothic, MS Gothic, monospace"
     fontSize: "14px"
     fontWeight: 600
     lineHeight: 1.45
-  rank:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
-    fontSize: "26px"
-    fontWeight: 300
-    lineHeight: 1
-  call-number-folder:
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", "Meiryo", sans-serif'
-    fontSize: "11px"
-    fontWeight: 700
-    lineHeight: "15px"
-  call-number-file:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
-    fontSize: "11.5px"
-    fontWeight: 400
-    lineHeight: "16px"
-  call-number-lines:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
+  button:
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
     fontSize: "14px"
-    fontWeight: 700
-    lineHeight: "20px"
+    fontWeight: 600
+  label:
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
+    fontSize: "12.5px"
+    fontWeight: 600
+  caption:
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
+    fontSize: "12.5px"
+    fontWeight: 400
+    lineHeight: 1.5
   code:
-    fontFamily: 'ui-monospace, "Cascadia Mono", "Cascadia Code", "SF Mono", Menlo, Consolas, "BIZ UDGothic", "MS Gothic", monospace'
+    fontFamily: "Cascadia Mono, Cascadia Code, ui-monospace, SF Mono, Menlo, Consolas, BIZ UDGothic, MS Gothic, monospace"
     fontSize: "12.5px"
     fontWeight: 400
     lineHeight: "20px"
+  swatch-name:
+    fontFamily: "Segoe UI Variable Text, Segoe UI, system-ui, -apple-system, Yu Gothic UI, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif"
+    fontSize: "11.5px"
+    fontWeight: 600
+    lineHeight: "14px"
+    letterSpacing: "0.01em"
+  swatch-range:
+    fontFamily: "Cascadia Mono, Cascadia Code, ui-monospace, SF Mono, Menlo, Consolas, BIZ UDGothic, MS Gothic, monospace"
+    fontSize: "14px"
+    fontWeight: 650
+    lineHeight: "19px"
+    fontFeature: "tnum"
+  micro:
+    fontFamily: "Cascadia Mono, Cascadia Code, ui-monospace, SF Mono, Menlo, Consolas, BIZ UDGothic, MS Gothic, monospace"
+    fontSize: "11.5px"
+    fontWeight: 400
+    lineHeight: "15px"
 rounded:
-  label: "1px"
-  chip: "2px"
-  control: "3px"
+  dot: "3px"
+  chip: "7px"
+  ctl: "8px"
+  row: "10px"
+  field: "12px"
+  panel: "14px"
+  pill: "999px"
 spacing:
-  gap: "14px"
-  pad: "28px"
-  pad-narrow: "14px"
-  col-rank: "52px"
-  col-label: "172px"
-  col-how: "108px"
-  col-lc: "52px"
+  pad: "24px"
+  pad-canvas: "16px"
+  pad-narrow: "12px"
+  gap: "12px"
+  panel-gap: "14px"
+  col-rank: "28px"
+  col-label: "112px"
+  col-how: "96px"
+  col-lines: "52px"
 components:
-  band:
-    backgroundColor: "{colors.band}"
-    textColor: "{colors.band-ink}"
-    padding: "12px 28px"
-    height: "64px"
-  search-input:
-    backgroundColor: "{colors.label}"
-    textColor: "{colors.ink}"
-    typography: "{typography.query}"
-    rounded: "{rounded.control}"
-    padding: "0 16px"
-    height: "52px"
-  search-submit:
-    backgroundColor: "{colors.accent}"
-    textColor: "{colors.accent-ink}"
-    rounded: "{rounded.control}"
-    padding: "0 20px"
-    height: "52px"
-  mode-segment:
-    backgroundColor: "{colors.surf}"
-    textColor: "{colors.accent}"
-    typography: "{typography.mode}"
-    rounded: "{rounded.control}"
-    padding: "0 16px"
-    height: "42px"
-  mode-segment-hover:
-    backgroundColor: "{colors.accent-soft}"
-  mode-segment-pressed:
-    backgroundColor: "{colors.accent}"
-    textColor: "{colors.accent-ink}"
-  button:
-    backgroundColor: "{colors.label}"
-    textColor: "{colors.accent}"
-    typography: "{typography.button}"
-    rounded: "{rounded.control}"
-    padding: "0 16px"
-    height: "42px"
-  button-hover:
-    backgroundColor: "{colors.accent-soft}"
   button-primary:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.accent-ink}"
     typography: "{typography.button}"
-    rounded: "{rounded.control}"
-    padding: "0 16px"
-    height: "42px"
-  button-sm:
+    rounded: "{rounded.ctl}"
+    padding: "0 14px"
+    height: "36px"
+  button-secondary:
+    backgroundColor: "{colors.raise}"
+    textColor: "{colors.ink}"
+    typography: "{typography.button}"
+    rounded: "{rounded.ctl}"
+    padding: "0 14px"
+    height: "36px"
+  button-secondary-hover:
+    backgroundColor: "{colors.high}"
+  button-small:
+    typography: "{typography.label}"
+    rounded: "{rounded.ctl}"
     padding: "0 12px"
-    height: "32px"
-  call-number-label:
-    backgroundColor: "{colors.label}"
+    height: "30px"
+  search-field:
+    backgroundColor: "{colors.surf}"
+    rounded: "{rounded.field}"
+    padding: "6px"
+  search-input:
     textColor: "{colors.ink}"
-    rounded: "{rounded.label}"
-    width: "172px"
-  call-number-label-large:
-    backgroundColor: "{colors.label}"
-    textColor: "{colors.ink}"
-    typography: "{typography.display}"
-    rounded: "{rounded.label}"
-    width: "220px"
-  rank-selected:
+    typography: "{typography.title}"
+    padding: "0 10px"
+    height: "40px"
+  search-submit:
     backgroundColor: "{colors.accent}"
     textColor: "{colors.accent-ink}"
-    typography: "{typography.rank}"
-    width: "52px"
-  folder-chip:
-    backgroundColor: "{colors.label}"
+    typography: "{typography.button}"
+    rounded: "{rounded.ctl}"
+    padding: "0 18px"
+    height: "40px"
+  mode-segment:
+    backgroundColor: "{colors.well}"
+    rounded: "{rounded.ctl}"
+    padding: "3px"
+  mode-segment-item:
+    textColor: "{colors.mute}"
+    typography: "{typography.label}"
+    rounded: "{rounded.ctl}"
+    padding: "0 14px"
+    height: "34px"
+  mode-segment-item-active:
+    backgroundColor: "{colors.accent}"
+    textColor: "{colors.accent-ink}"
+  view-switch:
+    backgroundColor: "{colors.surf}"
+    rounded: "{rounded.row}"
+    padding: "3px"
+  view-switch-item:
+    textColor: "{colors.mute}"
+    typography: "{typography.label}"
+    rounded: "{rounded.chip}"
+    padding: "0 14px"
+    height: "28px"
+  view-switch-item-active:
+    backgroundColor: "{colors.high}"
+    textColor: "{colors.ink}"
+  swatch:
+    backgroundColor: "{colors.chip}"
     textColor: "{colors.ink}"
     rounded: "{rounded.chip}"
-    padding: "2px 10px 2px 8px"
-    height: "30px"
-  folder-chip-off:
-    backgroundColor: "transparent"
+    width: "{spacing.col-label}"
+  swatch-head-active:
+    backgroundColor: "{colors.s0}"
+    textColor: "{colors.swatch-ink}"
+    typography: "{typography.swatch-name}"
+    padding: "4px 8px 5px"
+  swatch-head-rest:
+    textColor: "{colors.ink}"
+    typography: "{typography.swatch-name}"
+    padding: "4px 8px 5px"
+  swatch-range:
+    textColor: "{colors.ink}"
+    typography: "{typography.swatch-range}"
+    padding: "3px 8px 4px"
+  swatch-large:
+    backgroundColor: "{colors.chip}"
+    rounded: "{rounded.row}"
+    width: "200px"
+  swatch-large-range:
+    typography: "{typography.display}"
+    padding: "0 12px 8px"
+  folder-filter:
+    backgroundColor: "{colors.raise}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.pill}"
+    padding: "0 10px 0 7px"
+    height: "28px"
+  folder-filter-off:
     textColor: "{colors.mute}"
+    rounded: "{rounded.pill}"
+  result-row:
+    rounded: "{rounded.row}"
+    padding: "8px 12px 8px 10px"
+  result-row-selected:
+    backgroundColor: "{colors.raise}"
+  file-group:
+    backgroundColor: "{colors.shelf}"
+    rounded: "{rounded.field}"
+  panel:
+    backgroundColor: "{colors.surf}"
+    rounded: "{rounded.panel}"
+  code-panel:
+    backgroundColor: "{colors.well}"
+    textColor: "{colors.ink}"
+    typography: "{typography.code}"
+    rounded: "{rounded.row}"
+    padding: "10px 0"
+  notice-info:
+    backgroundColor: "{colors.info-bg}"
+    rounded: "{rounded.row}"
+    padding: "9px 12px"
+  notice-warn:
+    backgroundColor: "{colors.warn-bg}"
+    rounded: "{rounded.row}"
+    padding: "9px 12px"
+  notice-error:
+    backgroundColor: "{colors.err-bg}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.row}"
+    padding: "9px 12px"
+  status-pill:
+    backgroundColor: "{colors.surf}"
+    textColor: "{colors.mute}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.pill}"
+    padding: "1px 10px 1px 9px"
   recent-query:
     backgroundColor: "{colors.surf}"
     textColor: "{colors.ink}"
-    rounded: "{rounded.chip}"
-    padding: "2px 10px"
-    height: "30px"
-  code-panel:
-    backgroundColor: "{colors.label}"
+    typography: "{typography.caption}"
+    rounded: "{rounded.pill}"
+    padding: "2px 12px"
+    height: "28px"
+  recent-query-current:
+    backgroundColor: "{colors.raise}"
+  text-field:
+    backgroundColor: "{colors.well}"
     textColor: "{colors.ink}"
     typography: "{typography.code}"
-    padding: "8px 0"
+    rounded: "{rounded.ctl}"
+    padding: "0 10px"
+    height: "32px"
 ---
 
 # Design System: context-foundation
 
 ## Overview
 
-**Creative North Star: "書架の請求記号(The Call-Number Stacks)"**
+**Creative North Star: "色見本帳(Swatch Deck)"**
 
-検索の結果を、図書館の書架に並んだ本の背ラベルとして読ませる画面です。上に紺の案内板(帯)があり、その下に淡い灰緑のスチールの書架(地)が広がり、白いラベルが並びます。目に最初に入るのは場所(フォルダ・ファイル・行の範囲)で、そのラベルがそのまま「場所を写す」ボタンになります。利用者は作業の途中で引いて、場所を見て、エディタに戻ります。画面を眺め続けるためのものではありません。
+結果の 1 件 1 件を、印刷所の色見本帳の札として読ませます。札の上の段はフォルダの色と名前、下の段は場所の番号(行の範囲)です。利用者は行の頭の札を縦に追い、色でフォルダを、番号で行の範囲を見分けます。選んだ 1 件だけ札が本来の色になり、ほかの札は色を落として控えます。
 
-密度は高めで、行は揃った列(順位・請求記号・場所・当たり方・行数)に収まります。影は使わず、地・書架の面・ラベルの 3 段の明るさと細い線で層を分けます。色は 2 系統だけです。紺(帯と操作)と、場所を表す 8 色の枠です。字はシステムの書体と等幅の 2 つで、行の範囲や順位は等幅の数字で揃えます。明るい配色と暗い配色は、同じ名前の変数で同じ役割を保ちます。
+主な置き場は GitHub Copilot app の暗い canvas です。地は app に揃えた墨の暗さ(明るい配色では紙に近い白)で、面は明るさの段だけで分けます。結果の間に区切りの線は引きません。線で囲った箱を積み重ねる組み方と、どの道具にもある灰色のカードの一覧の、どちらにも寄せません。色を持つのは札(場所)だけで、操作の色は札と競わない墨の反転 1 つです。
 
-この方向(請求記号ラベル)は、利用者が選んだものではなく、抽選の割り当てで決めた案です(利用者の最終の選択ではありません)。
+密度は高めです。1 行に順位・札・ファイル名とディレクトリ・シグネチャ・当たり方・行数の棒が並びます。字は決まった段の大きさだけを使い、数と場所は等幅の字で桁を揃えます。動きは、選んだ行が開くときの短い現れ方と、色の切り替えだけです。
 
 **Key Characteristics:**
-- 紺の帯・灰緑の地・白いラベルの 3 層。影なし
-- 3 段の請求記号ラベル(フォルダ / ファイル名 / 行の範囲)を二重枠で描き、枠の色がフォルダを表す
-- 枠の色は場所にしか使わない。色のほかに、必ずフォルダの名前を書く
-- 行の範囲・順位・方法は等幅。数字は tabular-nums で桁を揃える
-- 動きは、選んだ行が開くときの 200ms の移り変わりだけ
-- 明るい配色と暗い配色で、変数の名前と役割は同じ
+- 面は明るさの段(地 → 面 → 浮いた面 → 押した面)だけで分け、結果の間に線を引かない
+- 色は 8 色の札だけ。場所(フォルダ、または索引のフォルダが 1 つのときはパスの頭の段)にだけ使う
+- 選んだ・指した行だけ札が本来の色に白い字。ほかは面の色に混ぜて控え、字は墨
+- 操作の色は 1 つ。墨の反転(明るい配色では墨の地に白い字、暗い配色では白に近い地に墨の字)
+- 字の大きさは 11.5 / 12.5 / 14 / 17 / 28 px の段だけ。数と場所は等幅で桁を揃える
+- 外部のフォント・画像・スクリプトを読み込まない。システムの書体だけ
 
 ## Colors
 
-紺 1 色を操作の声にし、場所だけに 8 色の枠を割り当てる、抑えた書架の配色です。
+無彩色の明るさの段の上に、フォルダを表す 8 色の札だけが色を持つ配色です。明るい配色と暗い配色で、同じ名前の値が同じ役割を持ちます(暗い配色の値は `-dark` の付いた名前)。札の 8 色だけは両方の配色で同じ値です。
 
 ### Primary
-- **案内板の紺(Stacks Navy)** (#1d3557 / 暗い配色 #142744): 帯(`band`)の地。操作の色(`accent`)も同じ紺で、検索のボタン・押された方法・選んだ行の順位・主ボタンに使います。暗い配色では、操作の色は明るい青(#9cc0ee)に替わり、文字は濃紺(#0f1b2c)になります。
-- **淡い紺(Navy Wash)** (#e3e9f2): 紺の枠のボタンと方法の切り替えの hover の地(`accent-soft`)。
+- **墨の反転(Inverted Ink)** (`accent` / `accent-dark`): 操作の色はこれ 1 つです。検索のボタン、選んでいる検索の方法、主なボタンの地に使い、字は `accent-ink` にします。明るい配色では墨の地に白い字、暗い配色では白に近い地に墨の字になり、どちらも札の色と競いません。ホバーは色を替えず、不透明度を 0.88 に落とします。
 
 ### Secondary
-- **場所の枠色 s0〜s7**: 赤(#b3261e)・青(#1f5fa8)・緑(#23703f)・黄土(#8c6200)・紫(#6b3fa0)・青緑(#0f6e78)・赤紫(#a3306f)・焦げ茶(#7a4a2a)。結果に出たフォルダへ、出た順に 8 色を巡回で割り当てます。請求記号ラベルの二重枠、1 段目(フォルダ名)の文字、絞り込みの見本(`sw`)にだけ使います。白いラベルの上で、文字としても 4.5:1 を超える濃さです。暗い配色では明るい同系の 8 色(#f2877d ほか)に替わります。
-
-### Tertiary
-- **一致の印(Index Card Yellow)** (#ffe28c、線 #d9b44a): 本文の中で問いに当たった語の `mark`。地に黄、1px の線で囲みます。暗い配色では #6a5413 の地に #fff4cf の文字です。
+- **札の 8 色(Swatch Inks)** (`s0` 朱・`s1` 藍・`s2` 緑・`s3` 黄土・`s4` 菫・`s5` 青緑・`s6` 臙脂・`s7` 焦茶): マットな札の色です。どれも白い字を載せて 5:1 以上の濃さにしてあります(最も低い藍で 5.0:1)。使うのは場所を表すところだけです。結果の行の札の上の段、本文の側の大きな札、絞り込みとフォルダの表の小さな色の見本。フォルダには索引のフォルダの並び順で色を割り当てます。索引のフォルダが 1 つだけのときは、どの札も同じになって何も伝えないので、パスの頭の段(最初のディレクトリ名)を札の名前にし、その名前から決まった計算(安定したハッシュ)で色を選びます。色のほかに、名前を必ず書きます。
+- **札の字(Swatch White)** (`swatch-ink`): 本来の色の札の上の段に載せる白い字です。
 
 ### Neutral
-- **スチールの地(Steel Shelf Ground)** (#e4e9e4): ページの地(`ground`)。
-- **書架の面(Shelf Board)** (#f7f6f1): 結果の列と本文の側の面(`surf`)、方法の切り替えの地。
-- **ラベルの白(Label White)** (#ffffff): 請求記号ラベル・検索欄・本文の箱・ボタンの地(`label`)。選んだ行の地(`sel-bg`)も同じ白で、行が書架から浮いて見えます。
-- **墨(Ink)** (#1c2330): 本文の文字(`ink`)。
-- **控えの灰(Muted Slate)** (#4f5966): 補足・列の見出し・メタ情報(`mute`)。
-- **薄い灰(Faint Slate)** (#636c78): 順位の数字・placeholder・行番号(`faint`、`lnno`)。
-- **線(Rule)** (#bcc6bd)と **細線(Hairline)** (#d9ddd6): 面の枠と、行・段の区切り。
-- **棚板(Shelf Edge)** (#8a978c): 同じファイルの結果をまとめた棚の下の 3px の線(`shelf`)。入力欄の枠(`field`)も同じ値です。
-- **帯の文字**: 白(#ffffff)、控え(#c9d4e3)、枠線(#8fa3bf)。
+- **地(Ground)** (`ground`): 画面の一番下の面。見出しの段と検索欄の周りもこの面で、帯にしません。
+- **面(Surface)** (`surf`): 結果の列・本文の側・設定の面・検索欄の地。地より一段明るい(暗い配色では一段明るい灰)面です。
+- **棚(Shelf)** (`shelf`): 同じファイルの結果が続くときにまとめる面、言い換えの案内、設定の面の脚、フォルダ選びの表。面より半段だけ違う明るさです。
+- **浮いた面(Raise)** (`raise`): ホバーした行と選んだ行、2 番手のボタン、作業フォルダの札、絞り込みの札、`kbd`。
+- **押した面(High)** (`high`): 浮いた面の上のボタン、押している表示の切り替え、2 番手のボタンのホバー。
+- **札の台(Chip)** (`chip`): 札の下の段の地。控えている札の上の段は、札の色をこの色に混ぜて作ります。
+- **井戸(Well)** (`well`): 本文のコード、検索の方法の切り替えの台、入力欄。面より沈んだ明るさです。
+- **墨(Ink)** (`ink`)、**控え(Mute)** (`mute`)、**かすれ(Faint)** (`faint`): 字の 3 段です。控えは補足と見出しの項目名、かすれは順位の数・入力欄の見本の字・「/」の区切り。かすれは浮いた面の上でも 4.6:1 以上です。
+- **髪の線(Hair)** (`hair`)、**線(Line)** (`line`)、**欄の縁(Field)** (`field`): 線を使うのは設定の台帳と表の行の間、検索欄の縁、入力欄の縁、行数の棒だけです。
+- **焦点(Focus)** (`focus`): キーボードの焦点の輪と入力の点滅。
+- **行番号(Line Number)** (`lnno`): 本文のコードの行番号。
 
-### Status
-- **注意**: 文字 #8a4b00、地 #fbf0dc。索引の後に変わったファイルの印と通知。
-- **誤り**: 文字 #a1261d、地 #fbe5e1。ファイルが消えた印、問いの不足、サーバーが閉じた状態。
-- **済み**: #1e6b3c。「写しました」「開きました」。
-- **案内**: 地 #e7edf5。言い換えの提案などの通知。
+### 状態の色
+- `warn` / `warn-bg`(索引の後に変わった印・注意)、`err` / `err-bg`(無くなったファイル・サーバーが終わっている)、`ok`(意味の検索が使える・終わった)、`info-bg`(知らせ)、`mark-bg` / `mark-ink` / `mark-line`(本文の中の当たった語)、`select-bg`(文字の選択)。状態の色は、どれも頭の印の形か言葉と一緒に使います。
 
 ### Named Rules
-**The Location-Only Color Rule.** 枠の 8 色(s0〜s7)は場所(フォルダ)にしか使いません。状態・強調・飾りに流用しません。
+**The Swatch Is Location Rule.** 札の 8 色は場所(フォルダ、またはパスの頭の段)だけを表します。状態・順位・種類・操作に札の色を使いません。
 
-**The Color-Plus-Name Rule.** 枠の色だけでフォルダを伝えません。ラベルの 1 段目と絞り込みの札に、必ずフォルダの名前を書きます。強制色のモードでは枠を `CanvasText` にし、名前だけで読めるようにします。
+**The One Selected Swatch Rule.** 本来の色の札は、選んだ行と、いま指している行と、本文の側の大きな札だけです。ほかの行の札は、札の色を札の台の色に 38% だけ混ぜ(`color-mix(in oklab, 札の色 38%, chip)`)、字を墨にします(控えた札の上の墨の字は、両方の配色で 7.7:1 以上)。
 
-**The One Navy Rule.** 操作の色は紺 1 色です。2 色目の操作色を足しません。
+**The Inverted Ink Rule.** 操作の色は墨の反転 1 つです。2 つ目の色の付いたボタンを作りません。
+
+**The Never Colour Alone Rule.** 状態は色だけで伝えません。意味の検索の状態は頭の印の形(塗り: 使える、輪: 読み込み中、横棒: 使えない)、使えない検索の方法は打ち消し線、いま出ている問いは縁取りと太字、絞り込みで外したフォルダは点線の縁と輪の見本で示します。
 
 ## Typography
 
-**Body Font:** システムの書体(system-ui、-apple-system、"Segoe UI"、"Yu Gothic UI"、"Hiragino Sans"、"Noto Sans JP"、"Meiryo"、sans-serif)
-**Label/Mono Font:** システムの等幅(ui-monospace、"Cascadia Mono"、"Cascadia Code"、"SF Mono"、Menlo、Consolas、"BIZ UDGothic"、"MS Gothic"、monospace)
+**本文の書体:** Segoe UI Variable Text(Segoe UI、system-ui、Yu Gothic UI、Hiragino Sans、Noto Sans JP、Meiryo へ)
+**等幅の書体:** Cascadia Mono(Cascadia Code、ui-monospace、SF Mono、Menlo、Consolas、BIZ UDGothic、MS Gothic へ)
 
-**Character:** 外部のフォントは読み込みません。文はシステムの書体、場所・識別子・数字は等幅、という役割の分担だけで、書架のラベルらしさを出します。
+**Character:** どちらもシステムの書体で、外から読み込みません。言葉は本文の書体、場所・数・識別子・コードは等幅の書体です。重さは 400 / 600 / 650 / 700 を使い分け、大きさではなく重さで強弱を付けるところが多いです。
 
 ### Hierarchy
-- **Display** (700, 36px, 52px): 本文の側の大きなラベルの行の範囲。桁が多いときは 30・25・21・18px の段に下げ、切らずに収めます。
-- **Headline** (700, 20px, 1.2, 0.01em): 帯の名前 `context-foundation`。狭い幅では 18px。
-- **Title** (700, 18px, 1.4): はじめ・0 件・言い換え・閉じた状態の見出し。
-- **Query** (400, 20px, 1.2): 検索欄の文字。狭い幅では 17px。
-- **Body** (400, 14px, 1.5): 地の文。案内の文は 76ch まで。
-- **Label** (400, 12px): 列の見出し・メタ情報・方法の理由。
-- **Mode / Signature** (等幅 600, 14px): 方法の切り替えの文字と、結果の行のシグネチャ(1.45)。
-- **Rank** (等幅 300, 26px, 1): 順位の数字。狭い列では 19px。
-- **Call number** (3 段): フォルダ名 sans 700 11px/15px、ファイル名 等幅 11.5px/16px、行の範囲 等幅 700 14px/20px。
-- **Code** (等幅 400, 12.5px, 20px): 本文の箱。tab は 4。
+- **Display**(等幅 700、28px、行の高さ 40px、字間 -0.02em、桁揃え): 本文の側の大きな札の、行の範囲の数だけ。
+- **Headline**(650、17px、1.4): はじめ・0 件・言い換えの案内・設定の面の見出し、サーバーが終わったときの見出し。
+- **Title**(400、17px、1.4): 検索欄の入力と、本文の側のシグネチャ。狭い幅でも入力欄は 17px のままにします(16px より小さいと iOS が拡大するため)。
+- **Body**(400、14px、1.5): 画面の基本の字。ボタン(600、14px)と製品の名前(650、14px)もこの段です。
+- **Body Mono**(等幅 600、14px、1.45): 結果の行のシグネチャ、台帳の値、フォルダの名前。
+- **Label / Caption**(600 または 400、12.5px): 補足・件数・当たり方・検索の方法・表示の切り替え・小さなボタン・本文のコード(等幅 12.5px、行の高さ 20px)。
+- **Micro**(11.5px): 札の上の段のフォルダ名(600、字間 0.01em)、札の下の段のファイル名とディレクトリ(等幅)、まとまりの件数、`kbd`、「続きがあります」。
 
 ### Named Rules
-**The Tabular Line Number Rule.** 行の範囲・順位・件数は等幅で、`font-variant-numeric: tabular-nums` を付け、全行で桁の位置を揃えます。
+**The Fixed Steps Rule.** 字の大きさは 11.5 / 12.5 / 14 / 17 / 28 px の段だけです。例外は行の範囲の数を札に収めるための段(大きな札で 24 / 21 / 18 / 16px、狭い本文の側で 20 / 19 / 17 / 16 / 14px、行の札で 12 / 11px)だけで、桁数で決まり、数を切らないために使います。ほかの場所に新しい大きさを足しません。
 
-**The No Webfont Rule.** 書体はシステムのものだけです。外部からフォントを読み込みません(この画面は PC の外と通信しません)。
+**The Tabular Numbers Rule.** 順位・行の範囲・件数・時間・行番号・表の数は、等幅の書体と `tabular-nums` で桁を揃えます。
 
 ## Layout
 
-広い幅(760px 以上)では、帯・検索欄の段・作業の場所・最近の問いの 4 段を縦に積み、作業の場所を 2 列(結果 1.42 : 本文 1、間 20px)に分けます。高さも 620px 以上あれば、画面の高さに収めて、結果の列と本文の側をそれぞれ送ります。広いが低い画面ではページを流し、本文の側を `sticky` で見える位置に留めます。
+画面は 1 枚で、上から見出しの段・検索欄の段・作業の場所(結果 | 本文)・最近の問いの段です。外側の余白は `pad`(24px)で、面と面の間は 14px です。
 
-結果の行は格子で、順位 52px・請求記号 172px・残り(場所・当たり方 108px・行数 52px)、列の間 14px です。絞り込み・通知・棚の見出し・案内は、左を順位の列の幅だけ空け、ラベルの列に頭を揃えます。ページの左右の余白は 28px です。
-
-狭い幅(760px 未満。アプリの横のパネル)では 1 列にし、余白を 14px にします。本文の側は消え、選んだ行がその場で本文を開きます。最近の問いの帯は下に貼りつきます。結果の列そのものの幅にも段があり(container query)、600px 以下で当たり方と行数を 2 行目へ、440px 以下で順位 34px・ラベル 128px・間 10px に、340px 以下でラベル 112px に詰めます。本文の側が 500px 以下なら、大きなラベルを横 1 行に寝かせます。
+- **1024px 以上**: 作業の場所を 2 列(結果 1.42 : 本文 1)にします。高さも 620px 以上あれば、画面の高さに収め、結果の列と本文の側をそれぞれ送ります。低い画面(620px 未満)ではページを流し、本文の側を見えるところに貼りつけます。
+- **1024px 未満**(Copilot app の canvas はおよそ 816px): 1 列にして本文の側を出さず、選んだ結果をその行の中で開きます(札・開く・写す・シグネチャ・本文)。最近の問いの段は下に貼りつき、行が隠れないよう下の送りの余白を 72px 取ります。760〜1023px では外側の余白を 16px にし、設定の表示も 1 列にします。
+- **760px 未満**(電話・細いパネル): 外側の余白を 12px にし、見出しの段を 2 段に組み直し、検索欄は 1 段目に入力とボタン、2 段目に検索の方法を置きます。
+- **結果の列の幅で組み替える**(container query): 600px 以下で当たり方を 2 行目に入れ、440px 以下で順位と札の列を詰め、340px 以下で札をさらに狭めます。本文の側が 500px 以下なら、大きな札を横 1 行に寝かせます。
+- **結果の行の列**: 順位 28px・札 112px・残り(ファイル名とシグネチャ / 当たり方 96px / 行数 52px)。列の見出しは出しません。
+- **件数の段**: 検索欄の右に「いま見えている範囲 / 件数」(例: 1–9 / 20 件)を出します。辞書の柱のように、送ると変わります。
+- **指で押す画面**(pointer: coarse): 表示の切り替え・設定のボタン・フォルダの行の高さを 44px に広げます。
 
 ## Elevation & Depth
 
-影で浮かせることはしません。地(#e4e9e4)・書架の面(#f7f6f1)・ラベルの白(#ffffff)の 3 段の明るさと、1px の線(`line`・`hair`)で層を分けます。選んだ行は地が白になり、順位の列が紺に塗られることで前に出ます。影の書き方は 2 つだけで、どちらも線の代わりです。
-
-### Shadow Vocabulary
-- **一致の縁** (`box-shadow: 0 0 0 1px var(--mark-line)`): 本文の中の `mark` の縁取り。
-- **今の問いの下線** (`box-shadow: inset 0 -2px 0 var(--accent)`): 最近の問いのうち、いま出ているもの。
+影は使いません。深さは明るさの段だけで表します(地 → 面 → 棚 → 浮いた面 → 押した面、沈むほうは井戸)。浮いた面の上に置くボタンは一段明るい押した面に、知らせの面の上のボタンは逆に面の明るさに替えて、地と区別します。影の形で書いてあるのは、検索欄の 1px の縁と焦点の輪(`inset 0 0 0 1px` と `0 0 0 2px focus`)、`kbd` の下の 1px、当たった語の 1px の縁、下に貼りつく最近の問いの段の上の 1px の髪の線だけで、どれも線の代わりです。下に貼りつく段だけは、地を 92% にして 8px ぼかします。
 
 ### Named Rules
-**The Flat Shelf Rule.** 面は平らです。奥行きは明るさの段と線で表し、ぼかした影を足しません。
+**The No-Line Results Rule.** 結果の間に区切りの線を引きません。行は 2px の間とホバー・選択の面の明るさで分け、同じファイルの続きは棚の面でまとめます。線を引くのは、設定の台帳と表の行の間(1px の髪の線)だけです。
+
+**The Brightness Steps Rule.** 新しい面は、既存の明るさの段から選びます。影や枠線で浮かせません。
 
 ## Shapes
 
-角はほとんど丸めません。ラベルは 1px、札(フォルダの絞り込み・最近の問い・作業フォルダ)は 2px、操作(ボタン・検索欄・方法の切り替え・キー)は 3px です。形の特徴は二重枠です。請求記号ラベルは 3px の `double` の枠(本文の側の大きなラベルは 5px、横に寝かせたときは 4px)、絞り込みの見本は 4px の `double` の枠で、枠の色がフォルダの色です。ラベルの中の 3 段は 1px の細線で仕切ります。同じファイルの結果が続く棚は、下を 3px の棚板の線で閉じます。
-
-### Named Rules
-**The Double Frame Rule.** 場所を表すものだけが二重枠を持ちます。ほかの部品は 1px の実線か破線です。
+角はすべて丸く、大きな面ほど大きく丸めます。札は 7px、ボタン・検索の方法・入力欄は 8px、結果の行・知らせ・本文のコード・大きな札は 10px、検索欄とまとまりの面は 12px、結果の列・本文の側・設定の面は 14px です。小さな札(作業フォルダ・絞り込み・意味の検索の状態・最近の問い)は丸い端(pill)にします。色の見本の小さな四角は 3px です。札は角の中で上の色の段と下の数の段に分かれ、はみ出しは切り取ります(長い名前は「…」で切ります)。
 
 ## Components
 
 ### Buttons
-紺の線で縁取った、四角に近い操作です。
-- **Shape:** わずかに丸めた角(3px)。高さ 42px、左右 16px。小さいもの(`sm`)は高さ 32px、左右 12px、13px。
-- **Primary:** 紺の地に白の文字(「エディタで開く」。エディタが無いときは「場所を写す」が主になります)。
-- **Secondary:** ラベルの白の地に紺の文字と紺の 1px の枠。
-- **Hover / Focus / Active:** 二次は淡い紺の地、主は `brightness(1.15)`。focus は 2px の `focus` の輪(外へ 2px)。押すと 1px 下がります。使えないときは 50% の不透明度。
+- **Shape:** 角の少し丸い四角(8px)。高さ 36px、小さいものは 30px。
+- **Primary:** 墨の反転の地に `accent-ink` の字、600 の 14px。主な操作だけ(検索・開く・索引を作る)。
+- **Secondary:** 浮いた面の地に墨の字。ホバーで押した面に替えます。
+- **Hover / Focus / Active:** 主なボタンはホバーで不透明度 0.88、押すと 1px 下がります。焦点は 2px の焦点の色の輪を 2px 離して付けます。使えないときは不透明度 0.5〜0.6。
 
 ### Search Field
-- **Style:** 高さ 52px の白い入力欄(枠は `field` の 1px、左の角だけ 3px)に、紺の検索のボタンが右で接します。狭い幅では高さ 46px。
-- **Focus:** 欄の内側に 2px の輪(`outline-offset: -2px`)。
-- **Error:** 問いが空のとき、欄の下に 13px・600 の誤りの色の文を出します。
+- **Style:** 角を 12px 丸めた 1 つの面(面の色)の中に、入力(17px、高さ 40px)・検索の方法の切り替え・検索のボタンを並べます。縁は 1px の髪の線、ホバーで線の色に濃くします。
+- **Focus:** 入力そのものには輪を付けず、面全体に 2px の焦点の輪を付けます。入力の誤りの文は面の中の 2 段目に、方法が使えない理由は 3 段目に出します。
 
-### Mode Segment
-- **Style:** 紺の 1px の枠で囲んだ、等幅の 3 つの切り替え(hybrid・keyword・semantic)。地は書架の面、文字は紺。
-- **State:** 押されたものは紺の地に白の文字。使えない方法は薄い灰の文字に打ち消し線を引き、色だけで伝えません。理由は下に 12px の文で書きます。
+### Mode Segment(検索の方法)
+- **Style:** 井戸の色の台(8px、内側 3px)に、hybrid・keyword・semantic の 3 つを並べます。選んでいるものは墨の反転の地。
+- **State:** 使えない方法は、かすれの字と打ち消し線。ホバーで浮いた面。表示の切り替え(検索 | 設定)も同じ形で、面の色の台に、押しているものを押した面にします。
 
-### Chips
-- **フォルダの絞り込み:** 白い地・1px の線・2px の角・高さ 30px・等幅 600 12.5px。頭に二重枠の見本とチェックの印。外したものは地を抜き、枠を破線にし、印を隠します。hover で枠がフォルダの色になります。
-- **最近の問い:** 書架の面の地・1px の線・高さ 30px・等幅 12.5px・最大 26ch。hover と今の問いは紺の枠、今の問いは下に 2px の紺の線。
+### Swatch(色の札。この画面の署名の部品)
+- **Style:** 112px 幅、角 7px。上の段はフォルダの色の地にフォルダ名(11.5px、600)、下の段は札の台の地に行の範囲(等幅 650、14px、右寄せ、桁揃え)。押すと場所を写します(カーソルは写すの形)。
+- **State:** 控えている札は上の段を混ぜた色に墨の字、選んだ・指した行では本来の色に白い字(切り替えは 160ms)。ホバーで 1px 浮きます。
+- **大きな札:** 本文の側に 200px 幅、角 10px。上の段にフォルダ名、中にファイル名(等幅 12.5px)、下に行の範囲(Display の段)。いつも本来の色です。
+
+### Chips(絞り込みと最近の問い)
+- **絞り込み:** 丸い端、高さ 28px、浮いた面の地に等幅 600 の 12.5px のフォルダ名と色の見本と件数。外したフォルダは地を消し、点線の縁と、輪だけの見本にし、レ点を消します。
+- **最近の問い:** 丸い端、面の色の地。いま出ている問いは浮いた面に 1px の控えの縁と太字。
 
 ### Cards / Containers
-- **Corner Style:** 角なし(結果の列と本文の側)。
-- **Background:** 書架の面(#f7f6f1)。
-- **Shadow Strategy:** なし(Elevation & Depth を参照)。
-- **Border:** `line` の 1px。狭い幅では左右の枠を外します。
-- **Internal Padding:** 本文の側は 20px 24px。
+- **Corner Style:** 結果の列・本文の側・設定の面は 14px。
+- **Background:** 面の色。まとまり(同じファイルの続き)は棚の面で 12px。
+- **Shadow Strategy:** 影なし(Elevation & Depth の通り)。
+- **Border:** なし。強制色のモードでだけ 1px の縁を付けます。
+- **Internal Padding:** 本文の側 18px 20px、設定の面の見出し 16px 20px、台帳の行 10px 20px。
 
-### Navigation
-- **帯:** 紺の地に白の文字。名前・作業フォルダ(等幅 600 15px、帯の線の 2px の枠)・索引の事実(13px、控えの色。数字だけ白)・意味の検索の状態(12.5px の札)。札は、読み込み中は点線、使えないときは破線、閉じたときは白の地に紺の文字で、線の形でも状態を分けます。帯の中の focus の輪は白です。
+### Result Row
+- 順位(等幅、かすれ)・札・ファイル名を先にしたファイル名とディレクトリ・シグネチャ(等幅 600 の 14px)・当たり方・行数を 1 行に並べます。行は角 10px で、ホバーと選択で浮いた面になります。選んだ行は順位を墨の太字にし、行数の棒を控えの色にします。
+- **行数の棒:** 数の下に高さ 3px の棒を置き、長さを行数に合わせます(`--lc` は 0〜1、80 行で一杯、4px〜44px)。
+- **その場で開く:** 選んだ行の中で本文の頭を開きます(200ms で上から現れる)。1024px 未満では札・操作・シグネチャ・本文まで開きます。
 
-- **表示の切り替え:** 帯の右の「検索 | 設定」。帯の線の 1px の枠で囲んだ 2 つの切り替え(高さ 32px、13px・600)。押されているほうは、白の地に紺の文字(閉じた札と同じ反転)。focus の輪は枠の内側(-4px)で、押されたものの上では紺です。狭い幅では、名前と同じ 1 段目の右に置き、作業フォルダと意味の検索の札は 2 段目に送ります。
-- **進み具合の帯:** 帯の下の段(帯の線の 1px で仕切る)。索引の書き直しが走っている間と、終わった直後の 8 秒だけ出ます。何をしているか(白の 700)・段の説明(控えの色)・棒・何 %(等幅 700)・残りの時間を、12.5px で 1 行に並べます。棒は高さ 10px、白の 1px の枠に白の塗りで、角は 1px。何 % かが分からない間は、枠を帯の線の破線にして塗りを消します(動きは足しません)。終わった知らせは、印と文だけです。
+### Inputs / Fields
+- **Style:** 井戸の色の地に 1px の欄の縁、角 8px、等幅の 12.5px(場所を写す欄・フォルダのパスの欄)。
+- **Focus:** 焦点の輪を内側に寄せて付けます。
+- **Disabled:** 不透明度 0.6。
+
+### Notices(知らせ)
+- 角 10px の色の付いた面に、頭の印と文とボタン。知らせ・注意・誤りの 3 つで、地はそれぞれ `info-bg` / `warn-bg` / `err-bg`、印の色は焦点・注意・誤りの色です。サーバーが終わったときは、誤りの地の大きな面(角 12px)に Headline の見出しを出し、見出しの段の状態の札も墨の反転に替えます。
 
 ### Ledger(設定の表示)
-索引の台帳です。書架の面(`surf`)に 1px の線の枠、角なしの面を、広い幅では 2 列(索引と検索するフォルダ 1.42 : 埋め込みモデル 1、間 20px)、狭い幅では 1 列に並べます。面の頭は Title(700 18px)の見出しで、下を線で閉じます。中は「項目(12px・控えの色、幅 9.5em)| 値」の行を細線で仕切ります。値の補足は 12.5px の控えの色、パスと識別子は等幅(パス 12.5px/20px、モデルの名前は等幅 600 14px)、数は tabular-nums です。注意と誤りは、印と言葉を添えた 12.5px・600 の行で、色だけで伝えません。検索するフォルダは表で、頭に二重枠の見本(場所の色)と名前、右に寄せた等幅の数です。面の足には、今はどのコマンドで変えるかを 12.5px で書きます。
+- 面(角 14px)の中に、項目名(12.5px、控え)と値を 2 列に並べ、行の間だけ 1px の髪の線を引きます。フォルダの表も同じで、数は右寄せの等幅です。面の脚は棚の色。
 
-### Ledger の操作(索引づくりのボタンとフォルダ選び。0.7.4 から)
-台帳の面の下に、線(`line`)で仕切って置きます。影も色の面も足しません。
-
-- **ボタン:** 既存の紺の枠のボタン(小 32px)。面ごとに、塗りの主ボタンは 1 つまで(「索引を作る」「変更を確かめる」「この内容で更新する」「作り直す」)。走っている間は押せず(半透明)、わけを下の 12.5px の控えの文で言います。触れる操作(`pointer: coarse`)では高さ 44px。
-- **確かめ:** 重い操作(すべて作り直す・フォルダを変える)は、モーダルを出さず、同じ場所で確かめの文とボタンに替わります。フォルダを変えるときは、足す・外す・残すフォルダを台帳の行(項目 | 値)で見せてから始めます。focus は、替わった先の主ボタンに移します。
-- **フォルダ選び:** `fieldset` と `legend`(12px・控えの色)。チェックの行は細線で上下を閉じた格子(1 列 15em から、幅に合わせて増える)。先頭の「作業フォルダ全体」は 1 行を通し、選ぶと下の行は選んだ形で押せなくなります。フォルダの名前は等幅の 600。チェックの色は `accent`。ほかのフォルダを足す欄は、高さ 32px・`field` の 1px の枠・等幅 13px(狭い幅では 16px)。
-- **誤りと結果:** 誤りは、その操作のすぐ下に、印と文の 1 行(`err` の色と形の違う印)。終わり方は、台帳の「前回の索引づくり」の行と、進み具合の帯の終わった知らせに出します。
-
-### Ledger の操作(この PC の用意とモデルのフォルダ。0.7.5 から)
-索引づくりのボタンと同じ決まりで、右の列の「埋め込みモデル」の面と、その下の「この PC の用意」の面に置きます。
-
-- **選ぶもの:** 1 つだけ選ぶもの(CPU 用か GPU 用、使うモデル)は、`fieldset` と `legend` の中のラジオの行(1 行に 1 つ。名前は等幅の 600、下に 12.5px の控えの文で、ライセンス・大きさ・向き)。色は `accent`。
-- **フォルダの欄:** 見出しの `label` と、下に 12.5px の控えの説明(`aria-describedby`)。Enter で「確かめて使う」。空のまま・無いフォルダは、欄の下に誤りの 1 行を出し、focus と入れた値は欄に残します。
-- **確かめ:** 入れ替えと「外す」は、同じ場所で確かめの文とボタンに替わります。モデルを確かめて気になる点があったときは、その点を並べてから「このフォルダを使う」を尋ねます。
-- **用意の前の面:** 用意が済んでいないときは、この面だけを 1 列で出します(いまの様子 → 置き場 → 選ぶもの → 「用意を始める」)。走っている間は、進み具合の帯と「いま」の行に段階を出し、ボタンと選択は押せません。終わると、本来の画面に替わり、帯に終わった知らせが出ます。
-
-### Call-Number Label(署名の部品)
-3 段の請求記号ラベル(フォルダ / ファイル名 / 行の範囲)。白い地に、フォルダの色の 3px の二重枠。1 段目はフォルダの色の文字、3 段目の行の範囲は右寄せの太い等幅の数字です。押すと場所を写し(`cursor: copy`)、hover で地にフォルダの色を 9% 混ぜ、押すと 1px 下がります。本文の側では幅 220px・枠 5px の大きなラベルになり、行の範囲を 36px で出します。行の範囲の字数で、字の大きさを段に分けて切らずに収めます。
-
-### Result Row / Shelf
-結果の 1 行は、順位・ラベル・場所(シグネチャとパス)・当たり方・行数の格子です。hover で地が `hover` の色、選ぶと白の地になり、順位の列が紺に塗られ、その下に本文の頭が 200ms で開きます(`cubic-bezier(0.16, 1, 0.3, 1)`。動きを減らす設定では止めます)。同じファイルが続く結果は 1 つの棚にまとめ、等幅 600 12px の棚の見出しにディレクトリを 1 回だけ書き、下を 3px の棚板の線で閉じます。索引の後に変わった印・消えた印は、注意・誤りの色の文字と印で、言葉も添えます。
-
-### Code Panel
-白い地・細線の枠・等幅 12.5px/20px の本文。行番号は右寄せで `lnno` の色、選べません(`user-select: none`)。行番号の幅は桁数で 2.6ch〜6.6ch の段に分けます。問いに当たった語は一致の印で囲みます。
+### Code Panel(本文)
+- 井戸の色の地、角 10px、等幅の 12.5px / 行の高さ 20px、タブは 4 字。行番号は右寄せの桁揃えで選べません。当たった語は `mark-bg` の地に 1px の縁。本文は必ず文字として出します。
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** 場所(フォルダ・ファイル・行の範囲)を、行の中で最初に目に入る位置に置き、請求記号ラベルとして描く。
-- **Do** 新しい色を足す前に、既存の変数(`--band`・`--ground`・`--surf`・`--label`・`--accent` ほか)で役割が足りるかを確かめ、明るい配色と暗い配色の両方に同じ名前で値を置く。
-- **Do** 状態は、色のほかに線の形(実線・点線・破線)、打ち消し線、言葉でも伝える。
-- **Do** 数字は等幅と tabular-nums で揃える。
-- **Do** focus の輪は 2px の `--focus`。帯の中と押された方法の切り替えの上では、白(`--band-ink` か `--accent-ink`)にする。
+- **Do** 新しい面は明るさの段(`ground` / `surf` / `shelf` / `raise` / `high` / `chip` / `well`)から選び、両方の配色で同じ名前を使う。
+- **Do** 札の色は場所にだけ使い、色のほかに名前を必ず書く。
+- **Do** 選んだ・指した行の札だけを本来の色に白い字にし、ほかは 38% に混ぜて墨の字で控える。
+- **Do** 数と場所は等幅の書体と `tabular-nums` で桁を揃える。
+- **Do** 状態は形・言葉・縁取り・太さと一緒に伝える(色だけにしない)。
+- **Do** 焦点は 2px の焦点の色の輪で示し、輪を面の外か内に必ず見えるように置く。
+- **Do** 動きは 200ms の開く現れ方と 120〜160ms の色の切り替えだけにし、`prefers-reduced-motion` ではすべて止める。
+- **Do** 強制色のモードでは、面・札・検索欄に 1px の縁を足し、選んだ行に Highlight の輪を付ける。
 
 ### Don't:
-- **Don't** 枠の 8 色(s0〜s7)を、場所以外の状態や強調に使う。
-- **Don't** フォルダを色だけで区別する。名前を必ず書く。
-- **Don't** ぼかした影や浮いたカードで奥行きを付ける。
-- **Don't** 外部からフォント・画像・スクリプトを読み込む。
-- **Don't** 暗い灰色の地・等幅だけ・青 1 色の、エディタの検索パネルの写しにする。
-- **Don't** 選んだ行が開く移り変わりのほかに、動きを足す。
+- **Don't** 結果の間に区切りの線を引かない。線は設定の台帳と表の行の間だけ。
+- **Don't** 影で面を浮かせない。
+- **Don't** 札の 8 色を状態・順位・種類・ボタンに使わない。
+- **Don't** 操作の色を墨の反転のほかに足さない。
+- **Don't** 11.5 / 12.5 / 14 / 17 / 28 px の段のほかの字の大きさを足さない(行の範囲を札に収める段を除く)。
+- **Don't** 外部のフォント・画像・スクリプトを読み込まない。インラインの style と script も使わない(CSP)。
+- **Don't** 線で囲った箱の積み重ねや帯で、画面を区切らない。
