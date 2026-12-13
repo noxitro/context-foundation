@@ -59,14 +59,16 @@ arguments, and run without calling the model, so they use no tokens:
 `/context-find` opens a search page (in a canvas, or in the browser), and
 `/context-setup` opens the same page on its settings view, which does the
 rest with buttons and a progress strip: it installs the Python
-dependencies (CPU or GPU build on Windows), registers the folder of an embedding model already on the PC
-(it never downloads the model), builds or updates the index, and changes the
-searched folders. The page opens even before setup and before the first
-index. (Extensions are experimental in Copilot CLI and load after
-`/settings experimental on`. Up to 0.7 the same work was done by
-`/context-setup` and `/context-index`, which asked in dialogs; 0.8.0 removed
-them.) Python dependencies (about 200 MB) and the embedding model (about
-490 MB) live outside the plugin, in a per-user folder. The page (or
+dependencies (CPU or GPU build on Windows), registers the folder of an
+embedding model already on the PC (it never downloads the model), builds or
+updates the index, and changes the searched folders. The page opens even
+before setup and before the first index. (Extensions are experimental in
+Copilot CLI and load after `/settings experimental on`. Up to 0.7 the same
+work was done by `/context-setup` and `/context-index`, which asked in
+dialogs; 0.8.0 removed them, and 0.8.2 brought `/context-setup` back as a
+command that only opens the page.) Python dependencies (about 200 MB) and
+the embedding model (about 490 MB) live outside the plugin, in a per-user
+folder. The page (or
 `python -I ctxf.py setup`)
 installs the Python dependencies once. It does not install the embedding
 model: the model is open-source software from outside PyPI (Hugging Face),
