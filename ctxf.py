@@ -198,9 +198,9 @@ NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the 
 # setup の終わりに出す(setup の文面は日本語。上の NEW_SESSION_NOTE は、エージェント向けの英語の文に入る)
 SETUP_NEW_SESSION_NOTE = ("動いている Copilot のセッションには、setup の後も検索の道具が出ません。新しいセッションを"
                           "始めてください(それまでは、skill context-search が使えます)。")
-# Copilot CLI の拡張の /context-find(利用者が打つ)。用意がまだでも画面が開き、そこから用意を始められる(0.7.5 から。
-# 0.7 までの /context-setup は、0.8.0 で無くした)。隣の .venv のときは直らないので、そのときは書かない
-PAGE_SETUP_NOTE = ("In Copilot CLI with extensions on, the user can instead type /context-find and start the same "
+# Copilot の拡張の /context-setup(利用者が打つ。0.8.2 から)。検索の画面を「設定」の表示で開き、そこから用意を
+# 始められる(モデルを呼ばない)。隣の .venv のときは直らないので、そのときは書かない
+PAGE_SETUP_NOTE = ("In Copilot with extensions on, the user can instead type /context-setup and start the same "
                    "setup from the page it opens, without the agent.")
 # 隣の .venv が壊れているときは、控えの skill も同じ python で動くので、勧めない
 LOCAL_VENV_NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the search tool after setup: "
@@ -287,7 +287,7 @@ def index_age_note(path, now=None):
             return ""
         return (" Note: this index was built %d day%s ago. Files added since then do not appear in search results, "
                 "so for recently added code, grep as well, and tell the user once that rebuilding the index "
-                "(the Settings view of /context-find in Copilot CLI, or `ctxf.py index`) brings it up to date." % (days, "" if days == 1 else "s"))
+                "(/context-setup in Copilot, or `ctxf.py index`) brings it up to date." % (days, "" if days == 1 else "s"))
     except (OSError, ValueError, OverflowError):
         return ""
 
@@ -1501,7 +1501,7 @@ def _setup(argv):
     if report_model:
         _say(model_report(_setup_model_info(py)))
     _say("用意ができました。次は、作業フォルダで索引を作ります: " + entry_command()
-         + " index <フォルダ> [<フォルダ> ...](Copilot では、/context-find の画面の「設定」からも作れます)\n"
+         + " index <フォルダ> [<フォルダ> ...](Copilot では、/context-setup で開く画面からも作れます)\n"
          + SETUP_NEW_SESSION_NOTE)
     return 0
 

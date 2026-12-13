@@ -1,6 +1,6 @@
 ---
 name: context-search
-description: Use first when you must find WHERE something is implemented or documented but do not know its name or file - the question uses another engine's or library's term, a plain-language or Japanese description ("which part handles X", "X に相当する処理はどこ"), or asks for the design doc behind some code. Searches local indexes of code and design docs by meaning and keywords, and returns ranked passages with path and line range. Needs a .cf folder (index) in the workspace or referenced directory. Not when you already know the identifier (where is Foo::Bar defined or used) - use grep or a reference index for that.
+description: 名前もファイルも分からないまま、何かが「どこに」実装・記述されているかを探すとき、最初に使う。ほかのエンジンやライブラリの用語での質問、ふつうの言葉や日本語での説明(「X に相当する処理はどこ」"which part handles X")、コードの背景にある設計文書を探すときに向く。手元の索引(コードと設計文書)を意味とキーワードで検索し、順位の付いた passage を、パスと行の範囲つきで返す。作業フォルダか、参照するフォルダに .cf フォルダ(索引)が要る。識別子が分かっているとき(Foo::Bar の定義や使用箇所)には使わない(grep か、参照の索引を使う)。
 ---
 
 # context-search
@@ -79,10 +79,11 @@ before running one, say what it does, and run it only after they agree.
   `python -I "<...>\ctxf.py" setup` downloads about 200 MB of packages from
   PyPI into the user's local app data folder, and takes a few minutes.
   `setup --help` only prints what it does.
-  In Copilot CLI with extensions on, the user can instead type
-  `/context-find` in the session: the page it opens has a "用意を始める"
+  In Copilot with extensions on, the user can instead type
+  `/context-setup` in the session: the page it opens has a "用意を始める"
   (Start setup) button that runs the same setup in the background without
-  calling the model, and shows its progress. After setup, the search tool
+  calling the model, and shows its progress. Prefer this: it uses no
+  tokens. After setup, the search tool
   appears only in a new session; in this session, keep using this skill
 - `埋め込みモデル: インストールされていません` in the setup output ("the
   embedding model is not installed"), or a note that the embedding model is
@@ -96,12 +97,12 @@ before running one, say what it does, and run it only after they agree.
   checking them
 - "No context-foundation index": ask which folders to search (the engine
   source, reference apps, design docs). Then suggest the user type
-  `/context-find` in the session: the page it opens has a "設定"
-  (Settings) view with a checklist of the workspace's folders, a field
-  for folders outside the workspace, and a "索引を作る" (Build index)
-  button. It builds the index in the background without calling the
-  model, and shows its progress in the page (it needs extensions, an
-  experimental feature of Copilot CLI: `/settings experimental on`).
+  `/context-setup` in the session: the page it opens has a checklist of
+  the workspace's folders, a field for folders outside the workspace, and
+  a "索引を作る" (Build index) button. It builds the index in the
+  background without calling the model, and shows its progress in the
+  page (it needs extensions, an experimental feature of Copilot CLI:
+  `/settings experimental on`).
   Without it, run
   `python -I "<...>\ctxf.py" index "<folder>" "<folder>"` in the workspace.
   Existing `.cf\config.toml` workspaces can be migrated with

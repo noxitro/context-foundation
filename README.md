@@ -54,18 +54,21 @@ that notes when a tool touches another folder with its own index, so the
 agent searches that index. A **skill**
 (`context-search`) that runs the same search through the command line stays
 as a fallback for when the MCP tools are not available. A Copilot CLI
-**extension** adds one slash command, `/context-find`, that the user types
-and that runs without calling the model. It opens a search page (in a canvas,
-or in the browser), and the page's settings view does the rest with buttons
-and a progress strip: it installs the Python dependencies (CPU or GPU build
-on Windows), registers the folder of an embedding model already on the PC
-(it never downloads the model), builds or updates the index, and changes the
-searched folders. The page opens even before setup and before the first
-index. (Extensions are experimental in Copilot CLI and load after
-`/settings experimental on`. Up to 0.7 the same work was done by
-`/context-setup` and `/context-index`, which asked in dialogs; 0.8.0 removed
-them.) Python dependencies (about 200 MB) and the embedding model (about
-490 MB) live outside the plugin, in a per-user folder. The page (or
+**extension** adds two slash commands that the user types, take no
+arguments, and run without calling the model, so they use no tokens:
+`/context-find` opens a search page (in a canvas, or in the browser), and
+`/context-setup` opens the same page on its settings view, which does the
+rest with buttons and a progress strip: it installs the Python
+dependencies (CPU or GPU build on Windows), registers the folder of an
+embedding model already on the PC (it never downloads the model), builds or
+updates the index, and changes the searched folders. The page opens even
+before setup and before the first index. (Extensions are experimental in
+Copilot CLI and load after `/settings experimental on`. Up to 0.7 the same
+work was done by `/context-setup` and `/context-index`, which asked in
+dialogs; 0.8.0 removed them, and 0.8.2 brought `/context-setup` back as a
+command that only opens the page.) Python dependencies (about 200 MB) and
+the embedding model (about 490 MB) live outside the plugin, in a per-user
+folder. The page (or
 `python -I ctxf.py setup`)
 installs the Python dependencies once. It does not install the embedding
 model: the model is open-source software from outside PyPI (Hugging Face),
@@ -74,11 +77,10 @@ terms of use, network). Setup only reports that the model is not installed,
 with its source and licence; after checking, the user runs
 `python -I ctxf.py model download` themselves. If the model is already on
 the PC, `python -I ctxf.py model use "<folder>"` checks that folder and
-remembers it for every workspace instead. A second skill,
-**`context-search-setup`**, walks the user through all of this in the
-session: it asks before installing the packages, asks for the folder of the
-model already on disk and registers it (it never downloads the model), and
-offers to build the index.
+remembers it for every workspace instead. Up to 0.8.1 a second skill,
+`context-search-setup`, walked the user through setup in the session; 0.8.2
+removed it, because a skill runs through the model and spends tokens, while
+`/context-setup` does the same without the model.
 Without the model, search is
 keyword-only. With these, everything from installing
 the plugin (`/plugin install`) to building the index can be done inside a
@@ -167,7 +169,7 @@ time it starts, never calls the model, and never writes to the index.
 
 | Where | How to open it |
 | --- | --- |
-| Copilot CLI | `/context-find <question>` opens the canvas "コード検索" (Code search) with the question already searched. `/context-find --browser <question>` opens it in the default browser instead |
+| Copilot CLI | `/context-find` opens the canvas "コード検索" (Code search), or brings the open one to the front; type the question in the page. `/context-setup` opens the same page on its settings view. Neither takes arguments |
 | GitHub Copilot app | Command palette (Ctrl+Shift+P) → Canvases → "コード検索", or `/context-find` once the session has started |
 | Without Copilot | Double-click `search-ui.bat` (asks for the workspace), or run `ctxf ui` |
 
@@ -208,7 +210,8 @@ Since 0.8.0 the page is the only way to do these from inside Copilot: the
 From a terminal, `ctxf.py setup`, `ctxf.py model use` and `ctxf.py index`
 work as before.
 
-What was checked by hand (other behaviour is not claimed):
+What was checked by hand, on 0.7 (other behaviour is not claimed; 0.8.2
+removed the question argument):
 
 - Copilot CLI 1.0.118 with `--experimental`: `/context-find <question>` opened
   the canvas as a separate CLI window with the question filled in and its
@@ -341,8 +344,7 @@ This tool does not include:
 | --- | --- |
 | `src/context_foundation` | The tool: ingest, chunking, index, search, evaluation, MCP server |
 | `skills/context-search` | The skill that tells an agent when and how to search |
-| `skills/context-search-setup` | The skill that sets the tool up end to end, asking the user (packages, the folder of a model already on disk, the index) |
-| `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the hooks (session start and after each tool call), and the `/context-find` extension |
+| `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the hooks (session start and after each tool call), and the extension (`/context-find`, `/context-setup`) |
 | `ctxf.py` | Launcher (standard library only): finds the Python environment and runs the tool; `setup` prepares it |
 | `bench` | Runs the agent methods with Copilot CLI and records the results |
 | `tests` | Tests and a small synthetic corpus (C++, C#, Markdown) |

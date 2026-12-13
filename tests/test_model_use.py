@@ -436,44 +436,35 @@ def test_setup_report_names_model_use(monkeypatch, tmp_path):
     assert "`model use` で覚えたフォルダ: /mine" in moved and "model forget" in moved and "model download" not in moved
 
 
-# --- setup の skill ---
-
-SETUP_SKILL = REPO / "skills" / "context-search-setup"
+# --- 用意の入口 ---
 
 
-def test_setup_skill_is_a_skill_with_the_same_relay():
-    text = (SETUP_SKILL / "SKILL.md").read_text(encoding="utf-8")
-    front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
-    assert re.search(r"^name: context-search-setup$", front, re.M)
-    assert re.search(r"^description: .{40,1024}$", front, re.M)
-    # 取り次ぎは、検索の skill と同じもの(skill のフォルダに名前を足すだけで呼べる)
-    assert (SETUP_SKILL / "ctxf.py").read_bytes() == (REPO / "skills" / "context-search" / "ctxf.py").read_bytes()
+def test_skill_descriptions_are_in_japanese_and_keep_their_triggers():
+    """skill の説明は、Copilot の / の一覧に、コマンドの説明として出る。日本語で書く(0.8.2 から)。モデルが選ぶ
+    手がかりの言い回しは、日本語と英語の両方を残す。"""
+    wanted = {"context-search": ("どこ", "which part handles X", ".cf", "grep")}
+    for name, words in wanted.items():
+        text = (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+        description = re.search(r"^description: (.{40,1024})$", front, re.M).group(1)
+        assert re.search(r"[\u3041-\u3096]", description), name                  # ひらがながある
+        assert len(description.encode("utf-8")) <= 1024, name                     # バイトで数える実装でも収まる
+        assert ": " not in description and " #" not in description, name          # YAML の素の文字列として読める
+        for word in words:
+            assert word in description, (name, word)
+    ext = (REPO / "com.github.copilot" / "extensions" / "context-foundation" / "extension.mjs").read_text(encoding="utf-8")
+    for constant in ("FIND_COMMAND", "SETUP_COMMAND"):
+        command = re.search(r"name: %s,\s*description: \"([^\"]+)\"" % constant, ext).group(1)
+        assert re.search(r"[\u3041-\u3096]", command) and command.endswith("(モデルは呼ばない)"), constant
 
 
-def test_setup_skill_asks_before_each_step_and_never_downloads_the_model():
-    text = (SETUP_SKILL / "SKILL.md").read_text(encoding="utf-8")
-    commands = re.findall(r"`ctxf\.py ([a-z-]+)", text)
-    assert {"where", "setup", "model", "init", "index"} >= set(commands) and "setup" in commands
-    assert "`ctxf.py setup --no-model`" in text and 'model use "<folder>"' in text
-    # モデルは取得しない(取得のコマンドは、実行しないこととしてだけ書く)
-    assert re.search(r"Never download it\*\*: do not run\s+`model download` or `index --download`", text)
-    assert "ask" in text.lower() and "setup.bat" in text
-    # 文面が頼るコマンドの出力の語が、実際の出力にあること
-    cli = (REPO / "src" / "context_foundation" / "cli.py").read_text(encoding="utf-8")
-    for word in ("注意:", "モデル:", "大きさ:", "result: saved", "result: not saved (warnings", "result: not saved (error)"):
-        assert word in cli and word in text, word
-    assert "EXIT_MODEL_NOT_SAVED = 4" in cli and "exit code 4" in text
-    assert "設定がすでにあります" in cli and "設定がすでにあります" in text and "変わりました" in cli
-    launcher = (REPO / "ctxf.py").read_text(encoding="utf-8")
-    for word in ("present:", "missing:", "set with `model use`", "setup:", "runtime:", "index:", "用意ができました",
-                 "別の setup が動いています", "python3 -m venv --clear .venv"):
-        assert word in launcher, word
-    # 1 つで通しで進められること: 用意・モデル・確かめ・索引・終わり
-    assert re.findall(r"^## (\d)\. ", text, re.M) == ["1", "2", "3", "4", "5", "6"]
-    assert "/context-find" in text and "`ctxf.py init" in text and "new session" in text
-    assert "[Console]::OutputEncoding" in text and "exits with code 4" in text
-
-
-def test_sdist_carries_the_setup_skill():
+def test_setup_is_a_command_not_a_skill():
+    """用意は、モデルを呼ばない拡張のコマンド(/context-setup)でする(0.8.2 から)。モデルが読む skill(0.8.1 までの
+    context-search-setup)は置かない(トークンを使わない)。"""
+    assert sorted(p.name for p in (REPO / "skills").iterdir() if p.is_dir() and p.name != "__pycache__") == ["context-search"]
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
-    assert "skills/context-search-setup/SKILL.md" in manifest and "skills/context-search-setup/ctxf.py" in manifest
+    assert "context-search-setup" not in manifest
+    launcher = (REPO / "ctxf.py").read_text(encoding="utf-8")
+    assert "type /context-setup" in launcher and "/context-setup in Copilot" in launcher
+
+

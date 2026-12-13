@@ -10,10 +10,10 @@ import {
   makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder, stablePathKey,
   SDK_NAMES, workspaceOf,
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
-  browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, findArgs, joinWithCanvas, killTreeCommand, parseReady,
-  SEARCH_CANVAS_ID, SEARCH_LIFETIME_TEXT, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage, searchInstanceId,
+  browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, parseReady,
+  SEARCH_CANVAS_ID, SEARCH_LIFETIME_TEXT, SEARCH_READY_MS, searchCanvasDeclaration, searchFailureMessage,
   searchOpenedText, searchTarget, searchUrl, system32, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd, pythonMissingMessage,
-  SETTINGS_CANVAS_ID, settingsCanvasDeclaration, settingsCanvasDeclineText,
+  SETTINGS_CANVAS_ID, settingsCanvasDeclaration, settingsCanvasDeclineText, noArgsText, SETUP_COMMAND,
 } from "./lib.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -464,14 +464,13 @@ test("searchTarget: 索引がどこにも無ければ、セッションの作業
   }
 });
 
-test("findArgs: 先頭の --browser でブラウザーで開く。残りが最初の質問", () => {
-  assert.deepEqual(findArgs(""), { browser: false, query: "" });
-  assert.deepEqual(findArgs(undefined), { browser: false, query: "" });
-  assert.deepEqual(findArgs("  buffer pool "), { browser: false, query: "buffer pool" });
-  assert.deepEqual(findArgs("--browser"), { browser: true, query: "" });
-  assert.deepEqual(findArgs(" --browser  buffer pool"), { browser: true, query: "buffer pool" });
-  assert.deepEqual(findArgs("--browsers x"), { browser: false, query: "--browsers x" });
-  assert.deepEqual(findArgs("x --browser"), { browser: false, query: "x --browser" });
+test("noArgsText: コマンドは引数を取らない。打たれていたら、そのことを 1 行で知らせる(画面は開く)", () => {
+  assert.equal(FIND_COMMAND, "context-find");
+  assert.equal(SETUP_COMMAND, "context-setup");
+  for (const args of ["", "   ", undefined, null]) assert.equal(noArgsText(FIND_COMMAND, args), "");
+  assert.equal(noArgsText(FIND_COMMAND, " buffer pool"),
+    "context-foundation: /context-find は引数を取りません(質問は、画面の検索欄に打ってください)");
+  assert.match(noArgsText(SETUP_COMMAND, "--browser"), /\/context-setup は引数を取りません/);
 });
 
 test("system32・killTreeCommand: Windows は System32 の taskkill.exe を絶対パスで、子のプロセスごと(/T)止める", () => {
@@ -492,6 +491,9 @@ test("searchOpenedText: パネル・ブラウザーで開けたときは URL を
   }
   const m = searchOpenedText("manual", u);
   assert.equal(m.split(TOKEN).length - 1, 1);
+  // /context-setup は「設定」の表示を開いたと書く
+  assert.equal(searchOpenedText("canvas", "", "settings"), "context-foundation: 検索の画面の「設定」をパネルに開きました");
+  assert.match(searchOpenedText("canvas"), /: 検索の画面をパネルに開きました$/);
   assert.ok(m.endsWith(u) && m.includes(SEARCH_LIFETIME_TEXT));
   // 寿命の説明は、サーバーの実際の終わり方(親が終わるか、30 分使わない)に合わせる
   assert.match(SEARCH_LIFETIME_TEXT, /Copilot を終える/);
@@ -693,10 +695,16 @@ test("uiServerPool: 終わったサーバーは使い回さず、起こし直す
   assert.equal(started.length, 2);
 });
 
-test("canvas の宣言: id・短い英語の説明・actions なし。canvases は配列としても { definitions } としても読める", () => {
+// 説明は、利用者が読むので日本語(0.8.2 から)。エージェントにも見えるので、開くように促さない
+const JAPANESE = /[\u3041-\u3096]/;
+const INVITES = /開いて|開く(?:と|こと)|してください|use this|open (?:this|it)/i;
+
+test("canvas の宣言: id・短い日本語の説明・actions なし。canvases は配列としても { definitions } としても読める", () => {
   const d = searchCanvasDeclaration();
   assert.equal(d.id, SEARCH_CANVAS_ID);
   assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
+  assert.ok(JAPANESE.test(d.description) && !INVITES.test(d.description), d.description);
+  assert.ok(JAPANESE.test(d.inputSchema.properties.q.description));
   assert.equal(d.actions, undefined);
   const canvas = { declaration: d };
   const opts = canvasOptions(canvas);
@@ -711,6 +719,8 @@ test("設定の canvas: 別の id・actions なし(エージェントから索�
   assert.equal(d.id, SETTINGS_CANVAS_ID);
   assert.notEqual(d.id, SEARCH_CANVAS_ID);
   assert.ok(d.displayName && d.description.length < 100 && !/\n/.test(d.description));
+  assert.ok(JAPANESE.test(d.description) && !INVITES.test(d.description), d.description);
+  assert.match(d.description, /\/context-setup\b/);
   assert.equal(d.actions, undefined);
   assert.equal(d.inputSchema, undefined);
   const a = { declaration: searchCanvasDeclaration() };
@@ -787,11 +797,6 @@ test("canOpenCanvas: 宣言でき、ホストが canvas を描けると言い、
   assert.equal(canOpenCanvas(s(true, null), true), false);
   assert.equal(canOpenCanvas({}, true), false);
   assert.equal(canOpenCanvas(undefined, true), false);
-});
-
-test("searchInstanceId: 質問が無ければ同じ id(開いているパネルを前に出す)、あれば新しい id", () => {
-  assert.equal(searchInstanceId(""), SEARCH_CANVAS_ID);
-  assert.equal(searchInstanceId("q", 123), `${SEARCH_CANVAS_ID}-123`);
 });
 
 test("joinOptions: コマンドを、新しい SDK の interaction.commands と古い SDK の commands の両方に置く", () => {
