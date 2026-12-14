@@ -987,11 +987,16 @@ ctxf references dev\cf "<質問>" --format json
 (`tests/fixtures`)で、分割・検索・評価・MCP サーバー・コマンドを通しで
 確かめます。埋め込みモデルが無くても通ります。
 
+検索の画面をブラウザーで動かすテスト(`tests/test_webui_e2e.py`)は、
+Playwright を入れたときだけ流れます(無ければ集めません)。
+`pip install -e ".[e2e]"` と `python -m playwright install chromium` で入れ、
+`python -m pytest -m e2e` で流します。
+
 GitHub Actions では、次の 4 つを回します(`.github/workflows`)。
 
 | ワークフロー | いつ | すること |
 | --- | --- | --- |
-| CI | プルリクエスト、main への push、毎週月曜、手で起動したとき | テスト(Windows・Linux、Python 3.11・3.12・3.13・3.14)、依存を宣言した下限の版でのテスト(Python 3.11。実物のモデルを使うテストも)、wheel と sdist を作って使う確認(sdist の中身が `git ls-files` と同じか)、Markdown の検査、リンクの確認 |
+| CI | プルリクエスト、main への push、毎週月曜、手で起動したとき | テスト(Windows・Linux、Python 3.11・3.12・3.13・3.14)、依存を宣言した下限の版でのテスト(Python 3.11。実物のモデルを使うテストも)、wheel と sdist を作って使う確認(sdist の中身が `git ls-files` と同じか)、検索の画面をブラウザーで動かすテスト(Linux・Chromium)、Markdown の検査、リンクの確認 |
 | Plugin smoke test | 道具の中身に関わる変更、main への push、毎週月曜、手で起動したとき | まっさらな機械で、`ctxf.py setup`(モデルが無いと知らせること)と `model download` から、実物の埋め込みモデルでの索引づくり・検索・評価・MCP サーバーまでを通し、実物のモデルを使うテスト(`pytest -m model`)も流す(Windows・Linux) |
 | Secret scan | すべての push、プルリクエスト、手で起動したとき | 秘密情報と、所属・著作権の表示の検査(共通の workflow) |
 | Benchmark (O3DE example) | 手で起動したとき | 公開の評価例([examples/o3de](examples/o3de/README.md))を、GitHub の機械で最初から測り直す |

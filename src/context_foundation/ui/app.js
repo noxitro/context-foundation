@@ -1999,7 +1999,8 @@
     S.mode = m;
     S.modePicked = true;
     renderModes();
-    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+    const q = S.pendingQ || S.q;
+    if (q) search(q, { keepSel: false, focusAfter: !!focusAfter });
   }
 
   // ---- フォルダの絞り込み(結果の上の行の右端の、開いて選ぶ一覧。フォルダが 2 つ以上のときだけ)
@@ -2066,7 +2067,8 @@
       if (again) again.focus();
     }
     announce(t("filterNow", { list: Array.from(S.active).join(", ") }));
-    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+    const q = S.pendingQ || S.q;
+    if (q) search(q, { keepSel: false, focusAfter: !!focusAfter });
   }
 
   function filtered() {
@@ -2096,6 +2098,7 @@
     const params = new URLSearchParams({ q, mode: S.mode, top_k: String(topK) });
     if (filtered()) for (const id of S.active) params.append("source", id);
     const seq = ++S.seq;
+    S.pendingQ = q;                          // 答えを待つ間に方法やフォルダを替えたら、この問いで引き直す
     const typed = $("q").value;              // 答えを待つ間に打ち直したら、その字を書き戻さない
     setBusy(true);
     let r;
@@ -2483,6 +2486,16 @@
     return line ? line.trim() : baseOf(p.path);
   }
 
+  // 宣言の行の番号。宣言が passage の頭に無いとき(前に注釈がある等)も、その行を指す
+  function sigLine(p) {
+    if (p.signature) {
+      const head = p.signature.trim().slice(0, 40);
+      const at = String(p.text || "").split("\n").findIndex((x) => x.includes(head));
+      if (at > 0) return p.start_line + at;
+    }
+    return p.start_line;
+  }
+
   // 結果の 1 行: 行番号と、宣言(無ければ最初の行)。問いの語に印を付ける
   function row(i) {
     const p = S.items[i];
@@ -2492,7 +2505,7 @@
     pick.id = "r" + i;
     pick.dataset.act = "pick";
     pick.tabIndex = -1;
-    const no = el("span", "row-no num", String(p.start_line));
+    const no = el("span", "row-no num", String(sigLine(p)));
     no.setAttribute("aria-hidden", "true");
     const sig = el("code", "row-sig");
     sig.append(marked(sigText(p), termRegex()));
@@ -2913,9 +2926,9 @@
       await api("/api/open", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: p.source, path: p.path, line: p.start_line }),
+        body: JSON.stringify({ source: p.source, path: p.path, line: sigLine(p) }),
       });
-      flash("ok", t("opened", { editor: st.editor.name || "VS Code", loc: baseOf(p.path) + ":" + p.start_line }));
+      flash("ok", t("opened", { editor: st.editor.name || "VS Code", loc: baseOf(p.path) + ":" + sigLine(p) }));
     } catch (e) {
       if (e.code === "network" || e.status === 403) {
         handleFail(e);

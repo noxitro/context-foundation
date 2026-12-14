@@ -338,7 +338,8 @@ mark {
 
 /* 検索欄の知らせは、検索の表示だけ(設定の表示では、検索欄が無い) */
 body.is-settings .q-msg,
-body.is-settings .mode-why {
+body.is-settings .mode-why,
+body.is-dead .mode-why {
   display: none;
 }
 

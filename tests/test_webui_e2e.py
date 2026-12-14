@@ -206,7 +206,7 @@ def test_settings_is_one_column_with_folded_details_and_a_way_back(open_page, se
     assert page.errors == []
 
 
-def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(open_page, tmp_path, corpus_copy):
+def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(open_page, corpus_copy):
     ui = start_empty(corpus_copy)
     try:
         page = open_page(ui)
@@ -265,6 +265,12 @@ def test_a_new_query_typed_while_searching_is_searched_and_kept(open_page, serve
     expect(page).to_have_url(re.compile(r"#q=job"))
     expect(page.locator("#q")).to_have_value("job scheduler worker thread")
     assert len(sent) == 2
+    # 答えを待つ間に方法を替えても、打った問いで引き直す
+    page.fill("#q", "buffer pool")
+    page.press("#q", "Enter")
+    page.locator("#mode").select_option("keyword")
+    expect(page).to_have_url(re.compile(r"#q=buffer%20pool&.*mode=keyword"))
+    expect(page.locator("#q")).to_have_value("buffer pool")
     assert page.errors == []
 
 
@@ -277,7 +283,11 @@ def test_arrow_keys_scroll_the_settings_view_and_leave_the_results_alone(open_pa
     expect(page.locator("#setv .set-h").first).to_be_visible()
     page.keyboard.press("ArrowDown")
     page.keyboard.press("ArrowDown")
-    page.wait_for_timeout(300)
+    # 送り終わるのを待つ(スクロールは滑らかに動くことがある)
+    for _ in range(50):
+        if page.locator("#setv").evaluate("n => n.scrollTop") > 0:
+            break
+        page.wait_for_timeout(100)
     assert page.locator("#setv").evaluate("n => n.scrollTop") > 0
     page.locator(".to-search").click()
     expect(page.locator("#pv .pv-loc")).to_have_text(loc)
