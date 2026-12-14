@@ -638,10 +638,17 @@ def test_trace_is_silent_when_off_and_one_line_without_query_or_token_when_on(ui
     monkeypatch.setattr(webui, "TRACE", True)
     api(ui, "/api/search?q=" + quote("ひみつの質問 buffer") + "&mode=keyword",
         headers={"User-Agent": "test-agent", "Sec-Fetch-Dest": "empty"})
-    err = capsys.readouterr().err
     # 記録の行は応答を返した後に書くので、TRACE を切り替える前の GET / の行が、遅れてここに入ることがある
-    # (Linux の CI で実測)。数えるのは、いまの要求の行だけ
-    lines = [x for x in err.splitlines() if not x.startswith("trace GET / ")]
+    # (Linux の CI で実測)。数えるのは、いまの要求の行だけ。いまの要求の行も、読む時にはまだ書かれていないことが
+    # ある(0.8.5 の CI で実測)ので、書かれるまで待つ
+    err = ""
+    deadline = time.monotonic() + 5
+    while True:
+        err += capsys.readouterr().err
+        lines = [x for x in err.splitlines() if not x.startswith("trace GET / ")]
+        if lines or time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
     assert len(lines) == 1 and lines[0].startswith("trace GET /api/search 200 ")
     assert "dest=empty" in lines[0] and "test-agent" in lines[0]
     request(ui, "GET", f"/?t={ui.token}#q=x")
