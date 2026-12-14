@@ -100,7 +100,9 @@ def test_the_mode_is_a_select_and_is_kept_in_the_url(browser, server):
     labels = [o.inner_text() for o in mode.locator("option").all()]
     assert labels == ["組み合わせ", "語の一致", "意味"]
     search(page, "save game slot")
-    mode.select_option("keyword")
+    # 方法を替えると、その方法で引き直す
+    with page.expect_response(lambda r: "/api/search?" in r.url and "mode=keyword" in r.url):
+        mode.select_option("keyword")
     expect(page).to_have_url(re.compile(r"#.*mode=keyword"))
     expect(page.locator("#results .row").first).to_be_visible()
     # 方法を選ぶ欄で矢印キーを押しても、結果の選択は動かない
@@ -127,6 +129,43 @@ def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(browser, serv
     # 外を押すと閉じる
     page.locator("#count").click()
     expect(page.locator("#filter")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_the_folder_list_moves_with_arrows_and_closes_when_focus_leaves(browser, server):
+    page = open_page(browser, server)
+    search(page, "save game slot")
+    page.locator("#filter-s").click()
+    first = page.locator('#filter [data-source="engine"]')
+    first.focus()
+    page.keyboard.press("ArrowDown")
+    expect(page.locator('#filter [data-source="app"]')).to_be_focused()
+    # 結果の選択は動かない
+    expect(page.locator("#results .row").first).to_have_class(re.compile(r"\bis-sel\b"))
+    page.keyboard.press("ArrowUp")
+    expect(first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#filter")).to_be_hidden()
+    expect(page.locator("#filter-s")).to_be_focused()
+    # focus が外へ出ると閉じる
+    page.locator("#filter-s").click()
+    expect(page.locator("#filter")).to_be_visible()
+    page.locator("#q").focus()
+    expect(page.locator("#filter")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_switching_views_moves_the_focus_and_hides_the_query_messages(browser, server):
+    page = open_page(browser, server)
+    page.press("#q", "Enter")                         # 空の問い: 検索欄の下に知らせ
+    expect(page.locator("#q-msg")).to_be_visible()
+    page.locator(".to-settings").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#setv")).to_be_focused()
+    expect(page.locator("#q-msg")).to_be_hidden()
+    page.locator(".to-search").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#q")).to_be_focused()
     assert page.errors == []
 
 
@@ -171,9 +210,9 @@ def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(browser,
         stop(ui)
 
 
-@pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(browser, server, scheme):
-    page = open_page(browser, server, width=375, height=760, scheme=scheme)
+@pytest.mark.parametrize("scheme,width", [("light", 375), ("dark", 375), ("dark", 900)])
+def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(browser, server, scheme, width):
+    page = open_page(browser, server, width=width, height=760, scheme=scheme)
     search(page, "save game slot")
     expect(page.locator("#pv")).to_be_hidden()
     expect(page.locator("#results .row.is-sel .inplace .code")).to_be_visible()
@@ -191,6 +230,6 @@ def test_the_english_page_has_its_own_words(browser, server):
     labels = [o.inner_text() for o in page.locator("#mode option").all()]
     assert labels == ["Combined", "Keyword", "Meaning"]
     search(page, "save game slot")
-    expect(page.locator("#count")).to_have_text(re.compile(r"\d+ found in \d+ files · [\d.]+ s"))
+    expect(page.locator("#count")).to_have_text(re.compile(r"Results: \d+ · Files: \d+ · [\d.]+ s"))
     expect(page.locator("#filter-s")).to_have_text("All folders")
     assert page.errors == []

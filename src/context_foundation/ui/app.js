@@ -1964,12 +1964,14 @@
     const why = $("mode-why");
     const off = MODES.filter((m) => !usable.includes(m));
     if (st && off.length) {
+      box.setAttribute("aria-describedby", "mode-why");
       why.hidden = false;
       const state = st.embedding.state;
       let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.map(modeName).join(t("listSep")) });
       if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
       why.textContent = text;
     } else {
+      box.removeAttribute("aria-describedby");
       why.hidden = true;
       why.textContent = "";
     }
@@ -2091,6 +2093,7 @@
     } catch (e) {
       if (seq !== S.seq) return;
       setBusy(false);
+      renderCount();                 // 「引いています…」を、前の結果の件数に戻す
       handleFail(e);
       return;
     }
@@ -2580,7 +2583,7 @@
     top.append(loc, btns);
     box.append(top);
     const sub = [];
-    if (p.kind) sub.push(kindText(p.kind));
+    if (p.kind && p.kind !== "lines") sub.push(kindText(p.kind));
     if (p.scope) sub.push(p.scope);
     sub.push(t("linesN", { n: NF.format(lineCount(p)) }));
     const meta = el("p", "pv-meta", sub.join(" · "));
@@ -3123,7 +3126,8 @@
     const b = target.closest("button");
     if (!b || b.disabled) return;
     const act = b.dataset.act;
-    if (b.dataset.view) return setView(b.dataset.view);
+    // 押したボタンは隠れるので、移った先(設定の表示か検索欄)へ focus を移す
+    if (b.dataset.view) return setView(b.dataset.view, { focus: true });
     if (b.dataset.mode && !act) return pickMode(b.dataset.mode);
     if (b.dataset.source) return toggleSource(b.dataset.source);
     if (b.dataset.all) return allSources();
@@ -3177,6 +3181,16 @@
     if (e.key === "Enter" && tgt && tgt.id === "model-path") {
       e.preventDefault();
       useModel(false);
+      return;
+    }
+    // フォルダの一覧の中では、上下の矢印で項目を移る(結果の選択は動かさない)
+    const fdl = $("filter-d");
+    if (fdl.open && tgt && fdl.contains(tgt) && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const items = Array.from(fdl.querySelectorAll("#filter button:not(:disabled)"));
+      const at = items.indexOf(tgt);
+      const next = e.key === "ArrowDown" ? (at < 0 ? 0 : Math.min(items.length - 1, at + 1)) : Math.max(0, at - 1);
+      if (items[next]) items[next].focus();
       return;
     }
     if (e.key === "Escape") {
@@ -3265,11 +3279,17 @@
     renderModes();
     renderResults();
     $("mode").addEventListener("change", (e) => pickMode(e.target.value));
-    // フォルダの一覧は、外を押すと閉じる
+    // フォルダの一覧は、外を押すか、focus が外へ出ると閉じる
     document.addEventListener("click", (e) => {
       const d = $("filter-d");
       if (d.open && !(e.target instanceof Node && d.contains(e.target))) d.open = false;
     });
+    $("filter-d").addEventListener("focusout", (e) => {
+      const d = $("filter-d");
+      const to = e.relatedTarget;
+      if (d.open && to instanceof Node && !d.contains(to)) d.open = false;
+    });
+    for (const b of document.querySelectorAll(".to-settings")) b.title = t("viewSettings");
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
     $("setv").addEventListener("change", onChange);
