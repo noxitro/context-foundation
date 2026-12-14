@@ -1,0 +1,196 @@
+"""検索の画面(ctxf ui)を、本物のブラウザー(Playwright の Chromium)で動かして確かめる。
+
+サーバーは test_webui.py と同じく、このプロセスの中で起こす(フィクスチャのコーパスの索引と、テスト用の埋め込み)。
+Playwright か Chromium が無い環境では、飛ばす(CI では、ui-e2e のジョブが入れて流す)。
+"""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+pytest.importorskip("playwright.sync_api")
+from playwright.sync_api import Error as PlaywrightError  # noqa: E402
+from playwright.sync_api import expect, sync_playwright  # noqa: E402
+
+from context_foundation.config import find_config, load_config  # noqa: E402
+
+from test_webui import start, start_empty, stop  # noqa: E402
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except PlaywrightError as e:          # ブラウザーの本体が入っていない
+            pytest.skip(f"Chromium を起こせません(python -m playwright install chromium): {e}")
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def server(indexed_workspace):
+    ui = start(load_config(find_config(None, start=indexed_workspace)))
+    yield ui
+    stop(ui)
+
+
+def open_page(browser, ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP"):
+    ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, locale=locale)
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.goto(f"http://127.0.0.1:{ui.port}/?t={ui.token}{hash_}")
+    page.errors = errors
+    return page
+
+
+def search(page, q):
+    page.fill("#q", q)
+    page.press("#q", "Enter")
+    expect(page.locator("#results .row").first).to_be_visible()
+
+
+def test_results_are_grouped_by_file_and_the_first_one_opens_on_the_right(browser, server):
+    page = open_page(browser, server)
+    expect(page.locator("#q")).to_be_focused()
+    search(page, "job scheduler worker thread")
+    files = page.locator("#results .file")
+    assert files.count() >= 2
+    # ファイルの見出しは 1 ファイルに 1 つ(同じファイルが 2 度出ない)
+    names = [files.nth(i).locator(".file-h").get_attribute("title") for i in range(files.count())]
+    assert len(names) == len(set(names))
+    # 件数の行: 件数・ファイル数・時間
+    expect(page.locator("#count")).to_have_text(re.compile(r"\d+ 件 ・ \d+ ファイル ・ [\d.]+ 秒"))
+    # 1 件目を選び、右に場所と本文(問いの語に印)
+    first = page.locator("#results .row").first
+    expect(first).to_have_class(re.compile(r"\bis-sel\b"))
+    expect(page.locator("#pv .pv-loc")).to_contain_text(":")
+    expect(page.locator("#pv .code mark").first).to_be_visible()
+    # 前の画面の、札・順位・当たり方・行数の棒は出さない
+    assert page.locator(".cn, .rank, .how, .lc, .cols").count() == 0
+    assert page.errors == []
+
+
+def test_keys_move_the_selection_and_escape_returns_to_the_query(browser, server):
+    page = open_page(browser, server)
+    search(page, "save game slot")
+    page.press("#q", "ArrowDown")
+    expect(page.locator("#r0")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(page.locator("#r1")).to_be_focused()
+    expect(page.locator("#results .row").nth(1)).to_have_class(re.compile(r"\bis-sel\b"))
+    loc = page.locator("#pv .pv-loc").inner_text()
+    page.keyboard.press("k")
+    expect(page.locator("#r0")).to_be_focused()
+    assert page.locator("#pv .pv-loc").inner_text() != loc
+    page.keyboard.press("Escape")
+    expect(page.locator("#q")).to_be_focused()
+    assert page.errors == []
+
+
+def test_the_mode_is_a_select_and_is_kept_in_the_url(browser, server):
+    page = open_page(browser, server)
+    mode = page.locator("#mode")
+    expect(mode).to_have_value("hybrid")
+    labels = [o.inner_text() for o in mode.locator("option").all()]
+    assert labels == ["組み合わせ", "語の一致", "意味"]
+    search(page, "save game slot")
+    mode.select_option("keyword")
+    expect(page).to_have_url(re.compile(r"#.*mode=keyword"))
+    expect(page.locator("#results .row").first).to_be_visible()
+    # 方法を選ぶ欄で矢印キーを押しても、結果の選択は動かない
+    mode.focus()
+    page.keyboard.press("ArrowDown")
+    expect(mode).to_be_focused()
+    assert page.errors == []
+
+
+def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(browser, server):
+    page = open_page(browser, server)
+    search(page, "save game slot")
+    summary = page.locator("#filter-s")
+    expect(summary).to_have_text("すべてのフォルダ")
+    summary.click()
+    expect(page.locator("#filter")).to_be_visible()
+    page.locator('#filter [data-source="app"]').click()
+    expect(page.locator('#filter [data-source="app"]')).to_have_attribute("aria-pressed", "false")
+    expect(summary).to_have_text("2 個のフォルダ")
+    expect(page).to_have_url(re.compile(r"#.*source="))
+    expect(page.locator("#results .row").first).to_be_visible()
+    titles = page.locator("#results .file-h").evaluate_all("hs => hs.map(h => h.title)")
+    assert titles and not any(t.startswith("app/") for t in titles)
+    # 外を押すと閉じる
+    page.locator("#count").click()
+    expect(page.locator("#filter")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_settings_is_one_column_with_folded_details_and_a_way_back(browser, server):
+    page = open_page(browser, server)
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    expect(page.locator("#find")).to_be_hidden()
+    expect(page.locator("#setv .set-h")).to_have_text(["索引", "検索するフォルダ", "埋め込みモデル", "この PC の用意"])
+    # 状態の行: 点と「使えます」
+    expect(page.locator("#set-now")).to_contain_text("使えます")
+    # 細かい情報は「詳しく」に畳む。開いたものは、描き直しても開いたまま
+    details = page.locator("#setv details.more").first
+    expect(details).not_to_have_attribute("open", "")
+    expect(details.locator("dl")).to_be_hidden()
+    details.locator("summary").click()
+    expect(details).to_have_attribute("open", "")
+    page.locator(".to-search").click()
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv details.more").first).to_have_attribute("open", "")
+    # 戻る
+    page.locator(".to-search").click()
+    expect(page.locator("#find")).to_be_visible()
+    expect(page.locator("#setv")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(browser, tmp_path, corpus_copy):
+    ui = start_empty(corpus_copy)
+    try:
+        page = open_page(browser, ui)
+        expect(page.locator("#setv")).to_be_visible()
+        guide = page.locator("#setv .guide")
+        expect(guide).to_have_count(1)
+        expect(guide).to_contain_text("はじめに")
+        # 手順の一覧(前の画面の 4 段)は出さない
+        assert page.locator(".gsteps, .gs").count() == 0
+        expect(page.locator("#setv .fold")).to_be_visible()
+        expect(page.locator('#setv [data-act="idx-create"]')).to_be_enabled()
+        assert page.errors == []
+    finally:
+        stop(ui)
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(browser, server, scheme):
+    page = open_page(browser, server, width=375, height=760, scheme=scheme)
+    search(page, "save game slot")
+    expect(page.locator("#pv")).to_be_hidden()
+    expect(page.locator("#results .row.is-sel .inplace .code")).to_be_visible()
+    overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0
+    assert page.errors == []
+
+
+def test_the_english_page_has_its_own_words(browser, server):
+    page = open_page(browser, server, locale="en-US")
+    labels = [o.inner_text() for o in page.locator("#mode option").all()]
+    assert labels == ["Combined", "Keyword", "Meaning"]
+    search(page, "save game slot")
+    expect(page.locator("#count")).to_have_text(re.compile(r"\d+ found in \d+ files · [\d.]+ s"))
+    expect(page.locator("#filter-s")).to_have_text("All folders")
+    assert page.errors == []

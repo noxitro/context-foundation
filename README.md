@@ -63,8 +63,8 @@ dependencies (CPU or GPU build on Windows), registers the folder of an
 embedding model already on the PC (it never downloads the model), builds or
 updates the index, and changes the searched folders. The page opens even
 before setup and before the first index. Since 0.8.5, a "getting started"
-guide at the top of the settings view shows the steps (set up, build the
-index, optional meaning search, search) and which one comes next; when the
+box at the top of the settings view says what to do next (since 0.8.8 as
+one short note instead of a list of steps); when the
 model is missing, the page shows its source, licence and size with the
 download command to copy, and the first search view offers example
 questions to try. (Extensions are experimental in
@@ -177,24 +177,33 @@ time it starts, never calls the model, and never writes to the index.
 | GitHub Copilot app | Command palette (Ctrl+Shift+P) → Canvases → "コード検索", or `/context-find` once the session has started |
 | Without Copilot | Double-click `search-ui.bat` (asks for the workspace), or run `ctxf ui` |
 
-Index status (since 0.7.3): the "検索 | 設定" (Search | Settings) switch at
-the top right shows the settings view: the index (when it was built, file
-and passage counts, the last automatic update, where it is), the folders
-that are searched, and the embedding model (whether its files are on this
-PC, where they are kept, what computes the index). In the GitHub Copilot
-app the canvas "コード検索の設定" opens the same view. While the index is
+Page layout (since 0.8.8): the search box is at the top, with the search
+method (Combined = hybrid, Keyword, Meaning = semantic) at its right end.
+Results are grouped by file, each hit shown as its line number and
+declaration; selecting one shows the passage on the right (under the row on
+a narrow page), with "Open in VS Code" and a copy button above it. When the
+index has two or more folders, the right end of the line above the results
+narrows the search to some of them.
+
+Index status (since 0.7.3): the settings button at the top right shows the
+settings view ("検索に戻る", Back to search, at the top left returns). It
+lists, in one column, the index (status, when it was built, file and
+passage counts), the folders that are searched, the embedding model
+(whether it is usable, which model, what computes the index) and the setup
+on this PC. Details such as the last automatic update, where things are
+kept and versions open under each section's "詳しく" (Details). In the
+GitHub Copilot app the canvas "コード検索の設定" opens the same view. While the index is
 being rewritten (the automatic update at session start, or a build started
 from the page), both views show a progress strip under the header: what
 is running, the percentage and the time left.
 
-Index freshness (since 0.8.7): after the file count and build time at the
-top, the page shows how many files changed since the index was built (for
-example "索引の後に変わったファイル 3 件", or "索引の後の変更なし" when
-none did). Clicking it opens the settings view, where "更新する" (Update)
-refreshes the index. It compares only sizes and modified times, never the
-contents (the same check as the automatic update at session start). The
-count runs in the background when the page opens, and again every five
-minutes while the page is watched.
+Index freshness (since 0.8.7): when files changed since the index was
+built, the line above the results says how many (for example
+"索引の後に変わったファイル 3 件"). Clicking it opens the settings view,
+where "更新する" (Update) refreshes the index. It compares only sizes and
+modified times, never the contents (the same check as the automatic update
+at session start). The count runs in the background when the page opens,
+and again every five minutes while the page is watched.
 
 Build and update the index from the page (since 0.7.4): the settings view
 has buttons for it. "更新する" (Update) rereads only the files that changed,

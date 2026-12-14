@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-foundation"
-version = "0.8.7"
+version = "0.8.8"
 description = "Retrieval-only search tool: find evidence passages in large codebases and design documents from natural-language questions."
 readme = "README.md"
 license = "MIT"
@@ -31,6 +31,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# 画面を本物のブラウザーで動かすテスト(tests/test_webui_e2e.py)。ブラウザーの本体は
+# `python -m playwright install chromium` で入れる
+e2e = ["pytest>=8", "playwright>=1.49"]
 
 [project.scripts]
 ctxf = "context_foundation.cli:main"
@@ -50,4 +53,5 @@ pythonpath = ["src"]
 addopts = "-q"
 markers = [
     "model: 埋め込みモデルの実物が要るテスト(モデルが手元に無ければ飛ばす)",
+    "e2e: 本物のブラウザー(Playwright の Chromium)で画面を動かすテスト(Playwright が無ければ飛ばす)",
 ]

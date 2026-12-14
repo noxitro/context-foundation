@@ -129,6 +129,38 @@ jobs:
           python -m pytest -m model -rs | tee "$RUNNER_TEMP/model-tests.txt"
           ! grep -q SKIPPED "$RUNNER_TEMP/model-tests.txt"
 
+  # The search page (ctxf ui) driven in a real browser: search, keys, the
+  # method and folder pickers, the settings view, a workspace without an
+  # index, and a narrow canvas in light and dark. The other test jobs skip
+  # these tests because they do not install Playwright.
+  ui-e2e:
+    name: Search page in a browser (Playwright, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the package, pytest and Playwright
+        run: python -m pip install -e ".[e2e]"
+
+      - name: Install Chromium for Playwright
+        run: python -m playwright install --with-deps chromium
+
+      # A skipped test would mean that the browser did not start: fail then.
+      - name: Run the browser tests
+        shell: bash
+        run: |
+          python -m pytest -m e2e -rs | tee "$RUNNER_TEMP/e2e.txt"
+          ! grep -q SKIPPED "$RUNNER_TEMP/e2e.txt"
+
   package:
     name: Build and use the wheel and the sdist
     runs-on: ubuntu-latest
