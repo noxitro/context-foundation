@@ -175,6 +175,54 @@ def test_status_reports_the_index_and_what_can_be_used(ui, indexed_workspace):
     assert "auto_update" in st and "auto_update_text" in st
 
 
+def _fresh_now(state, busy=False):
+    """数え終えるまで待って、索引の古さを返す。"""
+    first = state.freshness(busy)
+    if state.fresh_thread is not None:
+        state.fresh_thread.join(60)
+    return first, state.freshness(busy)
+
+
+def test_status_counts_the_files_changed_since_indexing_in_the_background(tmp_path, corpus_copy, monkeypatch):
+    """検索の前から、索引の古さ(索引の後に変わったファイルの数)が分かる(0.8.7 から)。待たずに答え、裏で数える。"""
+    from context_foundation import webui
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    build_index(load_config(write_config(ws, corpus=corpus_copy)), use_embedding=False, progress=False,
+                log=lambda s: None)
+    ui = start(load_config(find_config(None, start=ws)), warm=False)
+    try:
+        state = ui.state
+        assert state.freshness(True) == {"state": "checking"} and state.fresh_thread is None   # 書き直し中は始めない
+        first, done = _fresh_now(state)
+        assert first == {"state": "checking"}
+        assert done["state"] == "done" and done["whole"] is None and done["checked"] > 0 and done["checked_at"]
+        assert (done["changed"], done["added"], done["removed"]) == (0, 0, 0)
+        # 状態と軽い問い合わせの両方に載る(数え直さない: 同じ結果)
+        status, st = api(ui, "/api/status")
+        assert status == 200 and st["freshness"] == done
+        assert api(ui, "/api/activity?watch=1")[1]["freshness"] == done
+        # ファイルを変えても、間を置くまでは数え直さない。置いたら、数え直す
+        (corpus_copy / "docs" / "added-note.md").write_text("# note\n", encoding="utf-8")
+        assert state.freshness(False) == done and not state.fresh_thread.is_alive()
+        monkeypatch.setattr(webui, "FRESHNESS_MAX_AGE", 0.0)
+        before, again = _fresh_now(state)
+        assert before == done                       # 数え直している間は、前の結果を出す
+        assert again["added"] == 1 and again["changed"] == 0
+    finally:
+        stop(ui)
+
+
+def test_a_snapshot_index_is_not_compared_with_the_files(tmp_path, corpus_copy):
+    from context_foundation.indexer import build_index
+    ws = tmp_path / "ws"
+    build_index(load_config(write_config(ws, corpus=corpus_copy)), use_embedding=False, snapshot=True,
+                progress=False, log=lambda s: None)
+    state = UiState(load_config(find_config(None, start=ws)), editor=None)
+    _, done = _fresh_now(state)
+    assert done["state"] == "snapshot" and "changed" not in done
+
+
 def test_search_returns_passages_with_their_place_and_marks(ui):
     status, r = api(ui, "/api/search?q=" + quote("job scheduler steal") + "&mode=keyword")
     assert status == 200

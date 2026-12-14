@@ -466,6 +466,11 @@
       loadStatus(false);
       return;
     }
+    // 索引の古さを数え終えた・数え直した(索引は替わっていないので、帯だけ描き直す)
+    if (S.status && JSON.stringify(act.freshness || null) !== JSON.stringify(S.status.freshness || null)) {
+      S.status.freshness = act.freshness;
+      renderBand();
+    }
     schedulePoll();
   }
 
@@ -565,6 +570,7 @@
       });
     }
     if (idx.snapshot) facts.append(document.createTextNode(t("factsSnapshot")));
+    renderFresh(facts, st);
     // 索引が無い間は、検索欄を使えない(空の状態が、設定の表示へ案内する)
     $("q").disabled = none || !!S.dead;
     $("go").disabled = none || !!S.dead;
@@ -582,6 +588,55 @@
       emb.title = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
     }
     renderProg();
+  }
+
+  // 索引の古さ(索引の後に変わったファイルの数)。サーバーが裏で数えた結果を、索引の事実の後ろに出す。
+  // 変わったものがあれば、押すと設定の表示(「更新する」がある)へ移る。書き直している間は出さない(進み具合の帯が出る)
+  function renderFresh(facts, st) {
+    const f = st.freshness;
+    if (!f || st.no_index || S.dead || runOf(st) || f.state === "snapshot") return;
+    const sep = () => facts.append(document.createTextNode(t("factsSep")));
+    if (f.state === "checking" || f.state === "failed") {
+      sep();
+      const n = el("span", "fresh is-quiet", t(f.state === "checking" ? "freshChecking" : "freshFailed"));
+      if (f.state === "failed" && LANG === "ja" && f.message) n.title = String(f.message);
+      facts.append(n);
+      return;
+    }
+    const changed = (f.changed || 0) + (f.added || 0) + (f.removed || 0);
+    const at = formatTime(f.checked_at);
+    const counts = t("freshDetail", {
+      changed: NF.format(f.changed || 0), added: NF.format(f.added || 0), removed: NF.format(f.removed || 0),
+    });
+    const checked = t("freshAt", { at, n: NF.format(f.checked || 0) });
+    let text = "";
+    if (f.whole && f.whole !== "tool_version" && f.whole !== "config" && f.whole !== "chunking") {
+      text = t("freshWhole_other");
+    } else if (f.whole) {
+      text = t("freshWhole_" + f.whole);
+    } else if (changed) {
+      text = t("freshChanged", { n: NF.format(changed) });
+    } else if (f.problems) {
+      text = t("freshProblems", { n: NF.format(f.problems) });
+    }
+    sep();
+    if (!text) {
+      const n = el("span", "fresh is-quiet", t("freshOk"));
+      n.title = checked;
+      facts.append(n);
+      return;
+    }
+    const b = button("fresh is-stale", "");
+    b.append(icon("stale"), el("span", null, text));
+    const lines = [];
+    if (f.whole && LANG === "ja" && f.reason) lines.push(String(f.reason));
+    if (changed) lines.push(counts);
+    if (f.problems && (changed || f.whole)) lines.push(t("freshProblems", { n: NF.format(f.problems) }));
+    lines.push(checked, t("freshHint"));
+    b.title = lines.join("\n");
+    b.setAttribute("aria-label", [text].concat(lines).join(". "));
+    b.addEventListener("click", () => setView("settings", { focus: true }));
+    facts.append(b);
   }
 
   // ---- 進み具合の帯(帯の下の段。検索と設定のどちらの表示でも見える)

@@ -84,6 +84,16 @@ GET /api/status → 200
                                                                  (indexjob.read_job。message はログの終わりの行)
     "no_index": bool,                                            索引がまだ無い(0.7.4 から)
     "index_stamp": "<大きさ>-<更新の時刻>",                       索引のファイルが替わったかを見る印
+    "freshness": null | {"state": "checking"}                    索引の古さ(0.8.7 から。索引がまだ無ければ null)。
+                  | {"state": "done", "checked_at": "...", "whole": null | "tool_version" | "config" | "chunking"
+                                                                    | "missing" | "pending" | "unreadable",
+                     "reason": "<日本語の文>" | null, "changed": N, "added": N, "removed": N, "problems": N,
+                     "checked": N, "examples": [{"kind", "where": "<source>:<パス>"}]}
+                  | {"state": "snapshot" | "failed", "checked_at": "...", "message"?}
+                                                                 索引の後に変わったファイルの数(autoindex.count_changes。
+                                                                 中身は読まず、大きさと更新日時で比べる)。裏で数えるので
+                                                                 待たない。索引か設定が替わったとき・5 分たったときに
+                                                                 数え直す。索引を書き直している間は始めない
     "runtime": bool,                                             偽は、用意の前の画面(0.7.5 から)
     "setup": null | {"ready": bool, "reason": null | "not_set_up" | "unfinished" | "outdated" | "python_lost"
                                               | "packages_lost" | "requested",
@@ -101,7 +111,7 @@ GET /api/status → 200
 
 GET /api/activity[?watch=1] → 200(0.7.3 から)
   {"busy": bool, "auto_update": ..., "auto_update_text": ..., "build": ..., "job": ..., "index_stamp": ...,
-   "runtime": bool, "setup": ...}
+   "runtime": bool, "setup": ..., "freshness": ...}
   (status と同じ項目。busy は、用意が走っている間も真)
   索引を開かない軽い問い合わせ。画面は、見えている間、これを数秒おきに引いて、自動の更新や索引づくりが始まった
   ことを知る。watch=1 を付けた問い合わせは、何も走っていなければ、使われていない時間を数え直さない(開いたままの
@@ -295,6 +305,7 @@ SKIP_DIRS = frozenset((
 MAX_LINE = 10_000_000       # /api/open の line の上限
 REQUEST_TIMEOUT = 30        # 1 つのつながりで、要求を待つ秒数(来ないまま つながりを持ち続けない)
 IDLE_MINUTES = 30.0
+FRESHNESS_MAX_AGE = 300.0   # 索引の古さ(変わったファイルの数)を数え直すまでの秒数(画面が見ている間)
 POLL_SECONDS = 2.0          # 使われていない時間と、親のプロセスを見る間隔
 FORBIDDEN_TEXT = ("この URL では開けません。/context-find か `ctxf ui` で開き直してください。\n"
                   "This link is not valid. Reopen the search page with /context-find or `ctxf ui`.\n")
@@ -542,6 +553,12 @@ class UiState:
         self.warm_thread: threading.Thread | None = None
         self.warm_sig: tuple | None = None          # 埋め込みを読み込もうとしたときの、索引の署名
         self.cfg_stamp: tuple | None = None         # 設定を読んだときの、設定と索引のファイルの署名
+        # 索引の古さ(変わったファイルの数)を数える裏のスレッドと、その結果(0.8.7 から)
+        self.fresh_lock = threading.Lock()
+        self.fresh_thread: threading.Thread | None = None
+        self.fresh: dict | None = None
+        self.fresh_key: tuple | None = None         # 数えたときの、設定の場所と、設定と索引のファイルの署名
+        self.fresh_at = 0.0                         # 数え終えたときの time.monotonic()
         if cfg is not None:
             self._use(cfg)
         else:
@@ -772,7 +789,7 @@ class UiState:
             build = read_build(where, au)
         job = _hide_job(job)
         setup = _setup_info(self.kind)
-        return {
+        out = {
             "runtime": True,
             "setup": setup,
             "busy": bool(build) or bool(au and au.get("state") == "running") or bool(
@@ -783,6 +800,42 @@ class UiState:
             "job": job,
             "index_stamp": self.index_stamp(),
         }
+        out["freshness"] = self.freshness(out["busy"])
+        return out
+
+    def freshness(self, busy: bool) -> dict | None:
+        """索引の古さ。索引の後に変わったファイルの数を、裏のスレッドで数える(中身は読まない。autoindex.count_changes)。
+        索引か設定のファイルが替わったとき・前に数えてから FRESHNESS_MAX_AGE 秒たったときに、数え直す。索引を書き
+        直している間(busy)は始めない。待たない: 数えている間と、まだ数えていないときは {"state": "checking"}。
+        索引がまだ無ければ None。"""
+        cfg = self.cfg
+        if cfg is None:
+            return None
+        key = (str(cfg.config_path), self._config_stamp())
+        with self.fresh_lock:
+            running = self.fresh_thread is not None and self.fresh_thread.is_alive()
+            current = self.fresh is not None and self.fresh_key == key
+            old = not current or time.monotonic() - self.fresh_at > FRESHNESS_MAX_AGE
+            if old and not running and not busy:
+                th = threading.Thread(target=self._count_changes, args=(cfg, key), name="cf-ui-freshness",
+                                      daemon=True)
+                self.fresh_thread = th
+                th.start()
+            return dict(self.fresh) if current else {"state": "checking"}
+
+    def _count_changes(self, cfg: Config, key: tuple) -> None:
+        from .autoindex import _is_snapshot, count_changes
+        try:
+            if _is_snapshot(cfg.index_path):
+                res = {"state": "snapshot"}          # 保存用索引は、変わったものに合わせない
+            else:
+                res = {"state": "done", **count_changes(cfg)}
+        except Exception as e:      # 誤りで裏のスレッドを黙って終わらせない(状態に、わけを残す)
+            res = {"state": "failed", "message": _hide_paths(f"{type(e).__name__}: "
+                                                              + (str(e).splitlines() or [""])[0])[:300]}
+        res["checked_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        with self.fresh_lock:
+            self.fresh, self.fresh_key, self.fresh_at = res, key, time.monotonic()
 
     def _workspace_info(self) -> dict:
         return {"name": self.workspace.name or str(self.workspace), "path": str(self.workspace)}
@@ -809,6 +862,7 @@ class UiState:
             "busy": act["busy"],
             "job": act["job"],
             "index_stamp": act["index_stamp"],
+            "freshness": act["freshness"],
         }
 
     def status(self) -> dict:
@@ -853,6 +907,7 @@ class UiState:
             "busy": act["busy"],
             "job": act["job"],
             "index_stamp": act["index_stamp"],
+            "freshness": act["freshness"],
         }
 
     def folder_choices(self, cfg: Config | None) -> dict:
@@ -1422,7 +1477,8 @@ class BareState:
     def activity(self) -> dict:
         setup = self._setup()
         return {"busy": bool(setup and (setup.get("job") or {}).get("state") == "running"), "setup": setup,
-                "runtime": False, "auto_update": None, "auto_update_text": None, "build": None, "job": None, "index_stamp": ""}
+                "runtime": False, "auto_update": None, "auto_update_text": None, "build": None, "job": None, "index_stamp": "",
+                "freshness": None}
 
     def status(self) -> dict:
         act = self.activity()
@@ -1433,6 +1489,7 @@ class BareState:
             "embedding": {"state": "unavailable", "reason": None}, "auto_update": None, "auto_update_text": None,
             "editor": {"available": False, "name": None}, "build": None, "busy": act["busy"], "job": None,
             "index_stamp": "",
+            "freshness": None,
         }
 
     def settings(self) -> dict:

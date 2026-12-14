@@ -374,6 +374,47 @@ def test_each_kind_of_change_is_noticed(built, auto_on, change):
     assert reason is not None
 
 
+def test_count_changes_counts_every_kind_to_the_end(built):
+    """画面が検索の前に出す、索引の後に変わったファイルの数(0.8.7 から)。check_current と同じ比べ方で、止めずに数える。"""
+    ws, cfg, corpus = built
+    clean = autoindex.count_changes(cfg)
+    assert clean["whole"] is None and clean["reason"] is None and clean["checked"] > 0
+    assert (clean["changed"], clean["added"], clean["removed"], clean["problems"], clean["examples"]) == (0, 0, 0, 0, [])
+    _edit(corpus)                       # 中身を変えた 1・増えた 1・消えた 1・更新日時だけ変えた 1
+    got = autoindex.count_changes(cfg)
+    assert (got["changed"], got["added"], got["removed"], got["problems"]) == (2, 1, 1, 0)
+    assert got["checked"] == clean["checked"]       # 増えた 1 と消えた 1 で、歩いた数は同じ
+    assert {e["kind"] for e in got["examples"]} == {"changed", "added", "removed"}
+    assert {"where": "docs:added-note.md", "kind": "added"} in got["examples"]
+    assert autoindex.check_current(cfg)[0] is not None        # 最初の 1 つで止める方も、変わらず気づく
+
+
+def test_count_changes_still_counts_when_the_whole_index_is_out_of_date(built):
+    ws, cfg, corpus = built
+    new = load_config(write_config(ws, corpus, "[index]\nmax_line_chars = 4000\n"))
+    (corpus / "docs" / "new.md").write_text("# new\n", encoding="utf-8")
+    got = autoindex.count_changes(new)
+    assert got["whole"] == "config" and "設定" in got["reason"]
+    assert got["added"] == 1 and got["changed"] == got["removed"] == 0
+
+
+def test_count_changes_does_not_count_a_missing_index(tmp_path):
+    from conftest import CORPUS
+    cfg = load_config(write_config(tmp_path / "ws", CORPUS))
+    got = autoindex.count_changes(cfg)
+    assert got["whole"] == "missing" and got["checked"] == 0 and got["added"] == 0
+
+
+def test_a_source_that_cannot_be_walked_is_a_problem_not_removed_files(built):
+    ws, cfg, corpus = built
+    shutil.rmtree(corpus / "app")
+    got = autoindex.count_changes(cfg)
+    assert got["problems"] == 1 and got["removed"] == 0
+    assert got["examples"] == [{"kind": "unwalkable", "where": "app"}]
+    reason, _ = autoindex.check_current(cfg)
+    assert reason.startswith("source app を歩けません")
+
+
 def test_a_changed_config_is_updated(built, auto_on):
     ws, cfg, corpus = built
     before = _build_id(ws)

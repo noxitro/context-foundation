@@ -251,6 +251,33 @@ a {
   color: var(--ink);
 }
 
+/* 索引の古さ。変わったものがあれば、注意の色の文字ボタン(押すと設定の表示へ)。無ければ、事実の続きの文字のまま */
+.fresh.is-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--warn);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+
+.fresh.is-stale:hover {
+  text-decoration-color: currentColor;
+}
+
+.fresh.is-stale:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
 /* 意味の検索の状態。頭の印の形でも状態を分ける(塗り: 使える、輪: 読み込み中、横棒: 使えない) */
 .emb {
   display: inline-flex;
