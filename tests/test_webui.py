@@ -638,10 +638,17 @@ def test_trace_is_silent_when_off_and_one_line_without_query_or_token_when_on(ui
     monkeypatch.setattr(webui, "TRACE", True)
     api(ui, "/api/search?q=" + quote("ひみつの質問 buffer") + "&mode=keyword",
         headers={"User-Agent": "test-agent", "Sec-Fetch-Dest": "empty"})
-    err = capsys.readouterr().err
     # 記録の行は応答を返した後に書くので、TRACE を切り替える前の GET / の行が、遅れてここに入ることがある
-    # (Linux の CI で実測)。数えるのは、いまの要求の行だけ
-    lines = [x for x in err.splitlines() if not x.startswith("trace GET / ")]
+    # (Linux の CI で実測)。数えるのは、いまの要求の行だけ。いまの要求の行も、読む時にはまだ書かれていないことが
+    # ある(0.8.5 の CI で実測)ので、書かれるまで待つ
+    err = ""
+    deadline = time.monotonic() + 5
+    while True:
+        err += capsys.readouterr().err
+        lines = [x for x in err.splitlines() if not x.startswith("trace GET / ")]
+        if lines or time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
     assert len(lines) == 1 and lines[0].startswith("trace GET /api/search 200 ")
     assert "dest=empty" in lines[0] and "test-agent" in lines[0]
     request(ui, "GET", f"/?t={ui.token}#q=x")
@@ -1186,6 +1193,8 @@ def test_settings_lists_the_index_the_folders_and_the_model_without_loading_it(u
     assert emb["enabled"] is True and emb["user_settings"]
     assert emb["model"]["name"] and isinstance(emb["model"]["installed"], bool)
     assert emb["model"]["folder_source"] in ("config", "user", "cache")
+    # 画面はモデルを取得しない。取得のコマンドを案内する(0.8.5 から。写せるように、そのまま打てる形)
+    assert emb["download_command"].endswith(" model download")
     assert st["busy"] is False and st["build"] is None
     assert request(ui, "GET", "/api/settings")[0] == 403
 
@@ -1259,6 +1268,7 @@ def test_without_an_index_the_page_opens_and_offers_the_folders(corpus_copy):
         assert d["folders"] == {"items": [{"path": n, "checked": True, "exists": True, "listed": True}
                                           for n in ("app", "docs", "engine")], "whole": False, "omitted": 0}
         assert d["embedding"]["index_model"] is None
+        assert d["embedding"]["download_command"].endswith(" model download")   # 索引の前でも、取得の道を出せる
         # 検索と、エディターで開くのは、まだできない
         status, body = api(server, "/api/search?q=buffer")
         assert status == 409 and body["error"]["code"] == "no_index_yet"
