@@ -1518,9 +1518,16 @@ body.is-dead .mode-why {
     padding: 8px 12px;
   }
 
-  .find {
-    order: 3;
+  /* 1 段目に作業フォルダの名前、2 段目に検索欄と設定のボタン。見た目の並びを
+     DOM の並び(Tab の順)と同じにする(order で入れ替えない) */
+  body:not(.is-settings) .ws {
     flex-basis: 100%;
+    max-width: none;
+  }
+
+  .find {
+    flex: 1 1 0;
+    min-width: 0;
     max-width: none;
   }
 
