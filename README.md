@@ -187,6 +187,15 @@ being rewritten (the automatic update at session start, or a build started
 from the page), both views show a progress strip under the header: what
 is running, the percentage and the time left.
 
+Index freshness (since 0.8.7): after the file count and build time at the
+top, the page shows how many files changed since the index was built (for
+example "索引の後に変わったファイル 3 件", or "索引の後の変更なし" when
+none did). Clicking it opens the settings view, where "更新する" (Update)
+refreshes the index. It compares only sizes and modified times, never the
+contents (the same check as the automatic update at session start). The
+count runs in the background when the page opens, and again every five
+minutes while the page is watched.
+
 Build and update the index from the page (since 0.7.4): the settings view
 has buttons for it. "更新する" (Update) rereads only the files that changed,
 "すべて作り直す" (Rebuild everything) asks once before it starts, and

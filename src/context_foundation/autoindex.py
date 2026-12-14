@@ -211,72 +211,132 @@ def running_index_build(dest: Path) -> int | None:
 
 # ---- 安い確かめ ----
 
-def check_current(cfg: Config) -> tuple[str | None, int]:
-    """索引が、今のファイルと設定に合っているか。合っていれば (None, 確かめたファイルの数)、合っていなければ
-    (理由, 確かめたファイルの数)。中身は読まない(大きさと更新日時だけ)。
+# 索引全体が今の設定に合わないわけ(code → 文)。files 表まで読めたものは、ファイルの数え上げも続けられる
+_WHOLE_COUNTABLE = ("tool_version", "config", "chunking")
+# 1 つのファイル(か source)の食い違い(kind → 文)。check_current は、最初の 1 つをこの文で返す
+_CHANGE_TEXT = {
+    "added": "増えたファイルがあります({where} など)",
+    "changed": "変わったファイルがあります({where} など)",
+    "readable": "読めなかったファイルが読めるようになりました({where} など)",
+    "unlisted_dir": "一覧できないフォルダがあります({where})",
+    "unwalkable": "source {where} を歩けません({detail})",
+    "removed": "消えたファイルがあります({where} など)",
+}
 
-    名前の決まりを通ったファイルの集まりが、索引の files 表と skipped_files 表(大きさや中身で除いたファイル)を
-    合わせたものと、パス・大きさ・更新日時まで同じなら、合っている。中身を読まないと決まらない規則(生成物・
-    バイナリ・空など)で除いたファイルも、大きさと更新日時を比べるので、変われば更新する(取りこぼさない側)。
-    読めずに除いたファイルは、開けるようになっていれば更新する。迷うもの(表が無い古い索引・置き換えられずに
-    残った索引・stat できないファイル)は、合っていないとみなす。"""
+
+def _read_known(cfg: Config) -> tuple[str | None, str | None, dict[tuple[str, str], tuple]]:
+    """索引の files 表と skipped_files 表を読む。(合わないわけの code, その文, {(source, path): (大きさ, 更新日時,
+    除いたわけ)})。合っていれば code と文は None。道具の版・設定・分割の作り方が違うときも、表は読む(数え上げに使う)。"""
     from .indexer import _pending_path, chunking_signature, config_digest
-    from .ingest import IngestStats, iter_candidates
     from .store import IndexError_, open_readonly, read_meta
 
     dest = cfg.index_path
     if not dest.is_file():
-        return "索引がありません", 0
+        return "missing", "索引がありません", {}
     if _pending_path(dest).is_file():
-        return "置き換えられなかった索引(.new)があります", 0
+        return "pending", "置き換えられなかった索引(.new)があります", {}
     known: dict[tuple[str, str], tuple] = {}
+    code = reason = None
     try:
         with closing(open_readonly(dest)) as db:
             meta = read_meta(db)
             if meta.get("tool_version") != __version__:
-                return f"道具の版が変わりました({meta.get('tool_version')} → {__version__})", 0
-            if meta.get("config_digest") != config_digest(cfg):
-                return "設定(config.toml)が変わりました", 0
-            signature = json.loads(json.dumps(chunking_signature(cfg)))
-            if meta.get("chunking") != signature:
-                return "分割の作り方が変わりました", 0
+                code, reason = "tool_version", f"道具の版が変わりました({meta.get('tool_version')} → {__version__})"
+            elif meta.get("config_digest") != config_digest(cfg):
+                code, reason = "config", "設定(config.toml)が変わりました"
+            elif meta.get("chunking") != json.loads(json.dumps(chunking_signature(cfg))):
+                code, reason = "chunking", "分割の作り方が変わりました"
             for sid, path, size, mtime_ns in db.execute("SELECT source_id, path, size, mtime_ns FROM files"):
                 known[(sid, path)] = (size, mtime_ns, "")
-            for sid, path, size, mtime_ns, reason in db.execute(
+            for sid, path, size, mtime_ns, why in db.execute(
                     "SELECT source_id, path, size, mtime_ns, reason FROM skipped_files"):
-                known[(sid, path)] = (size, mtime_ns, reason)
+                known[(sid, path)] = (size, mtime_ns, why)
     except (IndexError_, sqlite3.Error, ValueError) as e:
-        return f"索引を読めません({_short(str(e))})", 0
+        return "unreadable", f"索引を読めません({_short(str(e))})", {}
+    return code, reason, known
 
-    checked = 0
+
+def _walk_changes(cfg: Config, known: dict[tuple[str, str], tuple], checked: list[int]):
+    """名前の決まりを通ったファイルを歩き(中身は読まない)、索引との食い違いを 1 つずつ (kind, where, detail) で返す。
+    kind は _CHANGE_TEXT の鍵。known は、歩いたファイルの分を取り除く(書き換える)。checked[0] に歩いた数を足す。
+    歩けなかった source の、索引にだけあるファイルは、消えたとは数えない(分からない)。"""
+    from .ingest import IngestStats, iter_candidates
+
+    unwalked: set[str] = set()
     for src in cfg.sources:
         try:
             scan_stats = IngestStats()
             for c in iter_candidates(src, scan_stats, cfg.sources, count_excluded=False):
-                checked += 1
+                checked[0] += 1
                 got = known.pop((c.source_id, c.path), None)
                 where = f"{c.source_id}:{c.path}"
                 if got is None:
-                    return f"増えたファイルがあります({where} など)", checked
+                    yield "added", where, ""
+                    continue
                 if c.size is None and got[0] is None and got[2] == "unreadable":
                     continue                # 前も今も stat できない
                 if c.size is None or got[0] is None or (c.size, c.mtime_ns) != got[:2]:
-                    return f"変わったファイルがあります({where} など)", checked
+                    yield "changed", where, ""
+                    continue
                 if got[2] == "unreadable":
                     try:
                         with open(c.os_path, "rb"):
                             pass
                     except OSError:
                         continue
-                    return f"読めなかったファイルが読めるようになりました({where} など)", checked
+                    yield "readable", where, ""
             if scan_stats.skipped_dirs.get("unreadable_dir"):
-                return f"一覧できないフォルダがあります({src.id}:{scan_stats.dir_examples['unreadable_dir'][0]})", checked
+                yield "unlisted_dir", f"{src.id}:{scan_stats.dir_examples['unreadable_dir'][0]}", ""
         except OSError as e:          # ルートが無い(FileNotFoundError)など
-            return f"source {src.id} を歩けません({_short(str(e))})", checked
-    if known:
-        sid, path = next(iter(known))
-        return f"消えたファイルがあります({sid}:{path} など)", checked
-    return None, checked
+            unwalked.add(src.id)
+            yield "unwalkable", src.id, _short(str(e))
+    for sid, path in list(known):
+        if sid not in unwalked:
+            yield "removed", f"{sid}:{path}", ""
+
+
+def check_current(cfg: Config) -> tuple[str | None, int]:
+    """索引が、今のファイルと設定に合っているか。合っていれば (None, 確かめたファイルの数)、合っていなければ
+    (理由, 確かめたファイルの数)。中身は読まない(大きさと更新日時だけ)。最初の食い違いで止める。
+
+    名前の決まりを通ったファイルの集まりが、索引の files 表と skipped_files 表(大きさや中身で除いたファイル)を
+    合わせたものと、パス・大きさ・更新日時まで同じなら、合っている。中身を読まないと決まらない規則(生成物・
+    バイナリ・空など)で除いたファイルも、大きさと更新日時を比べるので、変われば更新する(取りこぼさない側)。
+    読めずに除いたファイルは、開けるようになっていれば更新する。迷うもの(表が無い古い索引・置き換えられずに
+    残った索引・stat できないファイル)は、合っていないとみなす。"""
+    _code, reason, known = _read_known(cfg)
+    if reason is not None:
+        return reason, 0
+    checked = [0]
+    for kind, where, detail in _walk_changes(cfg, known, checked):
+        return _CHANGE_TEXT[kind].format(where=where, detail=detail), checked[0]
+    return None, checked[0]
+
+
+CHANGE_EXAMPLES = 5
+
+
+def count_changes(cfg: Config) -> dict:
+    """索引の後に、どれだけのファイルが変わったか(0.8.7 から。画面が、検索の前に出す)。check_current と同じ
+    比べ方で、止めずに最後まで数える。中身は読まない。
+    {"whole": 索引全体が合わないわけの code | None, "reason": その文 | None,
+     "changed": 変わった数(読めるようになったものを含む), "added": 増えた数, "removed": 消えた数,
+     "problems": 歩けなかった source と一覧できないフォルダの数, "checked": 歩いたファイルの数,
+     "examples": [{"kind", "where"}](CHANGE_EXAMPLES 個まで)}。
+    索引を読めないとき(whole が missing・pending・unreadable)は、数えない(数はどれも 0)。"""
+    code, reason, known = _read_known(cfg)
+    out = {"whole": code, "reason": reason, "changed": 0, "added": 0, "removed": 0, "problems": 0, "checked": 0,
+           "examples": []}
+    if code is not None and code not in _WHOLE_COUNTABLE:
+        return out
+    checked = [0]
+    for kind, where, _detail in _walk_changes(cfg, known, checked):
+        key = {"readable": "changed", "unlisted_dir": "problems", "unwalkable": "problems"}.get(kind, kind)
+        out[key] += 1
+        if len(out["examples"]) < CHANGE_EXAMPLES:
+            out["examples"].append({"kind": kind, "where": where})
+    out["checked"] = checked[0]
+    return out
 
 
 # ---- 状態 ----
