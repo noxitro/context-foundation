@@ -8,7 +8,6 @@
   const TEXT = DICT[LANG];
   const NF = new Intl.NumberFormat(LANG === "ja" ? "ja-JP" : "en-US");
   const MODES = ["hybrid", "keyword", "semantic"];
-  const PALETTE = 8;            // 枠の色の数(app.css の .c0〜.c7)
   const POLL_MS = 2000;
   const WATCH_MS = 5000;        // 何も走っていない間、索引の書き直しが始まったかを見に行く間隔
   const DONE_MS = 8000;         // 終わった知らせを、進み具合の帯に出しておく時間
@@ -20,8 +19,6 @@
   const NARROW = "(max-width: 1023.98px)";
   const RECENT_KEY = "cf.recent";
   const RECENT_MAX = 8;
-  const EXCERPT_LINES = 4;
-  const LC_FULL = 80;                       // 行数の棒が一杯になる行数
 
   const S = {
     token: "",
@@ -30,7 +27,6 @@
     modePicked: false,          // 利用者が方法を選んだ(選ぶまでは、使えるようになったら既定に戻す)
     sourceIds: [],
     active: new Set(),
-    colour: new Map(),
     q: "",
     topK: 20,
     resp: null,
@@ -72,6 +68,7 @@
     wide: true,
     flashTimer: 0,
     toldUnavailable: null,      // 意味の検索が使えず keyword で引いたと知らせた結果(知らせるのは 1 度だけ)
+    open: new Set(),            // 設定の表示で開いている「詳しく」の折りたたみ(描き直しても開いたままにする)
   };
 
   // ---- 言葉
@@ -141,6 +138,11 @@
     power: ["M12 3.5v8", "M6.6 6.9a7.6 7.6 0 1 0 10.8 0"],
     check: ["M5 12.5l4.5 4.5L19 7.5"],
     error: ["M12 3.5a8.5 8.5 0 1 1 0 17a8.5 8.5 0 1 1 0-17z", "M12 7.5v5.5", "M12 16.2v.1"],
+    search: ["M10.5 4a6.5 6.5 0 1 1 0 13a6.5 6.5 0 1 1 0-13z", "M15.5 15.5 20 20"],
+    settings: ["M4 7h9", "M17 7h3", "M15 5a2 2 0 1 1 0 4a2 2 0 1 1 0-4z", "M4 17h3", "M11 17h9",
+      "M9 15a2 2 0 1 1 0 4a2 2 0 1 1 0-4z"],
+    back: ["M19 12H5", "M11 6l-6 6 6 6"],
+    chevron: ["M7 10l5 5 5-5"],
   };
 
   function icon(name) {
@@ -164,7 +166,7 @@
   }
 
   function isTextField(n) {
-    return !!n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.isContentEditable);
+    return !!n && (n.tagName === "INPUT" || n.tagName === "TEXTAREA" || n.tagName === "SELECT" || n.isContentEditable);
   }
 
   // focus が描き直しで消えた(body に落ちた)か
@@ -195,7 +197,7 @@
     if (!key && lost && focusLost() && Date.now() - lost.at < LOST_FOCUS_MS) key = lost.key;
     draw();
     if (!key || !focusLost()) return;
-    const again = Array.from(box.querySelectorAll("button, input, [tabindex]"))
+    const again = Array.from(box.querySelectorAll("button, input, select, summary, [tabindex]"))
       .find((n) => focusKey(n) === key && !n.disabled);
     if (again) again.focus({ preventScroll: true });
     else lostFocus.set(box, { key, at: lost && lost.key === key ? lost.at : Date.now() });
@@ -384,7 +386,7 @@
   // 最初の状態を読んだところで: 索引がまだ無ければ、作るところ(設定の表示)から始める。URL の質問で検索する
   function startFromHash() {
     const none = !!(S.status && S.status.no_index);
-    if (none && S.view === "search") setView("settings", { silent: true });
+    if (none && S.view === "search") setView("settings", { silent: true, focus: focusLost() || document.activeElement === $("q") });
     const q = hashQuery();
     applyHashMode();
     applyHashSources();
@@ -536,19 +538,12 @@
     const same = ids.length === S.sourceIds.length && ids.every((id, i) => id === S.sourceIds[i]);
     if (same) return;
     S.sourceIds = ids;
-    S.colour.clear();
-    ids.forEach((id, i) => S.colour.set(id, i % PALETTE));
     const kept = ids.filter((id) => S.active.has(id));
     S.active = new Set(kept.length ? kept : ids);
     renderFilter();
   }
 
-  function colourClass(source) {
-    if (!S.colour.has(source)) S.colour.set(source, S.colour.size % PALETTE);
-    return "c" + S.colour.get(source);
-  }
-
-  // ---- 帯(名前・作業フォルダ・索引の状態)
+  // ---- 上の段(作業フォルダの名前・検索欄)と、結果の上の 1 行(件数・索引の古さ・意味の検索の状態)
 
   function renderBand() {
     const st = S.status;
@@ -556,59 +551,37 @@
     const ws = $("ws");
     ws.textContent = st.workspace.name;
     ws.title = st.workspace.path;
-    const idx = st.index || {};
     const none = !!st.no_index;
+    // 結果の上の行には、知らせることがあるときだけ出す(索引の事実そのものは、設定の表示に出す)
     const facts = $("facts");
-    if (none) {
-      const redo = isBare(st) && st.setup && st.setup.reason === "requested";
-      facts.textContent = t(redo ? "noRuntimeRedo" : (isBare(st) ? "noRuntimeFacts" : "noIndexFacts"));
-    } else {
-      fill(facts, "facts", {
-        files: idx.files || 0,
-        passages: idx.passages || 0,
-        built: el("span", "num", formatTime(idx.created_at)),
-      });
-    }
-    if (idx.snapshot) facts.append(document.createTextNode(t("factsSnapshot")));
+    facts.replaceChildren();
+    if (!none && st.index && st.index.snapshot) facts.append(el("span", "fresh is-quiet", t("factsSnapshotShort")));
     renderFresh(facts, st);
     // 索引が無い間は、検索欄を使えない(空の状態が、設定の表示へ案内する)
     $("q").disabled = none || !!S.dead;
     $("go").disabled = none || !!S.dead;
-    $("modes").parentElement.hidden = none;
+    $("mode").hidden = none;
+    // 意味の検索は、使えないときと読み込み中だけ知らせる(使えるときは、何も出さない)
     const emb = $("emb");
-    emb.hidden = none && !S.dead;
     emb.replaceChildren();
+    const state = st.embedding.state;
+    emb.hidden = !S.dead && (none || state === "ready");
     if (S.dead) {
       emb.className = "emb is-closed";
       emb.append(icon("power"), el("span", null, t("embClosed")));
-    } else {
-      const state = st.embedding.state;
+    } else if (state !== "ready") {
       emb.className = "emb is-" + state;
-      emb.append(el("span", "emb-k", t("embLabel")), el("b", null, t("emb_" + state)));
+      emb.append(el("span", null, t("embLabel") + t("emb_" + state)));
       emb.title = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
     }
     renderProg();
   }
 
-  // 索引の古さ(索引の後に変わったファイルの数)。サーバーが裏で数えた結果を、索引の事実の後ろに出す。
-  // 変わったものがあれば、押すと設定の表示(「更新する」がある)へ移る。書き直している間は出さない(進み具合の帯が出る)
-  function renderFresh(facts, st) {
-    const f = st.freshness;
-    if (!f || st.no_index || S.dead || runOf(st) || f.state === "snapshot") return;
-    const sep = () => facts.append(document.createTextNode(t("factsSep")));
-    if (f.state === "checking" || f.state === "failed") {
-      sep();
-      const n = el("span", "fresh is-quiet", t(f.state === "checking" ? "freshChecking" : "freshFailed"));
-      if (f.state === "failed" && LANG === "ja" && f.message) n.title = String(f.message);
-      facts.append(n);
-      return;
-    }
+  // 索引の古さの知らせ。{ text, lines(詳しい説明の行) }。知らせることが無ければ null
+  function freshNote(st) {
+    const f = st && st.freshness;
+    if (!f || st.no_index || f.state === "snapshot" || f.state === "checking" || f.state === "failed") return null;
     const changed = (f.changed || 0) + (f.added || 0) + (f.removed || 0);
-    const at = formatTime(f.checked_at);
-    const counts = t("freshDetail", {
-      changed: NF.format(f.changed || 0), added: NF.format(f.added || 0), removed: NF.format(f.removed || 0),
-    });
-    const checked = t("freshAt", { at, n: NF.format(f.checked || 0) });
     let text = "";
     if (f.whole && f.whole !== "tool_version" && f.whole !== "config" && f.whole !== "chunking") {
       text = t("freshWhole_other");
@@ -619,22 +592,30 @@
     } else if (f.problems) {
       text = t("freshProblems", { n: NF.format(f.problems) });
     }
-    sep();
-    if (!text) {
-      const n = el("span", "fresh is-quiet", t("freshOk"));
-      n.title = checked;
-      facts.append(n);
-      return;
-    }
-    const b = button("fresh is-stale", "");
-    b.append(icon("stale"), el("span", null, text));
+    if (!text) return null;
     const lines = [];
     if (f.whole && LANG === "ja" && f.reason) lines.push(String(f.reason));
-    if (changed) lines.push(counts);
+    if (changed) {
+      lines.push(t("freshDetail", {
+        changed: NF.format(f.changed || 0), added: NF.format(f.added || 0), removed: NF.format(f.removed || 0),
+      }));
+    }
     if (f.problems && (changed || f.whole)) lines.push(t("freshProblems", { n: NF.format(f.problems) }));
-    lines.push(checked, t("freshHint"));
+    lines.push(t("freshAt", { at: formatTime(f.checked_at), n: NF.format(f.checked || 0) }));
+    return { text, lines };
+  }
+
+  // 索引の古さ(索引の後に変わったファイルの数)。変わったものがあるときだけ、結果の上の行に出す。押すと設定の表示
+  // (「更新する」がある)へ移る。書き直している間は出さない(進み具合の帯が出る)
+  function renderFresh(facts, st) {
+    if (S.dead || runOf(st)) return;
+    const n = freshNote(st);
+    if (!n) return;
+    const b = button("fresh is-stale", "");
+    b.append(icon("stale"), el("span", null, n.text));
+    const lines = n.lines.concat([t("freshHint")]);
     b.title = lines.join("\n");
-    b.setAttribute("aria-label", [text].concat(lines).join(". "));
+    b.setAttribute("aria-label", [n.text].concat(lines).join(". "));
     b.addEventListener("click", () => setView("settings", { focus: true }));
     facts.append(b);
   }
@@ -700,9 +681,11 @@
     document.body.classList.toggle("is-settings", settings);
     $("bar").hidden = settings;
     $("work").hidden = settings;
-    $("foot").hidden = settings;
+    $("find").hidden = settings;
     $("setv").hidden = !settings;
-    for (const b of $("views").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.view === S.view));
+    $("set-title").hidden = !settings;
+    // 検索の表示では右上の「設定」、設定の表示では左上の「戻る」だけを出す
+    for (const b of document.querySelectorAll(".view-b")) b.hidden = b.dataset.view === S.view;
     document.title = t(settings ? "titleSettings" : "title");
     if (!o.silent) writeHash();
     if (settings) {
@@ -712,7 +695,10 @@
       if (!S.dead && (S.status || S.statusErr)) loadSettings();
       if (o.focus) $("setv").focus({ preventScroll: true });
     } else if (o.focus) {
-      focusQuery();
+      // 閉じた状態では検索欄は押せないので、「もう一度つなぐ」へ
+      const retry = S.dead ? $("notes").querySelector('[data-act="retry"]') : null;
+      if (retry) retry.focus();
+      else focusQuery();
     }
     schedulePoll();
   }
@@ -781,20 +767,50 @@
     return r;
   }
 
-  function section(id, titleKey) {
+  function section(id, titleKey, leadKey) {
     const s = el("section", "set");
     const h = el("h2", "set-h", t(titleKey));
     h.id = "set-h-" + id;
     s.setAttribute("aria-labelledby", h.id);
     s.append(h);
+    if (leadKey) s.append(el("p", "set-lead", t(leadKey)));
     return s;
   }
 
+  // 「詳しく」の折りたたみ。開いたかどうかは S.open に覚える(2 秒ごとに描き直しても、閉じない)
+  function moreBox(key, labelKey, rows, extra) {
+    const d = el("details", "more");
+    d.dataset.key = key;
+    d.open = S.open.has(key);
+    const sum = el("summary", "more-s");
+    sum.dataset.k = "more-" + key;
+    sum.append(icon("chevron"), el("span", null, t(labelKey)));
+    const dl = el("dl", "led");
+    for (const r of rows) {
+      if (r) dl.append(r);
+    }
+    d.append(sum, dl);
+    if (extra) d.append(extra);
+    d.addEventListener("toggle", () => {
+      if (d.open) S.open.add(key);
+      else S.open.delete(key);
+    });
+    return d;
+  }
+
   // 「いま」の行: 書き直しているものと、そのわけ(走っている間、2 秒おきに描き直すのは、この行だけ)
+  // 「状態」の行。走っていなければ、索引があれば「使えます」、無ければ「まだありません」
   function setNowNodes() {
     const run = S.dead ? null : runOf(S.status);
-    if (!run) return [el("p", null, t("setStateIdle"))];
-    const out = [el("p", "led-strong", t("prog_" + run.kind))];
+    if (!run) {
+      const has = !!(S.status && !S.status.no_index);
+      const p = el("p");
+      p.append(stateDot(has ? (freshNote(S.status) ? "wait" : "ok") : "off"),
+        el("span", null, t(has ? "setStateIdle" : "setStateNone")));
+      return [p];
+    }
+    const out = [el("p", "led-strong")];
+    out[0].append(stateDot("run"), el("span", null, t("prog_" + run.kind)));
     const phase = phaseText(run.progress);
     if (phase) out.push(el("p", "led-sub", phase));
     if (run.reason && LANG === "ja") out.push(el("p", "led-sub", t("setWhy", { reason: run.reason })));
@@ -802,9 +818,17 @@
   }
 
   // 「いま」と「自動の更新」の行は、状態(/api/status)から描く(設定の中身を読み直さなくても、今の様子になる)
+  // 索引がある画面の「状態」の行: いまの書き直しと、索引の後に変わったファイル
+  function indexNowNodes() {
+    const out = setNowNodes();
+    const fresh = S.dead || runOf(S.status) ? null : freshNote(S.status);
+    if (fresh) out.push(flagLine("warn", "stale", fresh.text));
+    return out;
+  }
+
   function renderSetNow() {
     const now = $("set-now");
-    if (now) now.replaceChildren(...setNowNodes());
+    if (now) now.replaceChildren(...(S.status && !S.status.no_index ? indexNowNodes() : setNowNodes()));
     const auto = $("set-auto");
     if (auto) auto.replaceChildren(...autoNodes(liveAuto()));
     const su = $("setup-now");
@@ -834,38 +858,47 @@
   }
 
   function indexSection(d) {
-    const s = section("index", "setIndexH");
+    const s = section("index", "setIndexH", "setIndexLead");
     const idx = d.index || {};
     const st = S.status;
     const dl = el("dl", "led");
-    const now = ledRow("setState", setNowNodes());
+    const now = ledRow("setState", indexNowNodes());
     now.lastChild.id = "set-now";
-    const auto = ledRow("setAuto", autoNodes(liveAuto()));
-    auto.lastChild.id = "set-auto";
     const ver = idx.tool_version || t("unknown");
     const old = !!(st && idx.tool_version && idx.tool_version !== st.version);
     dl.append(
       now,
       ledRow("setBuilt", [
-        para("num", formatTime(idx.created_at)),
-        old ? flagLine("warn", "stale", t("setToolVersionOld", { v: ver, now: st.version }))
-          : para("led-sub", t("setToolVersion", { v: ver })),
+        fill(el("p"), "setBuiltLine", {
+          when: el("span", "num", formatTime(idx.created_at)),
+          files: idx.files || 0,
+          passages: idx.passages || 0,
+        }),
+        old ? flagLine("warn", "stale", t("setToolVersionOld", { v: ver, now: st.version })) : null,
+        idx.snapshot ? flagLine("warn", "info", t("setSnapshot")) : null,
       ]),
+    );
+    // 前の索引づくりがうまく終わらなかったときは、畳まずに出す
+    const job = S.status ? S.status.job : null;
+    const last = lastJobRow();
+    const failed = !!(job && last && job.result !== "ok");
+    if (last && failed) dl.append(last);
+    const auto = ledRow("setAuto", autoNodes(liveAuto()));
+    auto.lastChild.id = "set-auto";
+    s.append(dl, indexActs(d), moreBox("index", "setMore", [
       ledRow("setContents", [
         fill(el("p"), "setContentsLine", {
           files: idx.files || 0,
           passages: idx.passages || 0,
           size: el("span", "num", sizeText(idx.bytes)),
         }),
-        idx.snapshot ? flagLine("warn", "info", t("setSnapshot")) : null,
       ]),
       auto,
+      ledRow("setVersion", [para(null, ver)]),
       ledRow("setPlace", [para("led-path", idx.path || "")]),
       ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),
-    );
-    const last = lastJobRow();
-    if (last) dl.append(last);
-    s.append(dl, indexActs(d));
+      last && !failed ? last : null,
+    ]));
     return s;
   }
 
@@ -936,9 +969,10 @@
           actButton("idx-cancel", "actCancel")),
       );
     } else {
+      const stale = !!freshNote(S.status);
       wrap.append(
         actsRow(
-          actButton("idx-update", "actUpdate", { disabled: off }),
+          actButton("idx-update", "actUpdate", { primary: stale, disabled: off }),
           actButton("idx-rebuild", "actRebuild", { disabled: off }),
           run && run.here ? actButton("idx-stop", "actStop", { disabled: !!S.sending }) : null,
         ),
@@ -1222,14 +1256,13 @@
 
   // 索引がまだ無いときの面: フォルダを選んで、索引を作る
   function createSection(d) {
-    const s = section("create", "setCreateH");
+    const s = section("create", "setCreateH", "setCreateLead");
     const run = S.dead ? null : runOf(S.status);
     const off = !!run || !!S.sending || !!S.dead;
-    s.append(el("p", "set-lead", t("setCreateLead")));
     const dl = el("dl", "led");
     const now = ledRow("setState", setNowNodes());
     now.lastChild.id = "set-now";
-    dl.append(now, ledRow("setPlace", [para("led-path", d.index_place || "")]));
+    dl.append(now);
     const last = lastJobRow();
     if (last) dl.append(last);
     s.append(dl);
@@ -1257,12 +1290,12 @@
       ),
       hintLine("setCreateNote", run),
     );
-    s.append(body);
+    s.append(body, moreBox("create", "setMore", [ledRow("setPlace", [para("led-path", d.index_place || "")])]));
     return s;
   }
 
   function sourcesSection(d) {
-    const s = section("sources", "setSourcesH");
+    const s = section("sources", "setSourcesH", "setSourcesLead");
     const ed = S.edit && S.edit.mode === "folders" ? S.edit : null;
     const run = S.dead ? null : runOf(S.status);
     const off = !!run || !!S.sending || !!S.dead;
@@ -1300,10 +1333,10 @@
       const tr = el("tr");
       const name = el("th", "src");
       name.scope = "row";
-      const line = el("div", "src-name " + colourClass(src.id));
+      const line = el("div", "src-name");
       const label = el("span", "src-id", src.id);
       label.setAttribute("translate", "no");
-      line.append(el("span", "sw"), label);
+      line.append(label);
       // 場所は、作業フォルダからの相対(外にあるフォルダは絶対パス)。名前と同じなら、くり返さない
       const place = src.folder || src.root || "";
       name.append(line);
@@ -1325,17 +1358,27 @@
     return s;
   }
 
+  function stateDot(kind) {
+    const n = el("span", "dot is-" + kind);
+    n.setAttribute("aria-hidden", "true");
+    return n;
+  }
+
   function modelSection(d) {
-    const s = section("model", "setModelH");
+    const s = section("model", "setModelH", "setModelLead");
     const e = d.embedding || {};
     const st = S.status;
     const dl = el("dl", "led");
     if (st && !st.no_index) {
       const state = st.embedding.state;
       const why = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
-      dl.append(ledRow("setSemantic", [el("p", "led-strong", t("emb_" + state)), why ? para("led-sub", why) : null]));
+      const line = el("p", "led-strong");
+      line.append(stateDot(state === "ready" ? "ok" : state === "loading" ? "wait" : "off"),
+        el("span", null, t("emb_" + state)));
+      dl.append(ledRow("setSemantic", [line, why ? para("led-sub", why) : null]));
     }
     const m = e.model;
+    const details = [];
     if (!e.enabled) {
       dl.append(ledRow("setModel", [t("setEmbOff")]));
     } else if (!m || m.error) {
@@ -1348,34 +1391,40 @@
       dl.append(
         ledRow("setModel", [
           para("led-mono", m.name),
-          para("led-sub", t("setModelMeta", {
-            rev: m.revision || t("unknown"),
-            license: m.license || t("unknown"),
-            dim: m.dim ? NF.format(m.dim) : t("unknown"),
-          })),
-        ]),
-        ledRow("setModelFiles", [m.installed ? t("setModelHere") : flagLine("warn", "stale", t("setModelAway"))]),
-        ledRow("setModelFolder", [
-          para("led-path", m.folder || ""),
-          hasText(folderKey) ? para("led-sub", t(folderKey)) : null,
+          m.installed ? null : flagLine("warn", "stale", t("setModelAway")),
         ]),
         ledRow("setCompute", [
           e.provider ? t("setComputeGpu", { provider: providerName(e.provider) })
             : t(e.device === "cpu" ? "setComputeCpuForced" : "setComputeCpu"),
         ]),
       );
+      details.push(
+        ledRow("setModelInfo", [t("setModelMeta", {
+          rev: m.revision || t("unknown"),
+          license: m.license || t("unknown"),
+          dim: m.dim ? NF.format(m.dim) : t("unknown"),
+        })]),
+        ledRow("setModelFolder", [
+          para("led-path", m.folder || ""),
+          hasText(folderKey) ? para("led-sub", t(folderKey)) : null,
+        ]),
+      );
     }
     const differs = !!(e.enabled && m && m.name && e.index_model && e.index_model !== m.name);
     if (!d.no_index) {
-      dl.append(ledRow("setIndexModel", [
+      const row = ledRow("setIndexModel", [
         e.index_model ? para("led-mono", e.index_model) : t("setIndexModelNone"),
         differs ? flagLine("warn", "stale", t("setIndexModelDiffers")) : null,
-      ]));
+      ]);
+      // 索引を作ったモデルと今のモデルが違うときだけ、畳まずに出す
+      if (differs) dl.append(row);
+      else details.push(row);
     }
     s.append(dl);
     if (e.enabled && m && !m.error && !m.installed) s.append(modelGetBox(d, m));
     const acts = modelActs(d);
     if (acts) s.append(acts);
+    if (details.length) s.append(moreBox("model", "setMore", details));
     return s;
   }
 
@@ -1675,26 +1724,35 @@
   }
 
   // 用意が済んでいる画面: 今の様子と、CPU 用・GPU 用の入れ替え
+  // 用意が済んでいる画面: 状態の 1 行だけを出し、パッケージ・置き場・CPU 用と GPU 用の入れ替えは「詳しく」に畳む
   function setupSection(d) {
     const su = liveSetup(d);
     if (!su) return null;
     const s = section("setup", "setSetupH");
     const dl = el("dl", "led");
-    dl.append(
-      ledRow("setState", [su.python ? t("setupReadyPy", { py: su.python }) : t("setupReady")]),
-      ledRow("setupPackage", [t(su.gpu ? "setupPkgGpu" : "setupPkgCpu")]),
-      ledRow("setupHome", [para("led-path", su.home || "")]),
-    );
+    const ready = el("p");
+    ready.append(stateDot("ok"), el("span", null, su.python ? t("setupReadyPy", { py: su.python }) : t("setupReady")));
+    dl.append(ledRow("setState", [ready]));
     const last = lastSetupRow(su);
     if (last) dl.append(last);
     s.append(dl);
+    const rows = [
+      ledRow("setupPackage", [t(su.gpu ? "setupPkgGpu" : "setupPkgCpu")]),
+      ledRow("setupHome", [para("led-path", su.home || "")]),
+    ];
     if (!su.managed) {
-      s.append(el("p", "set-foot", t(su.kind === "local_venv" ? "setupKind_local_venv" : "setupKind_custom")));
+      s.append(moreBox("setup", "setMore", rows,
+        el("p", "set-foot", t(su.kind === "local_venv" ? "setupKind_local_venv" : "setupKind_custom"))));
       return s;
     }
-    if (!su.gpu_supported) return s;
+    if (!su.gpu_supported) {
+      s.append(moreBox("setup", "setMore", rows));
+      return s;
+    }
     const run = S.dead ? null : runOf(S.status);
     const off = !!run || !!S.sending || !!S.dead;
+    // 入れ替えを確かめている間と、誤りがあるときは、開いておく
+    if (S.ask === "swap" || S.setup.err) S.open.add("setup");
     const wrap = el("div", "set-do");
     if (S.ask === "swap" && !run) {
       wrap.append(
@@ -1709,7 +1767,7 @@
       );
     }
     if (S.setup.err) wrap.append(flagLine("err", "error", S.setup.err));
-    s.append(wrap);
+    s.append(moreBox("setup", "setMore", rows, wrap));
     return s;
   }
 
@@ -1746,10 +1804,8 @@
     }
   }
 
-  // ---- はじめの手順(用意か索引がまだの状態で開いたとき)。手順の全体と、いまどこかを、設定の表示の頭に出す。
-  // 索引ができた後は、検索に移るまで「検索する」を今の手順として出す
-
-  const STEP_STATE = { done: "guideDone", now: "guideNow", run: "guideRun", next: "guideNext", optional: "guideOptional" };
+  // ---- はじめの案内(用意か索引がまだの状態で開いたとき)。いま何をするかを 1 枠で出す(手順の一覧は出さない)。
+  // 索引ができた後は、検索に移るまで「検索を始める」を出す
 
   function guideAt(d) {
     if (d.runtime === false) return "setup";
@@ -1769,41 +1825,16 @@
     const su = liveSetup(d);
     const setupRun = !!(su && su.job && su.job.state === "running") || !!(run && run.kind === "setup");
     const buildRun = !!(run && run.kind === "build");
-    const steps = [
-      ["guideS1", "guideS1Sub", at === "setup" ? (setupRun ? "run" : "now") : "done"],
-      ["guideS2", "guideS2Sub", at === "setup" ? "next" : (at === "index" ? (buildRun ? "run" : "now") : "done")],
-      ["guideS3", "guideS3Sub", at !== "setup" && modelReady(d) ? "done" : "optional"],
-      ["guideS4", "guideS4Sub", at === "done" ? "now" : "next"],
-    ];
-    const s = section("guide", "guideH");
-    s.classList.add("guide");
     let lead = "guideLeadDone";
     if (at === "setup") lead = setupRun ? "guideLeadSetupRun" : "guideLeadSetup";
     else if (at === "index") lead = buildRun ? "guideLeadIndexRun" : "guideLeadIndex";
-    s.append(el("p", "set-lead", t(lead)));
-    const ol = el("ol", "gsteps");
-    ol.setAttribute("aria-label", t("guideStepsLabel"));
-    steps.forEach(([name, sub, state], i) => {
-      const li = el("li", "gs is-" + state);
-      if (state === "now" || state === "run") li.setAttribute("aria-current", "step");
-      const mark = el("span", "gs-mark");
-      mark.setAttribute("aria-hidden", "true");
-      if (state === "done") mark.append(icon("check"));
-      else mark.textContent = String(i + 1);
-      const body = el("span", "gs-body");
-      const top = el("span", "gs-top");
-      top.append(el("span", "gs-name", t(name)), el("span", "gs-state", t(STEP_STATE[state])));
-      body.append(top, el("span", "gs-sub", t(sub)));
-      li.append(mark, body);
-      ol.append(li);
-    });
-    s.append(ol);
-    if (at === "done") {
-      const go = el("div", "set-do");
-      go.append(actsRow(actButton("to-search", "guideGo", { primary: true, big: true })));
-      if (!modelReady(d)) go.append(el("p", "set-hint", t("guideLeadDoneNoModel")));
-      s.append(go);
-    }
+    const s = el("section", "guide is-" + at);
+    s.setAttribute("aria-label", t("guideH"));
+    const body = el("div", "guide-b");
+    body.append(el("p", "guide-h", t(at === "done" ? "guideDoneH" : "guideH")), el("p", "guide-t", t(lead)));
+    if (at === "done" && !modelReady(d)) body.append(el("p", "guide-t", t("guideLeadDoneNoModel")));
+    s.append(body);
+    if (at === "done") s.append(actButton("to-search", "guideGo", { primary: true }));
     return s;
   }
 
@@ -1862,6 +1893,11 @@
   }
 
   function drawSettings(box) {
+    // 押した直後の開閉(toggle の知らせはまだ来ていない)も、描き直す前に覚える
+    for (const d of box.querySelectorAll("details.more[data-key]")) {
+      if (d.open) S.open.add(d.dataset.key);
+      else S.open.delete(d.dataset.key);
+    }
     const inner = el("div", "setv-in");
     box.replaceChildren(inner);
     if (S.dead) inner.append(closedPanel());
@@ -1880,21 +1916,18 @@
       inner.append(only);
       return;
     }
-    const left = el("div", "set-col");
-    const right = el("div", "set-col");
+    const col = el("div", "set-col");
     if (d.no_index) {
       if (!d.preset && !(S.edit && S.edit.mode === "create")) startEdit("create", d);
-      left.append(createSection(d));
+      col.append(createSection(d));
     } else {
       if (S.edit && S.edit.mode === "create") S.edit = null;
-      left.append(indexSection(d), sourcesSection(d));
+      col.append(indexSection(d), sourcesSection(d));
     }
-    right.append(modelSection(d));
+    col.append(modelSection(d));
     const setup = setupSection(d);
-    if (setup) right.append(setup);
-    const grid = el("div", "set-grid");
-    grid.append(left, right);
-    inner.append(grid);
+    if (setup) col.append(setup);
+    inner.append(col);
   }
 
   function formatTime(iso) {
@@ -1910,43 +1943,45 @@
 
   // ---- 方法の切り替え
 
+  // 方法の呼び名(画面に出す名前)。API と URL では hybrid などの名前のまま
+  function modeName(m) {
+    return hasText("modeName_" + m) ? t("modeName_" + m) : String(m);
+  }
+
   function renderModes() {
-    const box = $("modes");
+    const box = $("mode");
     const st = S.status;
     const usable = st ? st.modes : MODES;       // 状態を読む前は、どれも使えないとは書かない
-    // ボタンは初めの 1 回だけ作り、あとは属性だけを替える(読み込み中は 2 秒ごとに呼ばれる。作り直すと、
-    // 押そうとしていたボタンから focus が外れる)
-    if (box.childElementCount !== MODES.length) {
+    // 選択肢は初めの 1 回だけ作り、あとは属性だけを替える(読み込み中は 2 秒ごとに呼ばれる。作り直すと、
+    // 開いていた選択肢が閉じる)
+    if (box.options.length !== MODES.length) {
       box.replaceChildren();
       for (const m of MODES) {
-        const b = button("seg-b", m);
-        b.dataset.mode = m;
-        b.translate = false;
-        b.title = t("modeTip_" + m);
-        box.append(b);
+        const o = el("option", null, modeName(m));
+        o.value = m;
+        o.title = t("modeTip_" + m);
+        box.append(o);
       }
     }
-    for (const b of box.children) {
-      const m = b.dataset.mode;
-      b.setAttribute("aria-pressed", String(m === S.mode));
-      if (usable.includes(m)) {
-        b.removeAttribute("aria-disabled");
-        b.removeAttribute("aria-describedby");
-      } else {
-        b.setAttribute("aria-disabled", "true");
-        b.setAttribute("aria-describedby", "mode-why");
-      }
-      b.disabled = !!S.dead;
+    // 値は、違うときだけ書く(開いている選択肢の、キーボードの位置を戻さない)
+    for (const o of box.options) {
+      const off = !usable.includes(o.value);
+      if (o.disabled !== off) o.disabled = off;
     }
+    if (box.value !== S.mode) box.value = S.mode;
+    box.title = t("modeTip_" + S.mode);
+    box.disabled = !!S.dead;
     const why = $("mode-why");
     const off = MODES.filter((m) => !usable.includes(m));
     if (st && off.length) {
+      box.setAttribute("aria-describedby", "mode-why");
       why.hidden = false;
       const state = st.embedding.state;
-      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.join(t("listSep")) });
+      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.map(modeName).join(t("listSep")) });
       if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
       why.textContent = text;
     } else {
+      box.removeAttribute("aria-describedby");
       why.hidden = true;
       why.textContent = "";
     }
@@ -1956,46 +1991,51 @@
   function pickMode(m, focusAfter) {
     const usable = S.status ? S.status.modes : ["keyword"];
     if (!usable.includes(m)) {
-      announce($("mode-why").textContent || t("modeWhyUnavailable", { modes: m }));
+      announce($("mode-why").textContent || t("modeWhyUnavailable", { modes: modeName(m) }));
+      renderModes();
       return;
     }
     if (m === S.mode && S.modePicked) return;
     S.mode = m;
     S.modePicked = true;
     renderModes();
-    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+    const q = S.pendingQ || S.q;
+    if (q) search(q, { keepSel: false, focusAfter: !!focusAfter });
   }
 
-  // ---- フォルダの絞り込み(枠の色の凡例を兼ねる)
+  // ---- フォルダの絞り込み(結果の上の行の右端の、開いて選ぶ一覧。フォルダが 2 つ以上のときだけ)
 
   function renderFilter() {
     const box = $("filter");
-    box.replaceChildren(el("span", "filter-k", t("filterLabel")));
+    const wrap = $("filter-d");
     const sources = (S.status && S.status.index && S.status.index.sources) || [];
-    const single = sources.length < 2;
-    for (const s of sources) {
-      const on = S.active.has(s.id);
-      // フォルダが 1 つのときは、札の色はパスの頭の段を表す(swatchOf)。凡例に色の見本を付けると、同じ色が別のものを指すので付けない
-      const item = single ? el("span", "filt is-legend") : button("filt " + colourClass(s.id));
-      const name = el("span", "filt-n", s.id);
-      name.translate = false;
-      if (!single) item.append(el("span", "sw"));
-      item.append(name, el("span", "filt-c num", NF.format(s.files || 0)));
-      item.title = t("filterTip", { folder: s.folder || s.root || s.id, files: NF.format(s.files || 0) });
-      if (!single) {
+    wrap.hidden = sources.length < 2 || !!(S.status && S.status.no_index);
+    const sum = $("filter-s");
+    const label = S.active.size >= sources.length ? t("filterSumAll")
+      : (S.active.size === 1 ? Array.from(S.active)[0] : t("filterSumSome", { n: NF.format(S.active.size) }));
+    sum.replaceChildren(el("span", "filter-v", label), icon("chevron"));
+    sum.setAttribute("aria-label", t("filterLabel") + ": " + label);
+    keepFocus(box, () => {
+      box.replaceChildren();
+      for (const s of sources) {
+        const on = S.active.has(s.id);
+        const item = button("filt");
+        const name = el("span", "filt-n", s.id);
+        name.translate = false;
+        item.append(icon("check"), name, el("span", "filt-c num", NF.format(s.files || 0)));
+        item.title = t("filterTip", { folder: s.folder || s.root || s.id, files: NF.format(s.files || 0) });
         item.dataset.source = s.id;
         item.setAttribute("aria-pressed", String(on));
-        item.prepend(icon("check"));
         if (S.dead) item.disabled = true;
+        box.append(item);
       }
-      box.append(item);
-    }
-    if (!single && S.active.size < sources.length) {
-      const all = button("filt-all", t("filterAll"));
-      all.dataset.all = "1";
-      if (S.dead) all.disabled = true;
-      box.append(all);
-    }
+      if (S.active.size < sources.length) {
+        const all = button("filt-all", t("filterAll"));
+        all.dataset.all = "1";
+        if (S.dead) all.disabled = true;
+        box.append(all);
+      }
+    });
   }
 
   function toggleSource(id) {
@@ -2022,11 +2062,13 @@
   function afterFilter(focusId, focusAfter) {
     renderFilter();
     if (focusId) {
-      const again = $("filter").querySelector('[data-source="' + CSS.escape(focusId) + '"]');
+      const again = $("filter").querySelector('[data-source="' + CSS.escape(focusId) + '"]')
+        || $("filter").querySelector("button");
       if (again) again.focus();
     }
     announce(t("filterNow", { list: Array.from(S.active).join(", ") }));
-    if (S.q) search(S.q, { keepSel: false, focusAfter: !!focusAfter });
+    const q = S.pendingQ || S.q;
+    if (q) search(q, { keepSel: false, focusAfter: !!focusAfter });
   }
 
   function filtered() {
@@ -2056,6 +2098,8 @@
     const params = new URLSearchParams({ q, mode: S.mode, top_k: String(topK) });
     if (filtered()) for (const id of S.active) params.append("source", id);
     const seq = ++S.seq;
+    S.pendingQ = q;                          // 答えを待つ間に方法やフォルダを替えたら、この問いで引き直す
+    const typed = $("q").value;              // 答えを待つ間に打ち直したら、その字を書き戻さない
     setBusy(true);
     let r;
     try {
@@ -2063,21 +2107,26 @@
     } catch (e) {
       if (seq !== S.seq) return;
       setBusy(false);
+      renderCount();                 // 「引いています…」を、前の結果の件数に戻す
       handleFail(e);
       return;
     }
     if (seq !== S.seq) return;
     setBusy(false);
-    const before = o.keepSel && S.sel >= 0 ? S.sel : 0;
-    const had = S.items.length;
+    const was = o.keepSel && S.sel >= 0 ? S.items[S.sel] : null;
+    const seen = new Set(S.items.map(passageKey));
     S.q = q;
     S.resp = r;
     S.topK = topK;
-    S.items = Array.isArray(r.passages) ? r.passages : [];
-    S.sel = S.items.length ? Math.min(before, S.items.length - 1) : -1;
+    S.items = byFile(Array.isArray(r.passages) ? r.passages : []);
+    // 選んでいた箇所は、並びが替わっても同じ箇所を選んだままにする(無くなっていたら 1 件目)
+    const keep = was ? S.items.findIndex((p) => passageKey(p) === passageKey(was)) : -1;
+    S.sel = S.items.length ? Math.max(0, keep) : -1;
+    // もっと見る: 足された箇所のうち、並びで最初のもの
+    const added = o.more ? S.items.findIndex((p) => !seen.has(passageKey(p))) : -1;
     S.err = null;
     S.offer = null;
-    if ($("q").value.trim() !== q) $("q").value = q;
+    if ($("q").value === typed && typed.trim() !== q) $("q").value = q;
     remember(q);
     writeHash();
     renderAll();
@@ -2087,8 +2136,8 @@
     } else {
       announce(t("zeroTitle", { q }));
     }
-    if (o.more && S.items.length > had) {
-      focusRow(had);                                   // もっと見る: 足された 1 件目へ
+    if (o.more && added >= 0) {
+      focusRow(added);                                 // もっと見る: 足された 1 件目へ
     } else if (o.focusAfter || focusLost()) {
       // 押したボタン(最近の問い・言い換え・引き直す・〜で引く)は描き直しで消える。1 位の行か、検索欄へ
       if (S.sel >= 0) focusRow(S.sel);
@@ -2097,6 +2146,22 @@
     // 新しく引いたときは、結果の列を頭から見せる(前の問いで下まで送ってあっても)。狭い幅では、結果の頭を画面に
     // 入れる(1 位の行に focus を移した後に送る。先に送ると、行へ送り直されて頭がずれる)
     if (!o.keepSel) showListTop();
+  }
+
+  function passageKey(p) {
+    return [p.source, p.path, p.start_line, p.end_line].join("\u0001");
+  }
+
+  // 結果をファイルごとにまとめる。ファイルの順は、そのファイルで最も上の順位の順。同じファイルの中は順位の順
+  function byFile(list) {
+    const order = new Map();
+    for (const p of list) {
+      const k = p.source + "\u0001" + p.path;
+      if (!order.has(k)) order.set(k, order.size);
+    }
+    return list.map((p, i) => ({ p, i, f: order.get(p.source + "\u0001" + p.path) }))
+      .sort((a, b) => a.f - b.f || a.i - b.i)
+      .map((x) => x.p);
   }
 
   function showListTop() {
@@ -2118,7 +2183,8 @@
     clearTimeout(S.busyTimer);
     const list = $("list");
     list.setAttribute("aria-busy", String(on));
-    $("go").disabled = on || !!S.dead;
+    // 引いている間も、次の問いを Enter で引ける(古い答えは S.seq で捨てる)
+    $("go").disabled = !!S.dead || !!(S.status && S.status.no_index);
     if (on) {
       S.busyTimer = setTimeout(() => {
         list.classList.add("is-busy");
@@ -2212,31 +2278,25 @@
     renderRecent();
   }
 
+  // 最近の問いは、結果が無いとき(開いた直後・0 件)だけ、結果の列の下に出す
   function renderRecent() {
     const box = $("recent");
     keepFocus(box, () => {
       box.replaceChildren();
-      $("foot").classList.toggle("has-recent", S.recent.length > 0);
-      if (!S.recent.length) return;
-      box.append(el("span", "recent-k", t("recentLabel")));
+      box.hidden = !S.recent.length || S.items.length > 0 || !!(S.status && S.status.no_index);
+      if (box.hidden) return;
+      box.append(el("p", "recent-k", t("recentLabel")));
+      const list = el("div", "recent-l");
       for (const q of S.recent) {
         const b = button("rq", q);
         b.dataset.q = q;
         b.title = q;
         if (q === S.q) b.setAttribute("aria-current", "true");
         if (S.dead) b.disabled = true;
-        box.append(b);
+        list.append(b);
       }
+      box.append(list);
     });
-    box.scrollLeft = 0;                      // 新しい問いは左の端に入るので、左から見せる
-    recentEdge();
-  }
-
-  // 最近の問いが横にはみ出すとき、続きがあることを、端を薄くして見せる(右端まで送ったら消す)
-  function recentEdge() {
-    const box = $("recent");
-    const more = box.scrollWidth - box.clientWidth - box.scrollLeft > 2;
-    box.classList.toggle("is-more", more);
   }
 
   // ---- 結果を描く
@@ -2257,46 +2317,12 @@
     }
     const ms = Number(S.resp.elapsed_ms) || 0;
     const secs = ms / 1000;
-    const view = el("span", "count-view num");
-    view.id = "count-view";
-    view.setAttribute("aria-hidden", "true");   // 送るたびに変わるので、読み上げには出さない(件数は下の文で伝わる)
-    view.hidden = true;
-    c.replaceChildren(view);
-    const line = el("span");
-    c.append(line);
-    fill(line, "countLine", {
+    const files = new Set(S.items.map((p) => p.source + "\u0001" + p.path)).size;
+    fill(c, "countLine", {
       n: S.items.length,
+      files,
       time: el("span", "num", secs < 0.01 ? secs.toFixed(3) : secs.toFixed(2)),
     });
-  }
-
-  // いま見えている結果の範囲(1–6 など)を、件数の頭に出す。結果の列(広い幅)か画面(狭い幅)に見えている行から数える
-  function renderView() {
-    S.viewFrame = 0;
-    const v = $("count-view");
-    if (!v) return;
-    const body = $("list-body").getBoundingClientRect();
-    const top = Math.max(0, body.top);
-    const bottom = Math.min(window.innerHeight, body.bottom);
-    let first = -1;
-    let last = -1;
-    for (const r of rowsInDom()) {
-      const b = r.getBoundingClientRect();
-      if (b.bottom - 8 <= top || b.top + 8 >= bottom) continue;
-      const i = Number(r.dataset.i);
-      if (first < 0 || i < first) first = i;
-      if (i > last) last = i;
-    }
-    if (first < 0 || (first === 0 && last === S.items.length - 1)) {
-      v.hidden = true;
-      return;
-    }
-    v.textContent = (first === last ? NF.format(first + 1) : NF.format(first + 1) + "–" + NF.format(last + 1));
-    v.hidden = false;
-  }
-
-  function queueView() {
-    if (!S.viewFrame) S.viewFrame = requestAnimationFrame(renderView);
   }
 
   function degradedReason() {
@@ -2336,7 +2362,7 @@
     if (S.offer && S.q) {
       const b = button("btn sm", t("rerun"));
       b.dataset.act = "rerun";
-      box.append(note("info", "info", t(S.offer === "ready" ? "offerReady" : "offerUpdated", { mode: S.mode }), b));
+      box.append(note("info", "info", t(S.offer === "ready" ? "offerReady" : "offerUpdated", { mode: modeName(S.mode) }), b));
     }
     if (!r) return;
     // 意味の検索が使えない(unavailable)ことは、方法の下(mode-why)に出ている。代わりに keyword で引いた知らせは、
@@ -2348,7 +2374,7 @@
     }
     if (reason) {
       const from = (r.fallback && r.fallback.from) || (S.status && S.status.default_mode) || "hybrid";
-      box.append(note("warn", "info", t(reason === "loading" ? "fbLoading" : "fbUnavailable", { from })));
+      box.append(note("warn", "info", t(reason === "loading" ? "fbLoading" : "fbUnavailable", { from: modeName(from) })));
     }
     if (Array.isArray(r.added_terms) && r.added_terms.length) {
       box.append(note("info", "info", t("addedTerms", { terms: r.added_terms.join(", ") })));
@@ -2377,15 +2403,15 @@
     return a.source === b.source && a.path === b.path;
   }
 
-  // 列の見出し(順位・請求記号・…)は、行があるときだけ出す(はじめ・0 件・閉じた状態では出さない)
   function renderCols() {
-    $("list").classList.toggle("no-cols", !S.items.length || !!S.dead);
+    $("list").classList.toggle("has-rows", S.items.length > 0 && !S.dead);
   }
 
   function renderResults() {
     const box = $("results");
     box.replaceChildren();
     renderCols();
+    renderRecent();
     if (!S.resp) {
       box.append(emptyState());
       renderPreview();
@@ -2396,18 +2422,17 @@
       renderPreview();
       return;
     }
-    const ul = el("ul", "shelves");
+    const ul = el("ul", "files");
     ul.setAttribute("aria-label", t("resultsLabel", { n: NF.format(S.items.length) }));
     let i = 0;
     while (i < S.items.length) {
       let j = i + 1;
       while (j < S.items.length && sameFile(S.items[j], S.items[i])) j++;
-      ul.append(shelf(i, j));
+      ul.append(fileGroup(i, j));
       i = j;
     }
     box.append(ul);
     renderSelection();
-    queueView();
   }
 
   function dirOf(path) {
@@ -2420,21 +2445,19 @@
     return k < 0 ? path : path.slice(k + 1);
   }
 
-  function shelf(from, to) {
-    const many = to - from > 1;
-    const li = el("li", many ? "shelf is-many" : "shelf");
+  // 1 ファイルの見出し(ファイル名・フォルダ・件数)と、その中で当たった箇所の行
+  function fileGroup(from, to) {
+    const li = el("li", "file");
     const first = S.items[from];
-    if (many) {
-      const head = el("p", "shelf-h");
-      const dir = el("span", "shelf-dir", first.source + "/" + first.path);
-      dir.translate = false;
-      head.append(dir,
-        el("span", "shelf-n", t("shelfCount", { n: NF.format(to - from) })));
-      li.append(head);
-    }
+    const head = el("p", "file-h");
+    head.translate = false;
+    head.title = first.source + "/" + first.path;
+    head.append(el("span", "file-n", baseOf(first.path)),
+      el("span", "file-d", (S.sourceIds.length > 1 ? first.source + "/" : "") + dirOf(first.path)));
+    if (to - from > 1) head.append(el("span", "file-c num", NF.format(to - from)));
+    li.append(head);
     const ol = el("ol", "rows");
-    ol.start = first.rank || from + 1;
-    for (let k = from; k < to; k++) ol.append(row(k, many));
+    for (let k = from; k < to; k++) ol.append(row(k));
     li.append(ol);
     return li;
   }
@@ -2463,90 +2486,43 @@
     return line ? line.trim() : baseOf(p.path);
   }
 
-  function flags(p) {
-    const out = [];
-    if (p.missing) {
-      const f = el("span", "flag is-missing");
-      f.append(icon("missing"), el("span", null, t("flagMissing")));
-      out.push(f);
-    } else if (p.stale) {
-      const f = el("span", "flag is-stale");
-      f.append(icon("stale"), el("span", null, t("flagStale")));
-      out.push(f);
+  // 宣言の行の番号。宣言が passage の頭に無いとき(前に注釈がある等)も、その行を指す
+  function sigLine(p) {
+    if (p.signature) {
+      const head = p.signature.trim().slice(0, 40);
+      const at = String(p.text || "").split("\n").findIndex((x) => x.includes(head));
+      if (at > 0) return p.start_line + at;
     }
-    return out;
+    return p.start_line;
   }
 
-  function hashOf(text) {
-    let h = 0;
-    for (const ch of text) h = (h * 31 + ch.codePointAt(0)) >>> 0;
-    return h;
-  }
-
-  // 札の名前と色。索引のフォルダが 1 つだけなら、どの札も同じ色・同じ名前になって何も伝えないので、
-  // パスの頭の段(servers・scene など)を札にし、色はその名前から決める(色のほかに、名前も必ず書く)
-  function swatchOf(p) {
-    const k = S.sourceIds.length === 1 ? p.path.indexOf("/") : -1;
-    if (k > 0) {
-      const top = p.path.slice(0, k);
-      return { name: top, cls: "c" + (hashOf(top) % PALETTE) };
-    }
-    return { name: p.source, cls: colourClass(p.source) };
-  }
-
-  function labelButton(p, size) {
-    const sw = swatchOf(p);
-    const b = button("cn cn-" + size + " " + sw.cls);
-    // 行の範囲の桁が多いときは、字を小さくして、切らずに収める(fit1〜fit4。app.css)
-    const range = rangeText(p);
-    const fit = range.length <= 8 ? "" : range.length <= 10 ? " fit1" : range.length <= 12 ? " fit2" : range.length <= 14 ? " fit3" : " fit4";
-    b.append(el("span", "t1", sw.name), el("span", "t2", baseOf(p.path)), el("span", "t3" + fit, range));
-    b.translate = false;
-    const loc = locationOf(p);
-    b.title = t("labelTip", { loc });
-    b.setAttribute("aria-label", t("labelAria", { loc }));
-    b.dataset.act = "copy";
-    return b;
-  }
-
-  function row(i, inShelf) {
+  // 結果の 1 行: 行番号と、宣言(無ければ最初の行)。問いの語に印を付ける
+  function row(i) {
     const p = S.items[i];
     const li = el("li", "row");
     li.dataset.i = String(i);
-    const rank = el("span", "rank", NF.format(p.rank || i + 1));
-    rank.setAttribute("aria-hidden", "true");
-    const cn = labelButton(p, "row");
-    cn.tabIndex = -1;
     const pick = button("pick");
     pick.id = "r" + i;
     pick.dataset.act = "pick";
     pick.tabIndex = -1;
-    const sig = el("span", "sig");
-    const sigT = el("code", "sig-t", sigText(p));
-    sigT.title = sigText(p);                // 切れたときに、全部を見られるように(狭い幅では、開いた本文の上にも出す)
-    sigT.translate = false;
-    sig.append(sigT);
-    const small = el("small", "sig-p");
-    // 棚の中では、ファイルは棚の見出しにあるので、外側のスコープ(無ければ種類)。棚の外では、ファイル名を先に、ディレクトリを後に
-    const w = el("span", "sig-w");
-    if (inShelf) w.textContent = p.scope || kindText(p.kind || "lines");
-    else w.append(el("span", "sig-f", baseOf(p.path)), document.createTextNode(" "), el("span", "sig-d", p.source + "/" + dirOf(p.path)));
-    if (!inShelf || p.scope) w.translate = false;
-    small.append(w);
-    const extra = el("span", "sig-x");
-    extra.append(document.createTextNode(howText(p)));   // 行数は、狭い列でも右の数と棒で出る
-    small.append(extra);
-    for (const f of flags(p)) small.append(f);
-    sig.append(small);
-    const lc = el("span", "lc num", NF.format(lineCount(p)));
-    // 行数の棒の長さ(0〜1)。LC_FULL 行で一杯。CSSOM で入れる(style 属性は CSP で使えない)
-    lc.style.setProperty("--lc", String(Math.min(1, lineCount(p) / LC_FULL)));
-    pick.append(sig, el("span", "how", howText(p)), lc);
+    const no = el("span", "row-no num", String(sigLine(p)));
+    no.setAttribute("aria-hidden", "true");
+    const sig = el("code", "row-sig");
+    sig.append(marked(sigText(p), termRegex()));
+    sig.translate = false;
+    pick.title = sigText(p);
+    pick.append(no, sig);
+    if (p.missing || p.stale) {
+      const f = el("span", "flag is-" + (p.missing ? "missing" : "stale"));
+      f.title = t(p.missing ? "flagMissing" : "flagStale");
+      f.append(icon(p.missing ? "missing" : "stale"));
+      pick.append(f);
+    }
     const parts = [t("rowAria", { rank: p.rank || i + 1, sig: sigText(p), loc: locationOf(p), how: howText(p) })];
     if (p.missing) parts.push(t("flagMissing"));
     else if (p.stale) parts.push(t("flagStale"));
     pick.setAttribute("aria-label", parts.join(t("ariaJoin")));
-    li.append(rank, cn, pick);
+    li.append(pick);
     return li;
   }
 
@@ -2564,22 +2540,16 @@
       pick.tabIndex = on || (S.sel < 0 && i === 0) ? 0 : -1;
       if (on) pick.setAttribute("aria-current", "true");
       else pick.removeAttribute("aria-current");
-      for (const x of r.querySelectorAll(":scope > .ex, :scope > .inplace")) x.remove();
+      for (const x of r.querySelectorAll(":scope > .inplace")) x.remove();
     }
     const p = S.items[S.sel];
     const r = rows.find((x) => Number(x.dataset.i) === S.sel);
-    if (p && r) {
-      if (S.wide) {
-        const ex = el("div", "ex");
-        ex.append(codeBlock(p, EXCERPT_LINES, "code-ex", excerptFrom(p)));
-        if (lineCount(p) > EXCERPT_LINES) ex.append(el("p", "ex-more", t("excerptMore", { n: NF.format(lineCount(p)) })));
-        r.append(ex);
-      } else {
-        const box = el("div", "inplace");
-        buildPreview(box, p, true);
-        r.append(box);
-        showFirstMark(box.querySelector(".code"));
-      }
+    // 狭い幅では、選んだ行の下に本文を開く(広い幅では、右の列に出す)
+    if (p && r && !S.wide) {
+      const box = el("div", "inplace");
+      buildPreview(box, p, true);
+      r.append(box);
+      showFirstMark(box.querySelector(".code"));
     }
     renderPreview();
   }
@@ -2609,49 +2579,43 @@
     showFirstMark(pv.querySelector(".code"));
   }
 
+  // 本文の側: 場所と操作(写す・エディターで開く)の 1 行、種類とスコープの 1 行、本文
   function buildPreview(box, p, compact) {
     const top = el("div", "pv-top");
-    top.append(labelButton(p, "big"));        // 選ぶと札が広がる(その場で開くときも、大きな札から始める)
-    const acts = el("div", "acts");
+    // 長い場所は、頭のほうを省く(ファイル名と行の番号を残す)
+    const loc = el("p", "pv-loc");
+    const locT = el("span", null, locationOf(p));
+    locT.dir = "ltr";
+    loc.append(locT);
+    loc.translate = false;
+    loc.title = locationOf(p);
     const btns = el("div", "acts-b");
     const st = S.status;
     const editor = st && st.editor && st.editor.available;
+    const copy = button("btn icon-b");
+    copy.dataset.act = "copy";
+    copy.title = t("copyLoc");
+    copy.setAttribute("aria-label", t("copyLoc"));
+    copy.append(icon("copy"));
+    btns.append(copy);
     if (editor) {
-      const open = button("btn primary");
+      const open = button("btn sm");
       open.dataset.act = "open";
       open.append(icon("open"), el("span", null, t("openIn", { editor: st.editor.name || "VS Code" })));
       if (S.dead) open.disabled = true;
       btns.append(open);
     }
-    const copy = button("btn" + (editor ? "" : " primary"));
-    copy.dataset.act = "copy";
-    copy.append(icon("copy"), el("span", null, t("copyLoc")));
-    btns.append(copy);
-    acts.append(btns);
-    acts.append(el("p", "acts-h", t(editor ? (compact ? "actsHintEditorNarrow" : "actsHintEditor") : "actsHintNoEditor")));
-    acts.append(el("div", "acts-out"));
-    top.append(acts);
+    top.append(loc, btns);
     box.append(top);
-    // 宣言の全体(結果の行では切れることがある)。狭い幅でも、開いた本文の上に出す
-    const h = el(compact ? "p" : "h2", "pv-sig");
-    h.append(el("code", null, sigText(p)));
-    h.translate = false;
-    box.append(h);
-    const loc = el("p", "pv-loc", locationOf(p));
-    loc.translate = false;
-    box.append(loc);
-    const meta = el("dl", "meta");
-    const add = (k, v, cls) => {
-      const d = el("div", "meta-i");
-      d.append(el("dt", null, t(k)), el("dd", cls || null, v));
-      meta.append(d);
-    };
-    add("metaRank", NF.format(p.rank || S.sel + 1), "num");
-    add("metaLines", NF.format(lineCount(p)), "num");
-    add("metaHow", howText(p));
-    if (p.kind) add("metaKind", kindText(p.kind));
-    if (p.scope) add("metaScope", p.scope, "mono");
+    const sub = [];
+    if (p.kind && p.kind !== "lines") sub.push(kindText(p.kind));
+    if (p.scope) sub.push(p.scope);
+    sub.push(t("linesN", { n: NF.format(lineCount(p)) }));
+    const meta = el("p", "pv-meta", sub.join(" · "));
+    meta.translate = false;
+    if (compact) meta.title = sigText(p);
     box.append(meta);
+    box.append(el("div", "acts-out"));
     if (p.missing || p.stale) {
       const w = el("p", "pv-warn" + (p.missing ? " is-missing" : ""));
       w.append(icon(p.missing ? "missing" : "stale"), el("span", null, t(p.missing ? "warnMissing" : "warnStale")));
@@ -2720,20 +2684,6 @@
     return lines;
   }
 
-  // 抜き出し(選んだ行の下の数行)を始める行。問いの語に当たった最初の行の 1 行上から(当たらなければ頭から)。
-  // 終わりに近ければ、数行が埋まるように前へずらす
-  function excerptFrom(p) {
-    const re = termRegex();
-    if (!re) return 0;
-    const lines = passageLines(p);
-    const hit = lines.findIndex((line) => {
-      re.lastIndex = 0;
-      return re.test(line);
-    });
-    if (hit < 0) return 0;
-    return Math.max(0, Math.min(hit - 1, lines.length - EXCERPT_LINES));
-  }
-
   function codeBlock(p, limit, cls, from) {
     const lines = passageLines(p);
     const first = Math.max(0, Math.min(from || 0, lines.length - 1));
@@ -2785,15 +2735,7 @@
       const p = el("p", "empty-lead");
       fill(p, "emptyBody", { ws: el("b", "mono", st.workspace.name), files: idx.files || 0, passages: idx.passages || 0 });
       box.append(p);
-      const srcs = el("p", "empty-src");
-      fill(srcs, "emptySources", {
-        list: (idx.sources || []).map((s) => s.id + " (" + NF.format(s.files || 0) + ")").join(", "),
-      });
-      box.append(srcs);
     }
-    const tips = el("ul", "tips");
-    for (const k of ["tipWords", "tipRephrase", "tipGrep"]) tips.append(el("li", null, t(k)));
-    box.append(tips);
     // 問いの書き方の見本。押すと、そのまま引く(どの作業フォルダでも何かは返る、ありふれた処理の言い方)
     const tries = el("div", "tries");
     tries.append(el("span", "tries-l", t("tryLabel")));
@@ -2831,7 +2773,7 @@
     for (const m of MODES) {
       if (r && m === r.mode) continue;
       if (!usable.includes(m)) continue;
-      const b = button("btn sm", t("tryMode", { mode: m }));
+      const b = button("btn sm", t("tryMode", { mode: modeName(m) }));
       b.dataset.act = "mode";
       b.dataset.mode = m;
       acts.append(b);
@@ -2984,9 +2926,9 @@
       await api("/api/open", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source: p.source, path: p.path, line: p.start_line }),
+        body: JSON.stringify({ source: p.source, path: p.path, line: sigLine(p) }),
       });
-      flash("ok", t("opened", { editor: st.editor.name || "VS Code", loc: baseOf(p.path) + ":" + p.start_line }));
+      flash("ok", t("opened", { editor: st.editor.name || "VS Code", loc: baseOf(p.path) + ":" + sigLine(p) }));
     } catch (e) {
       if (e.code === "network" || e.status === 403) {
         handleFail(e);
@@ -3042,6 +2984,7 @@
     clearTimeout(S.doneTimer);
     S.done = null;
     setBusy(false);
+    $("filter-d").open = false;
     document.body.classList.add("is-dead");
     $("q").disabled = true;
     $("go").disabled = true;
@@ -3209,7 +3152,8 @@
     const b = target.closest("button");
     if (!b || b.disabled) return;
     const act = b.dataset.act;
-    if (b.dataset.view) return setView(b.dataset.view);
+    // 押したボタンは隠れるので、移った先(設定の表示か検索欄)へ focus を移す
+    if (b.dataset.view) return setView(b.dataset.view, { focus: true });
     if (b.dataset.mode && !act) return pickMode(b.dataset.mode);
     if (b.dataset.source) return toggleSource(b.dataset.source);
     if (b.dataset.all) return allSources();
@@ -3265,7 +3209,24 @@
       useModel(false);
       return;
     }
+    // フォルダの一覧の中では、上下の矢印で項目を移る(結果の選択は動かさない)
+    const fdl = $("filter-d");
+    if (fdl.open && tgt && fdl.contains(tgt) && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const items = Array.from(fdl.querySelectorAll("#filter button:not(:disabled)"));
+      const at = items.indexOf(tgt);
+      const next = e.key === "ArrowDown" ? (at < 0 ? 0 : Math.min(items.length - 1, at + 1)) : Math.max(0, at - 1);
+      if (items[next]) items[next].focus();
+      return;
+    }
     if (e.key === "Escape") {
+      const fd = $("filter-d");
+      if (fd.open && tgt && fd.contains(tgt)) {
+        e.preventDefault();
+        fd.open = false;
+        $("filter-s").focus();
+        return;
+      }
       if (tgt && tgt.id === "q") {
         e.preventDefault();
         if (S.sel >= 0) focusRow(S.sel);
@@ -3290,7 +3251,10 @@
       else focusQuery();
       return;
     }
-    if (!S.items.length) return;
+    // 設定の表示では、矢印キーをページを送るのに使う(隠れている結果の選択は動かさない)
+    if (S.view !== "search" || !S.items.length) return;
+    // 本文の箱の中では、矢印キーで本文を送る
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && tgt && tgt.closest(".code")) return;
     const inList = !!(tgt && tgt.closest("#results"));
     // 1 文字のキー(j・k・c)は、結果か本文の側に focus があるときだけ(ほかの所で打った文字を取らない。WCAG 2.1.4)
     if ((e.key === "j" || e.key === "k" || e.key === "c") && !(tgt && tgt.closest("#results, #pv"))) return;
@@ -3337,10 +3301,24 @@
     };
     if (mq.addEventListener) mq.addEventListener("change", onLayout);
     else if (mq.addListener) mq.addListener(onLayout);
+    $("find-ico").append(icon("search"));
+    for (const b of document.querySelectorAll(".to-settings")) b.prepend(icon("settings"));
+    for (const b of document.querySelectorAll(".to-search")) b.prepend(icon("back"));
     S.recent = loadRecent();
-    renderRecent();
     renderModes();
     renderResults();
+    $("mode").addEventListener("change", (e) => pickMode(e.target.value));
+    // フォルダの一覧は、外を押すか、focus が外へ出ると閉じる
+    document.addEventListener("click", (e) => {
+      const d = $("filter-d");
+      if (d.open && !(e.target instanceof Node && d.contains(e.target))) d.open = false;
+    });
+    $("filter-d").addEventListener("focusout", (e) => {
+      const d = $("filter-d");
+      const to = e.relatedTarget;
+      if (d.open && to instanceof Node && !d.contains(to)) d.open = false;
+    });
+    for (const b of document.querySelectorAll(".to-settings")) b.title = t("viewSettings");
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKey);
     $("setv").addEventListener("change", onChange);
@@ -3358,11 +3336,6 @@
     $("q").addEventListener("input", () => {
       if (!$("q-msg").hidden && $("q").value.trim()) queryMsg("");
     });
-    $("recent").addEventListener("scroll", recentEdge, { passive: true });
-    window.addEventListener("resize", recentEdge, { passive: true });
-    $("list-body").addEventListener("scroll", queueView, { passive: true });
-    window.addEventListener("scroll", queueView, { passive: true });
-    window.addEventListener("resize", queueView, { passive: true });
     document.addEventListener("visibilitychange", () => {
       // 見えるようになったら、すぐに見に行く(隠れている間は、見に行かない)
       if (document.visibilityState === "hidden" || S.dead || (!S.status && !S.statusErr)) return;
@@ -3386,7 +3359,7 @@
       return;
     }
     // #view=settings で開いたら、設定の表示から始める(拡張の canvas「設定」が、この形で開く)
-    if (hashParam("view") === "settings") setView("settings", { silent: true });
+    if (hashParam("view") === "settings") setView("settings", { silent: true, focus: true });
     try {
       if (S.view === "search") $("q").focus();
     } catch (e) {

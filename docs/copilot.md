@@ -435,10 +435,11 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
 
 #### 設定の表示と、進み具合の帯
 
-帯の右の「検索 | 設定」で切り替える、同じページの表示です(0.7.3 から)。
+同じページの、もう 1 つの表示です(0.7.3 から。0.8.8 から、右上の設定の
+ボタンで開き、左上の「検索に戻る」で戻ります)。
 索引づくりと用意は、ここからします(下の 2 つの節)。
 
-- 帯の右の「検索 | 設定」で、同じページの設定の表示に切り替わります
+- 右上の設定のボタンで、同じページの設定の表示に切り替わります
   (URL の fragment は `#view=settings`)。索引・検索するフォルダ・
   埋め込みモデルの状況を出します(`GET /api/settings`。モデルは読み込まず、
   ファイルの有無だけを見ます)
@@ -1767,7 +1768,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.7"
+  "version": "0.8.8"
 }
 ```
 

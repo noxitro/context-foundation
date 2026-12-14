@@ -1,0 +1,294 @@
+"""検索の画面(ctxf ui)を、本物のブラウザー(Playwright の Chromium)で動かして確かめる。
+
+サーバーは test_webui.py と同じく、このプロセスの中で起こす(フィクスチャのコーパスの索引と、テスト用の埋め込み)。
+Playwright が無い環境では、集めない(tests/conftest.py)。Chromium が無ければ飛ばす。CI では、ui-e2e の
+ジョブが両方を入れて流す。
+"""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
+
+from context_foundation.config import find_config, load_config
+
+from test_webui import start, start_empty, stop
+
+pytestmark = pytest.mark.e2e
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as p:
+        try:
+            b = p.chromium.launch()
+        except PlaywrightError as e:          # ブラウザーの本体が入っていない
+            pytest.skip(f"Chromium を起こせません(python -m playwright install chromium): {e}")
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def server(indexed_workspace):
+    ui = start(load_config(find_config(None, start=indexed_workspace)))
+    yield ui
+    stop(ui)
+
+
+@pytest.fixture
+def open_page(browser):
+    """ページを開く。テストの終わりに、開いた context を閉じる。"""
+    contexts = []
+
+    def opener(ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP"):
+        ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, locale=locale)
+        contexts.append(ctx)
+        page = ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.goto(f"http://127.0.0.1:{ui.port}/?t={ui.token}{hash_}")
+        page.errors = errors
+        return page
+
+    yield opener
+    for ctx in contexts:
+        ctx.close()
+
+
+def search(page, q):
+    page.fill("#q", q)
+    page.press("#q", "Enter")
+    expect(page.locator("#results .row").first).to_be_visible()
+
+
+def test_results_are_grouped_by_file_and_the_first_one_opens_on_the_right(open_page, server):
+    page = open_page(server)
+    expect(page.locator("#q")).to_be_focused()
+    search(page, "job scheduler worker thread")
+    files = page.locator("#results .file")
+    assert files.count() >= 2
+    # ファイルの見出しは 1 ファイルに 1 つ(同じファイルが 2 度出ない)
+    names = [files.nth(i).locator(".file-h").get_attribute("title") for i in range(files.count())]
+    assert len(names) == len(set(names))
+    # 件数の行: 件数・ファイル数・時間
+    expect(page.locator("#count")).to_have_text(re.compile(r"\d+ 件 ・ \d+ ファイル ・ [\d.]+ 秒"))
+    # 1 件目を選び、右に場所と本文(問いの語に印)
+    first = page.locator("#results .row").first
+    expect(first).to_have_class(re.compile(r"\bis-sel\b"))
+    expect(page.locator("#pv .pv-loc")).to_contain_text(":")
+    expect(page.locator("#pv .code mark").first).to_be_visible()
+    # 前の画面の、札・順位・当たり方・行数の棒は出さない
+    assert page.locator(".cn, .rank, .how, .lc, .cols").count() == 0
+    assert page.errors == []
+
+
+def test_keys_move_the_selection_and_escape_returns_to_the_query(open_page, server):
+    page = open_page(server)
+    search(page, "save game slot")
+    page.press("#q", "ArrowDown")
+    expect(page.locator("#r0")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(page.locator("#r1")).to_be_focused()
+    expect(page.locator("#results .row").nth(1)).to_have_class(re.compile(r"\bis-sel\b"))
+    loc = page.locator("#pv .pv-loc").inner_text()
+    page.keyboard.press("k")
+    expect(page.locator("#r0")).to_be_focused()
+    assert page.locator("#pv .pv-loc").inner_text() != loc
+    page.keyboard.press("Escape")
+    expect(page.locator("#q")).to_be_focused()
+    assert page.errors == []
+
+
+def test_the_mode_is_a_select_and_is_kept_in_the_url(open_page, server):
+    page = open_page(server)
+    mode = page.locator("#mode")
+    expect(mode).to_have_value("hybrid")
+    labels = [o.inner_text() for o in mode.locator("option").all()]
+    assert labels == ["組み合わせ", "語の一致", "意味"]
+    search(page, "save game slot")
+    # 方法を替えると、その方法で引き直す
+    with page.expect_response(lambda r: "/api/search?" in r.url and "mode=keyword" in r.url):
+        mode.select_option("keyword")
+    expect(page).to_have_url(re.compile(r"#.*mode=keyword"))
+    expect(page.locator("#results .row").first).to_be_visible()
+    # 方法を選ぶ欄で矢印キーを押しても、focus は結果の行へ移らない(値が替われば、その方法で引き直す)
+    mode.focus()
+    page.keyboard.press("ArrowDown")
+    expect(mode).to_be_focused()
+    expect(page.locator("#results .row").first).to_be_visible()
+    assert page.errors == []
+
+
+def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(open_page, server):
+    page = open_page(server)
+    search(page, "save game slot")
+    summary = page.locator("#filter-s")
+    expect(summary).to_have_text("すべてのフォルダ")
+    summary.click()
+    expect(page.locator("#filter")).to_be_visible()
+    page.locator('#filter [data-source="app"]').click()
+    expect(page.locator('#filter [data-source="app"]')).to_have_attribute("aria-pressed", "false")
+    expect(summary).to_have_text("2 個のフォルダ")
+    expect(page).to_have_url(re.compile(r"#.*source="))
+    expect(page.locator("#results .row").first).to_be_visible()
+    titles = page.locator("#results .file-h").evaluate_all("hs => hs.map(h => h.title)")
+    assert titles and not any(t.startswith("app/") for t in titles)
+    # 外を押すと閉じる
+    page.locator("#count").click()
+    expect(page.locator("#filter")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_the_folder_list_moves_with_arrows_and_closes_when_focus_leaves(open_page, server):
+    page = open_page(server)
+    search(page, "save game slot")
+    page.locator("#filter-s").click()
+    first = page.locator('#filter [data-source="engine"]')
+    first.focus()
+    sel = page.locator("#pv .pv-loc").inner_text()
+    page.keyboard.press("ArrowDown")
+    expect(page.locator('#filter [data-source="app"]')).to_be_focused()
+    # 結果の選択は動かない
+    expect(page.locator("#results .row").first).to_have_class(re.compile(r"\bis-sel\b"))
+    assert page.locator("#pv .pv-loc").inner_text() == sel
+    page.keyboard.press("ArrowUp")
+    expect(first).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#filter")).to_be_hidden()
+    expect(page.locator("#filter-s")).to_be_focused()
+    # focus が外へ出ると閉じる
+    page.locator("#filter-s").click()
+    expect(page.locator("#filter")).to_be_visible()
+    page.locator("#q").focus()
+    expect(page.locator("#filter")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_switching_views_moves_the_focus_and_hides_the_query_messages(open_page, server):
+    page = open_page(server)
+    page.press("#q", "Enter")                         # 空の問い: 検索欄の下に知らせ
+    expect(page.locator("#q-msg")).to_be_visible()
+    page.locator(".to-settings").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#setv")).to_be_focused()
+    expect(page.locator("#q-msg")).to_be_hidden()
+    page.locator(".to-search").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#q")).to_be_focused()
+    assert page.errors == []
+
+
+def test_settings_is_one_column_with_folded_details_and_a_way_back(open_page, server):
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    expect(page.locator("#find")).to_be_hidden()
+    expect(page.locator("#setv .set-h")).to_have_text(["索引", "検索するフォルダ", "埋め込みモデル", "この PC の用意"])
+    # 状態の行: 点と「使えます」
+    expect(page.locator("#set-now")).to_contain_text("使えます")
+    # 細かい情報は「詳しく」に畳む。開いたものは、描き直しても開いたまま
+    details = page.locator("#setv details.more").first
+    expect(details).not_to_have_attribute("open", "")
+    expect(details.locator("dl")).to_be_hidden()
+    details.locator("summary").click()
+    expect(details).to_have_attribute("open", "")
+    page.locator(".to-search").click()
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv details.more").first).to_have_attribute("open", "")
+    # 戻る
+    page.locator(".to-search").click()
+    expect(page.locator("#find")).to_be_visible()
+    expect(page.locator("#setv")).to_be_hidden()
+    assert page.errors == []
+
+
+def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(open_page, corpus_copy):
+    ui = start_empty(corpus_copy)
+    try:
+        page = open_page(ui)
+        expect(page.locator("#setv")).to_be_visible()
+        guide = page.locator("#setv .guide")
+        expect(guide).to_have_count(1)
+        expect(guide).to_contain_text("はじめに")
+        # 手順の一覧(前の画面の 4 段)は出さない
+        assert page.locator(".gsteps, .gs").count() == 0
+        expect(page.locator("#setv .fold")).to_be_visible()
+        expect(page.locator('#setv [data-act="idx-create"]')).to_be_enabled()
+        assert page.errors == []
+    finally:
+        stop(ui)
+
+
+@pytest.mark.parametrize("scheme,width", [("light", 375), ("dark", 375), ("dark", 900)])
+def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(open_page, server, scheme, width):
+    page = open_page(server, width=width, height=760, scheme=scheme)
+    search(page, "save game slot")
+    expect(page.locator("#pv")).to_be_hidden()
+    expect(page.locator("#results .row.is-sel .inplace .code")).to_be_visible()
+    overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0
+    assert page.errors == []
+
+
+def test_the_english_page_has_its_own_words(open_page, server):
+    page = open_page(server, locale="en-US")
+    labels = [o.inner_text() for o in page.locator("#mode option").all()]
+    assert labels == ["Combined", "Keyword", "Meaning"]
+    search(page, "save game slot")
+    expect(page.locator("#count")).to_have_text(re.compile(r"Results: \d+ · Files: \d+ · [\d.]+ s"))
+    expect(page.locator("#filter-s")).to_have_text("All folders")
+    assert page.errors == []
+
+
+def test_a_new_query_typed_while_searching_is_searched_and_kept(open_page, server):
+    page = open_page(server)
+    # 検索の答えを遅らせる(ページの fetch を包む。CSP の eval の禁止には触れない)
+    page.evaluate("""() => {
+        const f = window.fetch;
+        window.fetch = (u, o) => String(u).includes('/api/search')
+            ? new Promise((r) => setTimeout(r, 700)).then(() => f(u, o)) : f(u, o);
+    }""")
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if "/api/search?" in r.url else None)
+    page.fill("#q", "save game slot")
+    page.press("#q", "Enter")
+    page.fill("#q", "job scheduler worker thread")
+    page.press("#q", "Enter")
+    expect(page).to_have_url(re.compile(r"#q=job"))
+    expect(page.locator("#q")).to_have_value("job scheduler worker thread")
+    assert len(sent) == 2
+    # 答えを待つ間に方法を替えても、打った問いで引き直す
+    page.fill("#q", "buffer pool")
+    page.press("#q", "Enter")
+    page.locator("#mode").select_option("keyword")
+    expect(page).to_have_url(re.compile(r"#q=buffer%20pool&.*mode=keyword"))
+    expect(page.locator("#q")).to_have_value("buffer pool")
+    assert page.errors == []
+
+
+def test_arrow_keys_scroll_the_settings_view_and_leave_the_results_alone(open_page, server):
+    page = open_page(server, height=640)
+    search(page, "save game slot")
+    loc = page.locator("#pv .pv-loc").inner_text()
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_focused()
+    expect(page.locator("#setv .set-h").first).to_be_visible()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    # 送り終わるのを待つ(スクロールは滑らかに動くことがある)
+    for _ in range(50):
+        if page.locator("#setv").evaluate("n => n.scrollTop") > 0:
+            break
+        page.wait_for_timeout(100)
+    assert page.locator("#setv").evaluate("n => n.scrollTop") > 0
+    page.locator(".to-search").click()
+    expect(page.locator("#pv .pv-loc")).to_have_text(loc)
+    assert page.errors == []
