@@ -12,6 +12,13 @@ from pathlib import Path
 import pytest
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+# 画面をブラウザーで動かすテスト(test_webui_e2e.py)は、Playwright が無ければ集めない(飛ばした扱いに
+# しない。SKIPPED が出ると落とす CI のジョブがあるため)。Playwright を入れる ui-e2e のジョブだけが流す
+try:
+    import playwright.sync_api  # noqa: F401
+except ImportError:
+    collect_ignore = ["test_webui_e2e.py"]
 CORPUS = FIXTURES / "corpus"
 CASES = FIXTURES / "cases.jsonl"
 

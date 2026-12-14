@@ -386,7 +386,7 @@
   // 最初の状態を読んだところで: 索引がまだ無ければ、作るところ(設定の表示)から始める。URL の質問で検索する
   function startFromHash() {
     const none = !!(S.status && S.status.no_index);
-    if (none && S.view === "search") setView("settings", { silent: true });
+    if (none && S.view === "search") setView("settings", { silent: true, focus: focusLost() || document.activeElement === $("q") });
     const q = hashQuery();
     applyHashMode();
     applyHashSources();
@@ -695,7 +695,10 @@
       if (!S.dead && (S.status || S.statusErr)) loadSettings();
       if (o.focus) $("setv").focus({ preventScroll: true });
     } else if (o.focus) {
-      focusQuery();
+      // 閉じた状態では検索欄は押せないので、「もう一度つなぐ」へ
+      const retry = S.dead ? $("notes").querySelector('[data-act="retry"]') : null;
+      if (retry) retry.focus();
+      else focusQuery();
     }
     schedulePoll();
   }
@@ -777,6 +780,7 @@
   // 「詳しく」の折りたたみ。開いたかどうかは S.open に覚える(2 秒ごとに描き直しても、閉じない)
   function moreBox(key, labelKey, rows, extra) {
     const d = el("details", "more");
+    d.dataset.key = key;
     d.open = S.open.has(key);
     const sum = el("summary", "more-s");
     sum.dataset.k = "more-" + key;
@@ -1889,6 +1893,11 @@
   }
 
   function drawSettings(box) {
+    // 押した直後の開閉(toggle の知らせはまだ来ていない)も、描き直す前に覚える
+    for (const d of box.querySelectorAll("details.more[data-key]")) {
+      if (d.open) S.open.add(d.dataset.key);
+      else S.open.delete(d.dataset.key);
+    }
     const inner = el("div", "setv-in");
     box.replaceChildren(inner);
     if (S.dead) inner.append(closedPanel());
@@ -1954,11 +1963,12 @@
         box.append(o);
       }
     }
+    // 値は、違うときだけ書く(開いている選択肢の、キーボードの位置を戻さない)
     for (const o of box.options) {
-      o.disabled = !usable.includes(o.value);
-      o.selected = o.value === S.mode;
+      const off = !usable.includes(o.value);
+      if (o.disabled !== off) o.disabled = off;
     }
-    box.value = S.mode;
+    if (box.value !== S.mode) box.value = S.mode;
     box.title = t("modeTip_" + S.mode);
     box.disabled = !!S.dead;
     const why = $("mode-why");
@@ -2086,6 +2096,7 @@
     const params = new URLSearchParams({ q, mode: S.mode, top_k: String(topK) });
     if (filtered()) for (const id of S.active) params.append("source", id);
     const seq = ++S.seq;
+    const typed = $("q").value;              // 答えを待つ間に打ち直したら、その字を書き戻さない
     setBusy(true);
     let r;
     try {
@@ -2112,7 +2123,7 @@
     const added = o.more ? S.items.findIndex((p) => !seen.has(passageKey(p))) : -1;
     S.err = null;
     S.offer = null;
-    if ($("q").value.trim() !== q) $("q").value = q;
+    if ($("q").value === typed && typed.trim() !== q) $("q").value = q;
     remember(q);
     writeHash();
     renderAll();
@@ -2169,7 +2180,8 @@
     clearTimeout(S.busyTimer);
     const list = $("list");
     list.setAttribute("aria-busy", String(on));
-    $("go").disabled = on || !!S.dead;
+    // 引いている間も、次の問いを Enter で引ける(古い答えは S.seq で捨てる)
+    $("go").disabled = !!S.dead || !!(S.status && S.status.no_index);
     if (on) {
       S.busyTimer = setTimeout(() => {
         list.classList.add("is-busy");
@@ -2959,6 +2971,7 @@
     clearTimeout(S.doneTimer);
     S.done = null;
     setBusy(false);
+    $("filter-d").open = false;
     document.body.classList.add("is-dead");
     $("q").disabled = true;
     $("go").disabled = true;
@@ -3225,7 +3238,10 @@
       else focusQuery();
       return;
     }
-    if (!S.items.length) return;
+    // 設定の表示では、矢印キーをページを送るのに使う(隠れている結果の選択は動かさない)
+    if (S.view !== "search" || !S.items.length) return;
+    // 本文の箱の中では、矢印キーで本文を送る
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && tgt && tgt.closest(".code")) return;
     const inList = !!(tgt && tgt.closest("#results"));
     // 1 文字のキー(j・k・c)は、結果か本文の側に focus があるときだけ(ほかの所で打った文字を取らない。WCAG 2.1.4)
     if ((e.key === "j" || e.key === "k" || e.key === "c") && !(tgt && tgt.closest("#results, #pv"))) return;
@@ -3330,7 +3346,7 @@
       return;
     }
     // #view=settings で開いたら、設定の表示から始める(拡張の canvas「設定」が、この形で開く)
-    if (hashParam("view") === "settings") setView("settings", { silent: true });
+    if (hashParam("view") === "settings") setView("settings", { silent: true, focus: true });
     try {
       if (S.view === "search") $("q").focus();
     } catch (e) {

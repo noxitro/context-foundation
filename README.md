@@ -223,7 +223,7 @@ before this PC is set up. It then shows only "この PC の用意" (Setup on
 this PC): choose CPU or GPU (Windows) and press "用意を始める" (Start setup).
 Progress shows in the strip, and when setup is done the same URL turns into
 the normal page. After that, the settings view shows the state of the setup
-and can swap the CPU and GPU packages, and "モデルのフォルダを指定する"
+and, under its "詳しく" (Details), can swap the CPU and GPU packages, and "モデルのフォルダを指定する"
 (Set the model folder) checks a model folder you already have on this PC
 and remembers it for every workspace. The page never downloads a model.
 

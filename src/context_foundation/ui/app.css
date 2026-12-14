@@ -878,10 +878,6 @@ body.is-settings .mode-why {
   margin-top: 12px;
 }
 
-body.is-dead .files {
-  opacity: 0.6;
-}
-
 /* ---- 本文の側 */
 
 .pv {
@@ -1583,7 +1579,8 @@ body.is-dead .files {
     outline-offset: -2px;
   }
 
-  mark {
+  mark,
+  .pick mark {
     forced-color-adjust: none;
     background: Mark;
     color: MarkText;

@@ -1,7 +1,8 @@
 """検索の画面(ctxf ui)を、本物のブラウザー(Playwright の Chromium)で動かして確かめる。
 
 サーバーは test_webui.py と同じく、このプロセスの中で起こす(フィクスチャのコーパスの索引と、テスト用の埋め込み)。
-Playwright か Chromium が無い環境では、飛ばす(CI では、ui-e2e のジョブが入れて流す)。
+Playwright が無い環境では、集めない(tests/conftest.py)。Chromium が無ければ飛ばす。CI では、ui-e2e の
+ジョブが両方を入れて流す。
 """
 from __future__ import annotations
 
@@ -9,13 +10,12 @@ import re
 
 import pytest
 
-pytest.importorskip("playwright.sync_api")
-from playwright.sync_api import Error as PlaywrightError  # noqa: E402
-from playwright.sync_api import expect, sync_playwright  # noqa: E402
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import expect, sync_playwright
 
-from context_foundation.config import find_config, load_config  # noqa: E402
+from context_foundation.config import find_config, load_config
 
-from test_webui import start, start_empty, stop  # noqa: E402
+from test_webui import start, start_empty, stop
 
 pytestmark = pytest.mark.e2e
 
@@ -38,15 +38,25 @@ def server(indexed_workspace):
     stop(ui)
 
 
-def open_page(browser, ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP"):
-    ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, locale=locale)
-    page = ctx.new_page()
-    errors: list[str] = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.goto(f"http://127.0.0.1:{ui.port}/?t={ui.token}{hash_}")
-    page.errors = errors
-    return page
+@pytest.fixture
+def open_page(browser):
+    """ページを開く。テストの終わりに、開いた context を閉じる。"""
+    contexts = []
+
+    def opener(ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP"):
+        ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, locale=locale)
+        contexts.append(ctx)
+        page = ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.goto(f"http://127.0.0.1:{ui.port}/?t={ui.token}{hash_}")
+        page.errors = errors
+        return page
+
+    yield opener
+    for ctx in contexts:
+        ctx.close()
 
 
 def search(page, q):
@@ -55,8 +65,8 @@ def search(page, q):
     expect(page.locator("#results .row").first).to_be_visible()
 
 
-def test_results_are_grouped_by_file_and_the_first_one_opens_on_the_right(browser, server):
-    page = open_page(browser, server)
+def test_results_are_grouped_by_file_and_the_first_one_opens_on_the_right(open_page, server):
+    page = open_page(server)
     expect(page.locator("#q")).to_be_focused()
     search(page, "job scheduler worker thread")
     files = page.locator("#results .file")
@@ -76,8 +86,8 @@ def test_results_are_grouped_by_file_and_the_first_one_opens_on_the_right(browse
     assert page.errors == []
 
 
-def test_keys_move_the_selection_and_escape_returns_to_the_query(browser, server):
-    page = open_page(browser, server)
+def test_keys_move_the_selection_and_escape_returns_to_the_query(open_page, server):
+    page = open_page(server)
     search(page, "save game slot")
     page.press("#q", "ArrowDown")
     expect(page.locator("#r0")).to_be_focused()
@@ -93,8 +103,8 @@ def test_keys_move_the_selection_and_escape_returns_to_the_query(browser, server
     assert page.errors == []
 
 
-def test_the_mode_is_a_select_and_is_kept_in_the_url(browser, server):
-    page = open_page(browser, server)
+def test_the_mode_is_a_select_and_is_kept_in_the_url(open_page, server):
+    page = open_page(server)
     mode = page.locator("#mode")
     expect(mode).to_have_value("hybrid")
     labels = [o.inner_text() for o in mode.locator("option").all()]
@@ -105,15 +115,16 @@ def test_the_mode_is_a_select_and_is_kept_in_the_url(browser, server):
         mode.select_option("keyword")
     expect(page).to_have_url(re.compile(r"#.*mode=keyword"))
     expect(page.locator("#results .row").first).to_be_visible()
-    # 方法を選ぶ欄で矢印キーを押しても、結果の選択は動かない
+    # 方法を選ぶ欄で矢印キーを押しても、focus は結果の行へ移らない(値が替われば、その方法で引き直す)
     mode.focus()
     page.keyboard.press("ArrowDown")
     expect(mode).to_be_focused()
+    expect(page.locator("#results .row").first).to_be_visible()
     assert page.errors == []
 
 
-def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(browser, server):
-    page = open_page(browser, server)
+def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(open_page, server):
+    page = open_page(server)
     search(page, "save game slot")
     summary = page.locator("#filter-s")
     expect(summary).to_have_text("すべてのフォルダ")
@@ -132,16 +143,18 @@ def test_the_folder_filter_opens_as_a_list_and_narrows_the_results(browser, serv
     assert page.errors == []
 
 
-def test_the_folder_list_moves_with_arrows_and_closes_when_focus_leaves(browser, server):
-    page = open_page(browser, server)
+def test_the_folder_list_moves_with_arrows_and_closes_when_focus_leaves(open_page, server):
+    page = open_page(server)
     search(page, "save game slot")
     page.locator("#filter-s").click()
     first = page.locator('#filter [data-source="engine"]')
     first.focus()
+    sel = page.locator("#pv .pv-loc").inner_text()
     page.keyboard.press("ArrowDown")
     expect(page.locator('#filter [data-source="app"]')).to_be_focused()
     # 結果の選択は動かない
     expect(page.locator("#results .row").first).to_have_class(re.compile(r"\bis-sel\b"))
+    assert page.locator("#pv .pv-loc").inner_text() == sel
     page.keyboard.press("ArrowUp")
     expect(first).to_be_focused()
     page.keyboard.press("Escape")
@@ -155,8 +168,8 @@ def test_the_folder_list_moves_with_arrows_and_closes_when_focus_leaves(browser,
     assert page.errors == []
 
 
-def test_switching_views_moves_the_focus_and_hides_the_query_messages(browser, server):
-    page = open_page(browser, server)
+def test_switching_views_moves_the_focus_and_hides_the_query_messages(open_page, server):
+    page = open_page(server)
     page.press("#q", "Enter")                         # 空の問い: 検索欄の下に知らせ
     expect(page.locator("#q-msg")).to_be_visible()
     page.locator(".to-settings").focus()
@@ -169,8 +182,8 @@ def test_switching_views_moves_the_focus_and_hides_the_query_messages(browser, s
     assert page.errors == []
 
 
-def test_settings_is_one_column_with_folded_details_and_a_way_back(browser, server):
-    page = open_page(browser, server)
+def test_settings_is_one_column_with_folded_details_and_a_way_back(open_page, server):
+    page = open_page(server)
     page.locator(".to-settings").click()
     expect(page.locator("#setv")).to_be_visible()
     expect(page.locator("#find")).to_be_hidden()
@@ -193,10 +206,10 @@ def test_settings_is_one_column_with_folded_details_and_a_way_back(browser, serv
     assert page.errors == []
 
 
-def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(browser, tmp_path, corpus_copy):
+def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(open_page, tmp_path, corpus_copy):
     ui = start_empty(corpus_copy)
     try:
-        page = open_page(browser, ui)
+        page = open_page(ui)
         expect(page.locator("#setv")).to_be_visible()
         guide = page.locator("#setv .guide")
         expect(guide).to_have_count(1)
@@ -211,8 +224,8 @@ def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(browser,
 
 
 @pytest.mark.parametrize("scheme,width", [("light", 375), ("dark", 375), ("dark", 900)])
-def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(browser, server, scheme, width):
-    page = open_page(browser, server, width=width, height=760, scheme=scheme)
+def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll(open_page, server, scheme, width):
+    page = open_page(server, width=width, height=760, scheme=scheme)
     search(page, "save game slot")
     expect(page.locator("#pv")).to_be_hidden()
     expect(page.locator("#results .row.is-sel .inplace .code")).to_be_visible()
@@ -225,11 +238,47 @@ def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll
     assert page.errors == []
 
 
-def test_the_english_page_has_its_own_words(browser, server):
-    page = open_page(browser, server, locale="en-US")
+def test_the_english_page_has_its_own_words(open_page, server):
+    page = open_page(server, locale="en-US")
     labels = [o.inner_text() for o in page.locator("#mode option").all()]
     assert labels == ["Combined", "Keyword", "Meaning"]
     search(page, "save game slot")
     expect(page.locator("#count")).to_have_text(re.compile(r"Results: \d+ · Files: \d+ · [\d.]+ s"))
     expect(page.locator("#filter-s")).to_have_text("All folders")
+    assert page.errors == []
+
+
+def test_a_new_query_typed_while_searching_is_searched_and_kept(open_page, server):
+    page = open_page(server)
+    # 検索の答えを遅らせる(ページの fetch を包む。CSP の eval の禁止には触れない)
+    page.evaluate("""() => {
+        const f = window.fetch;
+        window.fetch = (u, o) => String(u).includes('/api/search')
+            ? new Promise((r) => setTimeout(r, 700)).then(() => f(u, o)) : f(u, o);
+    }""")
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if "/api/search?" in r.url else None)
+    page.fill("#q", "save game slot")
+    page.press("#q", "Enter")
+    page.fill("#q", "job scheduler worker thread")
+    page.press("#q", "Enter")
+    expect(page).to_have_url(re.compile(r"#q=job"))
+    expect(page.locator("#q")).to_have_value("job scheduler worker thread")
+    assert len(sent) == 2
+    assert page.errors == []
+
+
+def test_arrow_keys_scroll_the_settings_view_and_leave_the_results_alone(open_page, server):
+    page = open_page(server, height=640)
+    search(page, "save game slot")
+    loc = page.locator("#pv .pv-loc").inner_text()
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_focused()
+    expect(page.locator("#setv .set-h").first).to_be_visible()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    page.wait_for_timeout(300)
+    assert page.locator("#setv").evaluate("n => n.scrollTop") > 0
+    page.locator(".to-search").click()
+    expect(page.locator("#pv .pv-loc")).to_have_text(loc)
     assert page.errors == []
