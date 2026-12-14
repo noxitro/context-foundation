@@ -2749,20 +2749,7 @@
       tries.append(b);
     }
     box.append(tries);
-    box.append(keysLine());
     return box;
-  }
-
-  function keysLine() {
-    const p = el("p", "keys");
-    const pairs = [["/", "keySearch"], ["↑ ↓", "keyMove"], ["Enter", S.status && S.status.editor.available ? "keyOpen" : "keyCopy"],
-      ["c", "keyCopy"], ["Esc", "keyEsc"]];
-    for (const [k, label] of pairs) {
-      const s = el("span", "key");
-      s.append(el("kbd", null, k), document.createTextNode(" " + t(label)));
-      p.append(s);
-    }
-    return p;
   }
 
   function zeroState() {
