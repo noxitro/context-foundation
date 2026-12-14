@@ -205,7 +205,8 @@ def test_status_counts_the_files_changed_since_indexing_in_the_background(tmp_pa
         # ファイルを変えても、間を置くまでは数え直さない。置いたら、数え直す
         (corpus_copy / "docs" / "added-note.md").write_text("# note\n", encoding="utf-8")
         assert state.freshness(False) == done and not state.fresh_thread.is_alive()
-        monkeypatch.setattr(webui, "FRESHNESS_MAX_AGE", 0.0)
+        # 0 では足りない: Windows の time.monotonic() は 15.6 ms 刻みなので、経った時間が 0 のままのことがある
+        monkeypatch.setattr(webui, "FRESHNESS_MAX_AGE", -1.0)
         before, again = _fresh_now(state)
         assert before == done                       # 数え直している間は、前の結果を出す
         assert again["added"] == 1 and again["changed"] == 0
