@@ -292,3 +292,22 @@ def test_arrow_keys_scroll_the_settings_view_and_leave_the_results_alone(open_pa
     page.locator(".to-search").click()
     expect(page.locator("#pv .pv-loc")).to_have_text(loc)
     assert page.errors == []
+
+
+def test_on_a_phone_the_tab_order_follows_the_header_as_it_looks(open_page, server):
+    page = open_page(server, width=375, height=760)
+    search(page, "save game slot")
+    ws = page.locator("#ws").bounding_box()
+    find = page.locator("#find").bounding_box()
+    gear = page.locator(".to-settings").bounding_box()
+    # 1 段目に名前、2 段目に検索欄と設定のボタン(検索欄の右)
+    assert ws["y"] + ws["height"] <= find["y"]
+    assert abs((gear["y"] + gear["height"] / 2) - (find["y"] + find["height"] / 2)) < 4
+    assert gear["x"] >= find["x"] + find["width"]
+    # Tab は、見た目と同じ順に進む: 検索欄 → 方法 → 設定のボタン
+    page.locator("#q").focus()
+    page.keyboard.press("Tab")
+    expect(page.locator("#mode")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(page.locator(".to-settings")).to_be_focused()
+    assert page.errors == []
