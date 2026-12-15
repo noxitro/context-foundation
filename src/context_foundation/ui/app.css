@@ -230,6 +230,12 @@ mark {
   white-space: nowrap;
 }
 
+/* 名前は、サーバーがページに入れて返す(状態を読む前から出ている)。名前の無いページ(サーバーを通さずに
+   開いた、など)では、空の箱と隙間を出さない */
+.ws:empty {
+  display: none;
+}
+
 .set-title {
   font-size: 14px;
   color: var(--text-2);
@@ -1519,28 +1525,20 @@ body.is-dead .mode-why {
   }
 
   /* 検索の表示: 1 段目に作業フォルダの名前、2 段目に検索欄と設定のボタン。見た目の並びを
-     DOM の並び(Tab の順)と同じにする(order で入れ替えない)。名前は状態を読んでから入るので、
-     1 段目の高さ(1 行分)は先に取っておく(名前が入ったときに、下がずれない) */
+     DOM の並び(Tab の順)と同じにする(order で入れ替えない) */
   body:not(.is-settings) .ws {
     flex-basis: 100%;
     max-width: none;
-    min-height: 1.5em;
   }
 
-  /* 状態を読めないまま閉じたとき(名前が入らない)は、空の 1 段目を出さない */
-  body.is-dead .ws:empty {
-    display: none;
-  }
-
-  /* 設定の表示: 「検索に戻る」・名前・「/ 設定」を 1 段のまま並べる。入りきらないときは、
-     名前を「…」で切る(「/ 設定」だけを次の段に落とさない) */
-  body.is-settings .top {
-    flex-wrap: nowrap;
-  }
-
-  body.is-settings .view-b,
-  body.is-settings .set-title {
-    flex-shrink: 0;
+  /* 設定の表示: 「検索に戻る」・名前・「/ 設定」を 1 段に並べ、入りきらない名前は「…」で切る。名前の幅を
+     段を折る判断に数えない(flex-basis: 0)ので、長い名前で「/ 設定」だけが次の段に落ちない。名前は
+     文字の幅まで伸びる(max-content。「/ 設定」は名前のすぐ右)。「検索に戻る」と「/ 設定」だけでも
+     入りきらない幅では、横にはみ出さずに「/ 設定」が次の段に下りる */
+  body.is-settings .ws {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: max-content;
   }
 
   .find {

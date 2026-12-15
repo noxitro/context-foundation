@@ -34,8 +34,10 @@ API の約束(画面を作る人は、これだけを見て作れるように書
     要求か。問い(query)と合言葉は書かない)
 
 GET /?t=<token>
-  画面(ui/index.html)。中の文字列 __CF_TOKEN__ を token に置き換えて返す。画面は
-  <meta name="cf-token" content="__CF_TOKEN__"> から token を読み、API の要求に X-CF-Token ヘッダーで付ける。
+  画面(ui/index.html)。中の文字列 __CF_TOKEN__ を token に、<!--__CF_WS__--> を作業フォルダの名前(HTML の文字に
+  直したもの)に置き換えて返す。画面は <meta name="cf-token" content="__CF_TOKEN__"> から token を読み、API の要求に
+  X-CF-Token ヘッダーで付ける。名前は、状態を読む前から上の段に出しておくため(名前が後から入って、検索欄などが
+  ずれないように)。
   token が無い・違う → 403(text/plain。/context-find か ctxf ui で開き直すように書いた短い文)。
   最初の質問は URL の fragment で渡る: http://127.0.0.1:<port>/?t=<token>#q=<encodeURIComponent(質問)>
   (fragment はサーバーに届かない。画面の JS が location.hash から読む)
@@ -245,6 +247,7 @@ CSP: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' dat
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import os
 import re
@@ -265,6 +268,7 @@ from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, C
 
 UI_DIR = Path(__file__).parent / "ui"
 TOKEN_PLACEHOLDER = b"__CF_TOKEN__"
+WS_PLACEHOLDER = b"<!--__CF_WS__-->"   # 上の段の作業フォルダの名前(状態を読む前から出す)
 # 拡張子ごとの Content-Type。ここに無い拡張子のファイルは、ui フォルダにあっても出さない
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -1728,6 +1732,8 @@ class Handler(BaseHTTPRequestHandler):
             self._text(500, "index.html が見つかりません(入れ直してください)\n")
             return
         body = body.replace(TOKEN_PLACEHOLDER, self.server.token.encode("ascii"))
+        name = self.server.state._workspace_info()["name"]
+        body = body.replace(WS_PLACEHOLDER, html.escape(name, quote=False).encode("utf-8"))
         self._send(200, body, CONTENT_TYPES[".html"])
 
     def do_POST(self):

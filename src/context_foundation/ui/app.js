@@ -245,9 +245,11 @@
 
   function errorText(e) {
     const key = "err_" + e.code;
-    if (Object.prototype.hasOwnProperty.call(TEXT, key)) return t(key, { max: NF.format(maxQueryBytes()) });
+    // 文に差し込むもの(問いの長さの上限・HTTP の状態)は、どの文にも両方渡す(err_http も、ここに来る)
+    const vars = { max: NF.format(maxQueryBytes()), status: e.status || "?" };
+    if (Object.prototype.hasOwnProperty.call(TEXT, key)) return t(key, vars);
     if (LANG === "ja" && e.serverMessage) return e.serverMessage;
-    return t("err_http", { status: e.status || "?" });
+    return t("err_http", vars);
   }
 
   // 用意(setup)の前の画面か(サーバーが、標準ライブラリだけで動いている)
@@ -468,7 +470,8 @@
       loadStatus(false);
       return;
     }
-    // 索引の古さを数え終えた・数え直した(索引は替わっていないので、上の段と結果の上の行だけ描き直す)
+    // 索引の古さを数え終えた・数え直した(索引は替わっていないので、renderBand で上の段・進み具合の欄・
+    // 結果の上の行だけ描き直す)
     if (S.status && JSON.stringify(act.freshness || null) !== JSON.stringify(S.status.freshness || null)) {
       S.status.freshness = act.freshness;
       renderBand();

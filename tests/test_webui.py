@@ -126,12 +126,27 @@ def test_the_page_needs_the_token_and_gets_it_filled_in(ui):
     text = body.decode("utf-8")
     assert status == 200 and headers["content-type"].startswith("text/html")
     assert f'<meta name="cf-token" content="{ui.token}">' in text and "__CF_TOKEN__" not in text
+    # 作業フォルダの名前も、状態を読む前から上の段に出ているように入れて返す
+    assert f'<h1 class="ws" id="ws" translate="no">{ui.state.workspace.name}</h1>' in text and "__CF_WS__" not in text
     assert csp_ok(headers) and "frame-ancestors" not in CSP
     assert headers["x-content-type-options"] == "nosniff" and headers["referrer-policy"] == "no-referrer"
     assert headers["cache-control"] == "no-store"
     assert not any(k.startswith("access-control-") for k in headers)
     status, headers, body = request(ui, "HEAD", f"/?t={ui.token}")
     assert status == 200 and body == b""
+
+
+def test_the_workspace_name_in_the_page_is_escaped(tmp_path):
+    ws = tmp_path / "a&b"
+    ws.mkdir()
+    server = start_empty(ws)
+    try:
+        status, _, body = request(server, "GET", f"/?t={server.token}")
+        text = body.decode("utf-8")
+        assert status == 200
+        assert '<h1 class="ws" id="ws" translate="no">a&amp;b</h1>' in text and "__CF_WS__" not in text
+    finally:
+        stop(server)
 
 
 def test_host_and_origin_must_be_this_server(ui):
