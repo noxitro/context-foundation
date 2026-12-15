@@ -398,7 +398,7 @@ def _read_state(cfg: Config) -> dict | None:
     for k in ("state", "result", "message", "started", "finished", "seconds", "pid"):
         if raw.get(k) is not None:
             out[k] = raw[k]
-    # 確かめで済まず、索引を書き直している印と、そのわけ(走っている間だけ。画面が、進み具合の帯に出す)
+    # 確かめで済まず、索引を書き直している印と、そのわけ(走っている間だけ。画面が、進み具合の欄に出す)
     if raw.get("state") == "running":
         for k in ("phase", "reason"):
             if isinstance(raw.get(k), str):
@@ -414,7 +414,7 @@ def _read_state(cfg: Config) -> dict | None:
     return out
 
 
-# ---- 手動の索引づくりの様子(検索の画面の進み具合の帯に出す。0.7.3 から) ----
+# ---- 手動の索引づくりの様子(検索の画面の進み具合の欄に出す。0.7.3 から) ----
 
 BUILD_LOG_NAME = "context-index.log"     # 検索の画面から始めた索引づくりのログ(毎回書き直す)
 BUILD_LOG_FRESH_SECONDS = 120            # ログが、これより前に書かれたままなら、今の索引づくりのものとはみなさない
