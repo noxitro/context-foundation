@@ -448,6 +448,14 @@ def test_on_a_very_narrow_page_the_buttons_and_the_folder_list_stay_inside(open_
     box = page.locator("#filter").bounding_box()
     assert box["x"] >= 0 and box["x"] + box["width"] <= width
     assert no_sideways_scroll(page)
+    # 縦のスクロールバーが幅を取る画面(Windows など)でも切れない。テストのブラウザーはスクロールバーを
+    # 出さないので、右の余白で代える(画面の幅 100vw は変わらず、ページの幅だけが狭まる)
+    page.keyboard.press("Escape")
+    page.add_style_tag(content="body { margin-right: 17px; }")
+    page.locator("#filter-s").click()
+    expect(page.locator("#filter")).to_be_visible()
+    box = page.locator("#filter").bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width - 17
     assert page.errors == []
 
 

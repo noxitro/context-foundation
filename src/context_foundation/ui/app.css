@@ -425,13 +425,16 @@ body.is-dead .mode-why {
 
 /* ---- 結果の上の 1 行: 件数・索引の古さ・意味の検索・フォルダの絞り込み */
 
+/* フォルダの絞り込みの一覧は、この行を基準に置く(行の幅は画面の幅。スクロールバーの幅は入らない) */
 .bar {
+  --bar-pad: 16px;
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 14px;
   min-height: 36px;
-  padding: 4px 16px;
+  padding: 4px var(--bar-pad);
   border-bottom: 1px solid var(--line);
   color: var(--text-2);
   font-size: 12.5px;
@@ -486,7 +489,6 @@ body.is-dead .mode-why {
 }
 
 .filter-d {
-  position: relative;
   margin-left: auto;
 }
 
@@ -521,14 +523,16 @@ body.is-dead .mode-why {
 
 .filter {
   position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
+  right: var(--bar-pad);
+  margin-top: 4px;
   z-index: 10;
   display: flex;
   flex-direction: column;
-  /* 狭い画面でも左の端が切れないよう、画面の幅(左右の余白を除く)を超えない */
-  min-width: min(240px, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  /* 縦は、開くボタンのすぐ下(top を決めず、元の流れの位置に置く)。右の端は開くボタンの右の端にそろえ、
+     狭い画面でも左の端が切れないよう、行の幅(左右の余白を除く)を超えない */
+  min-width: min(250px, 100% - 2 * var(--bar-pad));
+  max-width: calc(100% - 2 * var(--bar-pad));
   max-height: 60vh;
   overflow: auto;
   padding: 4px;
@@ -1560,7 +1564,7 @@ body.is-dead .mode-why {
   }
 
   .bar {
-    padding: 4px 12px;
+    --bar-pad: 12px;
   }
 
   .file-h,
