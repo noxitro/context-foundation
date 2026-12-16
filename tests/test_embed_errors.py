@@ -321,9 +321,13 @@ def test_the_index_says_when_the_cpu_finished_what_the_gpu_started(tmp_path, cor
 
 
 class _FakeTokenizer(_Tok):
+    """tokenizers 0.x の形。切り方と埋め方は、読んだものの関数で決める。"""
     @staticmethod
     def from_file(path):
         return _FakeTokenizer()
+
+    def __init__(self):
+        self.max_length, self.padding = None, "tokenizer.json の埋め方"
 
     def enable_truncation(self, max_length):
         self.max_length = max_length
@@ -332,7 +336,28 @@ class _FakeTokenizer(_Tok):
         return None
 
     def no_padding(self):
-        pass
+        self.padding = None
+
+
+class _FakeTokenizer1:
+    """tokenizers 1.0 の形。読んだものは設定だけを持ち、切り方と埋め方は属性で決め、compile() が返すもので文を分ける。"""
+    @staticmethod
+    def from_file(path):
+        return _FakeTokenizer1()
+
+    def __init__(self):
+        self.truncation, self.padding = None, "tokenizer.json の埋め方"
+
+    def compile(self):
+        return _Compiled(self.truncation, self.padding)
+
+
+class _Compiled(_Tok):
+    def __init__(self, truncation, padding):
+        self.truncation, self.padding = truncation, padding
+
+    def token_to_id(self, token):
+        return 1 if token == "<pad>" else None
 
 
 @pytest.fixture
@@ -361,6 +386,22 @@ def fake_runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(embed, "resolve_model", lambda cfg: spec)
     monkeypatch.delenv("CF_TEST_EMBEDDER")
     return SimpleNamespace(sessions=sessions, asked=asked, spec=spec)
+
+
+def test_the_tokenizer_cuts_at_the_model_limit_and_does_not_pad_with_tokenizers_0_and_1(fake_runtime, monkeypatch):
+    """tokenizers 0.x(enable_truncation・no_padding)でも、1.0(属性で決めて compile())でも、同じ設定で文を分ける。"""
+    import sys
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    emb = embed.OnnxEmbedder(fake_runtime.spec)
+    assert isinstance(emb.tok, _FakeTokenizer) and emb.tok.max_length == 16 and emb.tok.padding is None
+    assert emb.pad_id == 0
+
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(
+        Tokenizer=_FakeTokenizer1, Truncation=lambda max_length: SimpleNamespace(max_length=max_length)))
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    emb = embed.OnnxEmbedder(fake_runtime.spec)
+    assert isinstance(emb.tok, _Compiled) and emb.tok.truncation.max_length == 16 and emb.tok.padding is None
+    assert emb.pad_id == 1 and emb.embed_passages(["a", "longer"]).shape == (2, 4)
 
 
 def test_a_real_embedder_checks_the_provider_and_turns_off_the_silent_fallback(fake_runtime):
