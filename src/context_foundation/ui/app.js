@@ -10,7 +10,7 @@
   const MODES = ["hybrid", "keyword", "semantic"];
   const POLL_MS = 2000;
   const WATCH_MS = 5000;        // 何も走っていない間、索引の書き直しが始まったかを見に行く間隔
-  const DONE_MS = 8000;         // 終わった知らせを、進み具合の帯に出しておく時間
+  const DONE_MS = 8000;         // 終わった知らせを、進み具合の欄に出しておく時間
   const GRACE_MS = 30000;       // サーバーが入れ替わる間(用意の前後)、つながらなくても待つ時間
   const RETRY_MS = 700;         // その間、つなぎ直す間隔
   const ERR_TRIES = 3;          // 状態を読めないとき、索引が替わるのを待たずに読み直す回数
@@ -245,9 +245,11 @@
 
   function errorText(e) {
     const key = "err_" + e.code;
-    if (Object.prototype.hasOwnProperty.call(TEXT, key)) return t(key, { max: NF.format(maxQueryBytes()) });
+    // 文に差し込むもの(問いの長さの上限・HTTP の状態)は、どの文にも両方渡す(err_http も、ここに来る)
+    const vars = { max: NF.format(maxQueryBytes()), status: e.status || "?" };
+    if (Object.prototype.hasOwnProperty.call(TEXT, key)) return t(key, vars);
     if (LANG === "ja" && e.serverMessage) return e.serverMessage;
-    return t("err_http", { status: e.status || "?" });
+    return t("err_http", vars);
   }
 
   // 用意(setup)の前の画面か(サーバーが、標準ライブラリだけで動いている)
@@ -468,7 +470,8 @@
       loadStatus(false);
       return;
     }
-    // 索引の古さを数え終えた・数え直した(索引は替わっていないので、帯だけ描き直す)
+    // 索引の古さを数え終えた・数え直した(索引は替わっていないので、renderBand で上の段・進み具合の欄・
+    // 結果の上の行だけ描き直す)
     if (S.status && JSON.stringify(act.freshness || null) !== JSON.stringify(S.status.freshness || null)) {
       S.status.freshness = act.freshness;
       renderBand();
@@ -476,7 +479,7 @@
     schedulePoll();
   }
 
-  // 書き直しが終わったことを、進み具合の帯に少しの間 出す
+  // 書き直しが終わったことを、進み具合の欄に少しの間 出す
   function finishRun(was, st, replaced) {
     let kind = "ok";
     let text = "";
@@ -606,7 +609,7 @@
   }
 
   // 索引の古さ(索引の後に変わったファイルの数)。変わったものがあるときだけ、結果の上の行に出す。押すと設定の表示
-  // (「更新する」がある)へ移る。書き直している間は出さない(進み具合の帯が出る)
+  // (「更新する」がある)へ移る。書き直している間は出さない(進み具合の欄が出る)
   function renderFresh(facts, st) {
     if (S.dead || runOf(st)) return;
     const n = freshNote(st);
@@ -620,7 +623,7 @@
     facts.append(b);
   }
 
-  // ---- 進み具合の帯(帯の下の段。検索と設定のどちらの表示でも見える)
+  // ---- 進み具合の欄(上の段の下。検索と設定のどちらの表示でも見える)
 
   function phaseText(p) {
     if (!p) return "";

@@ -58,7 +58,7 @@ as a fallback for when the MCP tools are not available. A Copilot CLI
 that takes no arguments, and that runs without calling the model, so it
 uses no tokens. It opens a search page (in a canvas, or in the browser; on
 its settings view while setup or the index is missing), and the settings
-view does the rest with buttons and a progress line: it installs the Python
+view does the rest with buttons and a progress bar: it installs the Python
 dependencies (CPU or GPU build on Windows), registers the folder of an
 embedding model already on the PC (it never downloads the model), builds or
 updates the index, and changes the searched folders. The page opens even
@@ -194,7 +194,7 @@ on this PC. Details such as the last automatic update, where things are
 kept and versions open under each section's "詳しく" (Details). In the
 GitHub Copilot app the canvas "コード検索の設定" opens the same view. While the index is
 being rewritten (the automatic update at session start, or a build started
-from the page), both views show a progress line under the header: what
+from the page), both views show a progress bar under the header: what
 is running, the percentage and the time left.
 
 Index freshness (since 0.8.7): when files changed since the index was

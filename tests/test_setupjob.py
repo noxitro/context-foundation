@@ -217,7 +217,9 @@ def test_before_setup_the_page_says_so_and_refuses_the_rest(fake, tmp_path):
                            ("/api/model", {"action": "forget"}), ("/api/open", {"source": "a", "path": "b", "line": 1})):
             status, out = post_json(ui, path, body)
             assert status == 409 and out["error"]["code"] == "not_set_up", path
-        assert request(ui, "GET", f"/?t={ui.token}")[0] == 200       # 画面そのものは開く
+        status, _, page = request(ui, "GET", f"/?t={ui.token}")
+        assert status == 200                                          # 画面そのものは開く
+        assert f'translate="no">{tmp_path.name}</h1>' in page.decode("utf-8")   # 名前も入っている
     finally:
         stop(ui)
 

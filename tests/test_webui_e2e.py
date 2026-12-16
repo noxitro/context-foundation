@@ -43,9 +43,11 @@ def open_page(browser):
     """ページを開く。テストの終わりに、開いた context を閉じる。"""
     contexts = []
 
-    def opener(ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP"):
+    def opener(ui, *, hash_="", width=1280, height=800, scheme="dark", locale="ja-JP", init=None):
         ctx = browser.new_context(viewport={"width": width, "height": height}, color_scheme=scheme, locale=locale)
         contexts.append(ctx)
+        if init:                                      # ページの script より先に流す(fetch を包む、など)
+            ctx.add_init_script(init)
         page = ctx.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -301,6 +303,7 @@ def test_on_a_phone_the_tab_order_follows_the_header_as_it_looks(open_page, serv
     find = page.locator("#find").bounding_box()
     gear = page.locator(".to-settings").bounding_box()
     # 1 段目に名前、2 段目に検索欄と設定のボタン(検索欄の右)
+    assert ws["height"] > 0
     assert ws["y"] + ws["height"] <= find["y"]
     assert abs((gear["y"] + gear["height"] / 2) - (find["y"] + find["height"] / 2)) < 4
     assert gear["x"] >= find["x"] + find["width"]
@@ -310,4 +313,117 @@ def test_on_a_phone_the_tab_order_follows_the_header_as_it_looks(open_page, serv
     expect(page.locator("#mode")).to_be_focused()
     page.keyboard.press("Tab")
     expect(page.locator(".to-settings")).to_be_focused()
+    assert page.errors == []
+
+
+# 状態(/api/status)の答えを、ページの fetch を包んで替える(ページの script より先に流す)
+HOLD_STATUS = """(() => {
+    const f = window.fetch;
+    let go;
+    const held = new Promise((r) => { go = r; });
+    window.__releaseStatus = go;
+    window.fetch = (u, o) => String(u).includes('/api/status') ? held.then(() => f(u, o)) : f(u, o);
+})();"""
+
+
+def answer_status(code):
+    """/api/status に、この HTTP の状態で答える(本文は {}。誤りの code は無い)。"""
+    return """(() => {
+    const f = window.fetch;
+    window.fetch = (u, o) => String(u).includes('/api/status')
+        ? Promise.resolve(new Response('{}', { status: %d, headers: { 'content-type': 'application/json' } }))
+        : f(u, o);
+})();""" % code
+
+
+LONG_NAME = "a-rather-long-workspace-folder-name"
+
+LONG_NAME_STATUS = """(() => {
+    const f = window.fetch;
+    window.fetch = async (u, o) => {
+        const r = await f(u, o);
+        if (!String(u).includes('/api/status') || !r.ok) return r;
+        const d = await r.json();
+        d.workspace.name = '%s';
+        return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
+    };
+})();""" % LONG_NAME
+
+
+@pytest.mark.parametrize("width,hash_,target", [
+    (375, "", "#find"), (1280, "", "#find"), (375, "#view=settings", "#set-title"), (1280, "#view=settings", "#set-title"),
+])
+def test_the_name_is_there_before_the_status_so_nothing_moves_when_it_arrives(open_page, server, width, hash_, target):
+    page = open_page(server, width=width, height=760, hash_=hash_, init=HOLD_STATUS)
+    # 状態を読む前から、サーバーがページに入れた名前が出ている
+    expect(page.locator("#ws")).to_have_text(server.state.workspace.name)
+    expect(page.locator(target)).to_be_visible()
+    before = page.locator(target).bounding_box()
+    page.evaluate("window.__releaseStatus()")
+    expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))     # 状態を読んで、上の段を描き直した
+    after = page.locator(target).bounding_box()
+    # 検索欄(設定の表示では「/ 設定」)は、縦にも横にも動かない
+    assert abs(after["x"] - before["x"]) < 1 and abs(after["y"] - before["y"]) < 1
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("code", [403, 500])
+def test_on_a_phone_a_page_that_cannot_read_the_status_keeps_the_name_on_the_first_row(open_page, server, code):
+    page = open_page(server, width=375, height=760, init=answer_status(code))
+    if code == 403:
+        # 合言葉を断られた: 閉じた状態にする
+        expect(page.locator("body")).to_have_class(re.compile(r"\bis-dead\b"))
+    else:
+        # サーバーは動いている: 閉じずに、わけ(HTTP の状態を差し込んだ文)を出して、見に行き続ける
+        expect(page.locator("#notes")).to_contain_text("500")
+        expect(page.locator("#notes")).not_to_contain_text("{status}")
+        expect(page.locator("body")).not_to_have_class(re.compile(r"\bis-dead\b"))
+    expect(page.locator("#ws")).to_have_text(server.state.workspace.name)
+    ws = page.locator("#ws").bounding_box()
+    find = page.locator("#find").bounding_box()
+    gear = page.locator(".to-settings").bounding_box()
+    # 1 段目に名前、すぐ下の 2 段目に検索欄と設定のボタン(空の段を挟まない)
+    assert ws["height"] > 0
+    assert 0 <= find["y"] - (ws["y"] + ws["height"]) < 12
+    assert abs((gear["y"] + gear["height"] / 2) - (find["y"] + find["height"] / 2)) < 4
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("locale,width", [("ja-JP", 320), ("en-US", 375)])
+def test_on_a_phone_the_settings_header_stays_on_one_row(open_page, server, locale, width):
+    page = open_page(server, width=width, height=760, locale=locale, init=LONG_NAME_STATUS)
+    expect(page.locator("#ws")).to_have_text(LONG_NAME)
+    # 検索の表示: 名前は 1 段目を独り占めする
+    ws = page.locator("#ws").bounding_box()
+    find = page.locator("#find").bounding_box()
+    assert ws["height"] > 0
+    assert ws["y"] + ws["height"] <= find["y"]
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    back = page.locator(".to-search").bounding_box()
+    ws = page.locator("#ws").bounding_box()
+    title = page.locator("#set-title").bounding_box()
+    # 設定の表示: 「検索に戻る」・名前・「/ 設定」が 1 段に、この順で並ぶ
+    mid = back["y"] + back["height"] / 2
+    for box in (ws, title):
+        assert abs((box["y"] + box["height"] / 2) - mid) < 4
+    assert back["x"] + back["width"] <= ws["x"]
+    assert ws["x"] + ws["width"] <= title["x"]
+    assert title["x"] + title["width"] <= width
+    # 入りきらない名前は「…」で切る
+    assert page.locator("#ws").evaluate("n => n.scrollWidth > n.clientWidth")
+    assert page.errors == []
+
+
+def test_on_a_very_narrow_page_the_settings_header_does_not_scroll_sideways(open_page, server):
+    page = open_page(server, width=200, height=760, locale="en-US", init=LONG_NAME_STATUS)
+    expect(page.locator("#ws")).to_have_text(LONG_NAME)
+    page.locator(".to-settings").click()
+    expect(page.locator("#setv")).to_be_visible()
+    # 「Back to search」と「/ Settings」だけでも入りきらない幅: 横にはみ出さずに、「/ Settings」が次の段に下りる
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+    back = page.locator(".to-search").bounding_box()
+    title = page.locator("#set-title").bounding_box()
+    assert title["y"] >= back["y"] + back["height"]
+    assert title["x"] + title["width"] <= 200
     assert page.errors == []
