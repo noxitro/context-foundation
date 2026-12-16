@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-foundation"
-version = "0.8.8"
+version = "0.8.9"
 description = "Retrieval-only search tool: find evidence passages in large codebases and design documents from natural-language questions."
 readme = "README.md"
 license = "MIT"
@@ -18,11 +18,11 @@ dependencies = [
     "tree-sitter-c-sharp>=0.23",
     # 手元で計算する埋め込み(ONNX)と、ベクトルの総当たり。
     # 上限は、次の大きな版(major)の手前。大きな版で壊れたことがあるもの(numpy 1→2、huggingface_hub 0→1、
-    # jsonschema 3→4)と、索引を作る onnxruntime に付ける。版を固定した一覧(lock)は持たない(OS と Python の版ごとに
+    # jsonschema 3→4、tokenizers 0→1)と、索引を作る onnxruntime に付ける。版を固定した一覧(lock)は持たない(OS と Python の版ごとに
     # 配布物が違い、保つ手間が大きい)。PyPI の新しい版で壊れたことは、CI の週 1 回の実行で気づく
     "numpy>=2.0,<3",
     "onnxruntime>=1.20,<2",
-    "tokenizers>=0.21",
+    "tokenizers>=0.21,<1",
     # 0.36 より前は、Windows で長いパス(260 文字を超える)のモデルの取得が失敗する
     "huggingface_hub>=0.36,<3",
     # cases.jsonl / results.jsonl の検査
