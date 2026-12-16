@@ -149,14 +149,31 @@ def test_the_workspace_name_in_the_page_is_escaped(tmp_path):
         stop(server)
 
 
-def test_a_workspace_name_that_is_not_utf8_still_gets_the_page(tmp_path):
-    """名前に UTF-8 にできない文字があっても、ページは返る(つながりが切れない)。"""
+def test_a_workspace_name_that_is_not_utf8_still_gets_the_page_and_the_status(tmp_path):
+    """名前に UTF-8 にできない文字があっても、ページと状態は返る(つながりが切れない・500 にならない)。"""
     server = start_empty(tmp_path)
-    server.state._workspace_info = lambda: {"name": "bad\udcffname", "path": str(tmp_path)}
+    name = "bad\udcffname"
+    server.state._workspace_info = lambda: {"name": name, "path": str(tmp_path / name)}
     try:
         status, _, body = request(server, "GET", f"/?t={server.token}")
         assert status == 200
         assert '<h1 class="ws" id="ws" translate="no">bad?name</h1>' in body.decode("utf-8")
+        # 状態は JSON の \uXXXX で返り、読むと同じ文字に戻る
+        status, st = api(server, "/api/status")
+        assert status == 200 and st["workspace"]["name"] == name and st["workspace"]["path"].endswith(name)
+    finally:
+        stop(server)
+
+
+def test_a_workspace_at_a_drive_root_shows_the_root_as_its_name(tmp_path):
+    """ドライブの根(名前が空)では、根のパスを名前として出す。"""
+    server = start_empty(tmp_path)
+    root = Path(tmp_path.anchor)
+    server.state.workspace = root
+    try:
+        status, _, body = request(server, "GET", f"/?t={server.token}")
+        assert status == 200 and root.name == ""
+        assert f'<h1 class="ws" id="ws" translate="no">{str(root)}</h1>' in body.decode("utf-8")
     finally:
         stop(server)
 

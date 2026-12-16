@@ -427,3 +427,99 @@ def test_on_a_very_narrow_page_the_settings_header_does_not_scroll_sideways(open
     assert title["y"] >= back["y"] + back["height"]
     assert title["x"] + title["width"] <= 200
     assert page.errors == []
+
+
+def no_sideways_scroll(page):
+    return page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
+
+
+@pytest.mark.parametrize("locale,width", [("en-US", 200), ("en-US", 240), ("ja-JP", 200)])
+def test_on_a_very_narrow_page_the_buttons_and_the_folder_list_stay_inside(open_page, server, locale, width):
+    page = open_page(server, width=width, height=760, locale=locale)
+    # 問いの見本のボタン: 入りきらない文言は、ボタンの中で折り返す(横にはみ出さない)
+    expect(page.locator(".tries .btn").first).to_be_visible()
+    assert no_sideways_scroll(page)
+    rights = page.locator(".tries .btn").evaluate_all("bs => bs.map(b => b.getBoundingClientRect().right)")
+    assert rights and max(rights) <= width
+    # フォルダの絞り込みの一覧: 左の端が画面の外に切れない
+    search(page, "save game slot")
+    page.locator("#filter-s").click()
+    expect(page.locator("#filter")).to_be_visible()
+    box = page.locator("#filter").bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width
+    assert no_sideways_scroll(page)
+    # 縦のスクロールバーが幅を取る画面(Windows など)でも切れない。テストのブラウザーはスクロールバーを
+    # 出さないので、右の余白で代える(画面の幅 100vw は変わらず、ページの幅だけが狭まる)
+    page.keyboard.press("Escape")
+    page.evaluate("document.body.style.marginRight = '17px'")     # CSSOM で替える(CSP は style の要素を断る)
+    page.locator("#filter-s").click()
+    expect(page.locator("#filter")).to_be_visible()
+    box = page.locator("#filter").bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width - 17
+    assert page.errors == []
+
+
+def test_on_a_very_narrow_page_the_folders_to_index_fit_in_one_column(open_page, corpus_copy):
+    ui = start_empty(corpus_copy)
+    try:
+        page = open_page(ui, width=200, height=760, locale="en-US")
+        expect(page.locator("#setv .fold-i").first).to_be_visible()
+        # 設定の表示の中も、横に送らずに読める
+        assert page.locator("#setv").evaluate("n => n.scrollWidth <= n.clientWidth")
+        rights = page.locator("#setv .fold-i").evaluate_all("ls => ls.map(l => l.getBoundingClientRect().right)")
+        assert max(rights) <= 200
+        assert page.errors == []
+    finally:
+        stop(ui)
+
+
+def test_in_settings_a_long_name_is_not_cut_to_a_sliver_and_is_shown_whole_when_it_fits(open_page, server):
+    # 狭い幅: 名前に 4em も残らないなら、「/ 設定」が次の段に下りる(名前が「…」だけにならない)
+    page = open_page(server, width=240, height=760, locale="en-US", hash_="#view=settings", init=LONG_NAME_STATUS)
+    expect(page.locator("#ws")).to_have_text(LONG_NAME)
+    expect(page.locator("#set-title")).to_be_visible()
+    ws = page.locator("#ws").bounding_box()
+    assert ws["width"] >= 50
+    assert no_sideways_scroll(page)
+    # 広い幅: 同じ段に検索欄が無いので、22 文字で切らずに入るだけ出す
+    page = open_page(server, width=1280, height=760, locale="en-US", hash_="#view=settings", init=LONG_NAME_STATUS)
+    expect(page.locator("#ws")).to_have_text(LONG_NAME)
+    expect(page.locator("#set-title")).to_be_visible()
+    assert page.locator("#ws").evaluate("n => n.scrollWidth <= n.clientWidth")
+    # 検索の表示では、検索欄に場所を残すため 22 文字で切る
+    page.locator(".to-search").click()
+    expect(page.locator("#find")).to_be_visible()
+    assert page.locator("#ws").evaluate("n => n.scrollWidth > n.clientWidth")
+    assert page.errors == []
+
+
+# 幅の広い字(Linux の既定の字など)に替える。CSSOM で、ページの CSS に規則を足す(CSP は style の要素を断る)
+WIDE_FONTS = """() => { const s = [...document.styleSheets].find(x => x.href && x.href.includes('app.css'));
+  s.insertRule('body, button, input, select { font-family: Verdana, "DejaVu Sans", sans-serif !important; }', s.cssRules.length);
+  s.insertRule('.mono, .code, .row, .pv-loc { font-family: "Courier New", "DejaVu Sans Mono", monospace !important; }', s.cssRules.length); }"""
+
+# 状態の答えで、エディターを使える(「VS Code で開く」を出す)ことにする
+WITH_EDITOR = """(() => {
+    const f = window.fetch;
+    window.fetch = async (u, o) => {
+        const r = await f(u, o);
+        if (!String(u).includes('/api/status') || !r.ok) return r;
+        const d = await r.json();
+        d.editor = { available: true, name: 'VS Code' };
+        return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
+    };
+})();"""
+
+
+@pytest.mark.parametrize("width", [200, 240])
+def test_on_a_very_narrow_page_the_opened_passage_stays_inside_even_with_wide_fonts(open_page, server, width):
+    page = open_page(server, width=width, height=760, locale="en-US", init=WITH_EDITOR)
+    expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))
+    page.evaluate(WIDE_FONTS)
+    search(page, "save game slot")
+    opener = page.locator('#results .row.is-sel [data-act="open"]')
+    expect(opener).to_be_visible()
+    # 選んだ行の下に開いた本文の、「VS Code で開く」も画面の中に収まる(文言はボタンの中で折り返す)
+    assert opener.bounding_box()["x"] + opener.bounding_box()["width"] <= width
+    assert no_sideways_scroll(page)
+    assert page.errors == []

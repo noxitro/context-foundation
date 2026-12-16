@@ -1607,7 +1607,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, text.encode("utf-8"), "text/plain; charset=utf-8", extra=extra)
 
     def _json(self, status: int, obj: dict):
-        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        # UTF-8 にできない文字(名前やパスの、対になっていないサロゲート)は、JSON の \uXXXX にして返す。
+        # 文字列の中にしか出ないので JSON として正しく、画面が送り返しても同じ文字に戻る
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8", "backslashreplace")
         self._send(status, body, "application/json; charset=utf-8")
 
     def _error(self, e: ApiError):
