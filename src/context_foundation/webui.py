@@ -1733,7 +1733,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         body = body.replace(TOKEN_PLACEHOLDER, self.server.token.encode("ascii"))
         name = self.server.state._workspace_info()["name"]
-        body = body.replace(WS_PLACEHOLDER, html.escape(name, quote=False).encode("utf-8"))
+        # 名前に UTF-8 にできない文字(対になっていないサロゲートなど)があっても、「?」に替えてページは返す
+        body = body.replace(WS_PLACEHOLDER, html.escape(name, quote=False).encode("utf-8", "replace"))
         self._send(200, body, CONTENT_TYPES[".html"])
 
     def do_POST(self):

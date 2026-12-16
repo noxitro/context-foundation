@@ -149,6 +149,18 @@ def test_the_workspace_name_in_the_page_is_escaped(tmp_path):
         stop(server)
 
 
+def test_a_workspace_name_that_is_not_utf8_still_gets_the_page(tmp_path):
+    """名前に UTF-8 にできない文字があっても、ページは返る(つながりが切れない)。"""
+    server = start_empty(tmp_path)
+    server.state._workspace_info = lambda: {"name": "bad\udcffname", "path": str(tmp_path)}
+    try:
+        status, _, body = request(server, "GET", f"/?t={server.token}")
+        assert status == 200
+        assert '<h1 class="ws" id="ws" translate="no">bad?name</h1>' in body.decode("utf-8")
+    finally:
+        stop(server)
+
+
 def test_host_and_origin_must_be_this_server(ui):
     assert request(ui, "GET", f"/?t={ui.token}", host=f"localhost:{ui.port}")[0] == 200
     for host in ("evil.example", f"evil.example:{ui.port}", f"127.0.0.1:{ui.port + 1}", "127.0.0.1"):
