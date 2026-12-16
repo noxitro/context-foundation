@@ -158,19 +158,24 @@ mark {
 
 /* ---- ボタン */
 
+/* 1 行のときの高さは 30px(sm は 28px)。文言が入りきらない幅では、ボタンの中で折り返して縦に伸びる
+   (横にはみ出さない)。並びの中では縮めず、折り返すのは置き場の幅を超えるときだけ */
 .btn {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 12px;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 3px 12px;
   border: 1px solid var(--line-2);
   border-radius: 6px;
   background: var(--bg);
   font-size: 13px;
   font-weight: 500;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .btn:hover:not(:disabled) {
@@ -178,8 +183,8 @@ mark {
 }
 
 .btn.sm {
-  height: 28px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding: 3px 10px;
   font-size: 12.5px;
 }
 
@@ -201,6 +206,7 @@ mark {
 .btn.icon-b {
   width: 28px;
   height: 28px;
+  min-height: 0;
   padding: 0;
   border-color: transparent;
   background: transparent;
@@ -234,6 +240,17 @@ mark {
    開いた、など)では、空の箱と隙間を出さない */
 .ws:empty {
   display: none;
+}
+
+/* 設定の表示: 「検索に戻る」・名前・「/ 設定」を 1 段に並べ、入りきらない名前は「…」で切る。同じ段に
+   検索欄が無いので、22 文字では切らずに入るだけ出す(幅を問わない)。名前は文字の幅まで伸びる
+   (max-content。「/ 設定」は名前のすぐ右)が、段を折る判断には 4em までしか数えない。640px より狭い幅
+   (上の段が折り返す)では、長い名前で「/ 設定」だけが次の段に落ちることはなく、名前に 4em も残らない幅
+   では、名前が「…」だけになる前に「/ 設定」が次の段に下りる(横にははみ出さない) */
+body.is-settings .ws {
+  flex: 1 1 4em;
+  min-width: 0;
+  max-width: max-content;
 }
 
 .set-title {
@@ -509,7 +526,9 @@ body.is-dead .mode-why {
   z-index: 10;
   display: flex;
   flex-direction: column;
-  min-width: 240px;
+  /* 狭い画面でも左の端が切れないよう、画面の幅(左右の余白を除く)を超えない */
+  min-width: min(240px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: 60vh;
   overflow: auto;
   padding: 4px;
@@ -549,6 +568,8 @@ body.is-dead .mode-why {
 
 .filt-n {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--mono);
   font-size: 12.5px;
 }
@@ -1331,7 +1352,7 @@ body.is-dead .mode-why {
 
 .fold-l {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));   /* 200px より狭い置き場では 1 列 */
   gap: 0 12px;
 }
 
@@ -1395,6 +1416,7 @@ body.is-dead .mode-why {
 
 .fold-add-r {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -1529,16 +1551,6 @@ body.is-dead .mode-why {
   body:not(.is-settings) .ws {
     flex-basis: 100%;
     max-width: none;
-  }
-
-  /* 設定の表示: 「検索に戻る」・名前・「/ 設定」を 1 段に並べ、入りきらない名前は「…」で切る。名前の幅を
-     段を折る判断に数えない(flex-basis: 0)ので、長い名前で「/ 設定」だけが次の段に落ちない。名前は
-     文字の幅まで伸びる(max-content。「/ 設定」は名前のすぐ右)。「検索に戻る」と「/ 設定」だけでも
-     入りきらない幅では、横にはみ出さずに「/ 設定」が次の段に下りる */
-  body.is-settings .ws {
-    flex: 1 1 0;
-    min-width: 0;
-    max-width: max-content;
   }
 
   .find {
