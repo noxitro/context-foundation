@@ -609,22 +609,36 @@ def gpu_provider() -> str | None:
     return next((p for p in GPU_PROVIDERS if p in available), None)
 
 
+def load_tokenizer(path: Path, max_length: int):
+    """tokenizer.json を読み、max_length トークンで切って、埋め草を足さない形で返す。返すものは、encode・
+    encode_batch・token_to_id を持つ。
+
+    tokenizers は 1.0 で使い方が変わった。読んだもの(Tokenizer)は設定だけを持ち、切り方と埋め方は属性で
+    決めて、compile() が返すもの(CompiledTokenizer)で文を分ける(0.x の enable_truncation・no_padding は無い)。
+    0.x(上限より前に用意した仮想環境や、依存を下限にした CI)では、前と同じ形で使う"""
+    import tokenizers
+
+    tok = tokenizers.Tokenizer.from_file(str(path))
+    if hasattr(tok, "compile"):          # 1.0 から
+        tok.truncation = tokenizers.Truncation(max_length=max_length)
+        tok.padding = None
+        return tok.compile()
+    tok.enable_truncation(max_length=max_length)
+    tok.no_padding()
+    return tok
+
+
 class OnnxEmbedder(Embedder):
     def __init__(self, spec: ModelSpec, threads: int = 0, batch_size: int = 16, provider: str = CPU_PROVIDER,
                  cpu_batch_size: int = 0, log=None):
         """cpu_batch_size は、GPU の実行が途中で誤りになり、やり直しても通らないときに、CPU に替えて続けるための
         束の大きさ(0 なら、替えずに EmbedRunError で止まる)。log は、そのときの知らせの出し先。"""
-        from tokenizers import Tokenizer
-
         onnx_path, tok_path = model_files(spec)
         self.spec, self.name, self.revision, self.batch_size = spec, spec.name, spec.revision, max(1, batch_size)
         self.onnx_file = onnx_path.name
         self.onnx_bytes = onnx_path.stat().st_size     # 同じ名前のまま中身を差し替えたモデルを見分ける(差分更新)
-        tok = Tokenizer.from_file(str(tok_path))
-        tok.enable_truncation(max_length=spec.max_tokens)
-        pad_id = next((tok.token_to_id(t) for t in ("<pad>", "[PAD]", "<|pad|>") if tok.token_to_id(t) is not None), 0)
-        self.pad_id = pad_id
-        tok.no_padding()
+        tok = load_tokenizer(tok_path, spec.max_tokens)
+        self.pad_id = next((tok.token_to_id(t) for t in ("<pad>", "[PAD]", "<|pad|>") if tok.token_to_id(t) is not None), 0)
         self.tok = tok
         self._onnx_path, self._threads = str(onnx_path), threads
         self.cpu_batch_size, self.log = max(0, cpu_batch_size), log
