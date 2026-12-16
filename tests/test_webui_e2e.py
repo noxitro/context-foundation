@@ -451,7 +451,7 @@ def test_on_a_very_narrow_page_the_buttons_and_the_folder_list_stay_inside(open_
     # 縦のスクロールバーが幅を取る画面(Windows など)でも切れない。テストのブラウザーはスクロールバーを
     # 出さないので、右の余白で代える(画面の幅 100vw は変わらず、ページの幅だけが狭まる)
     page.keyboard.press("Escape")
-    page.add_style_tag(content="body { margin-right: 17px; }")
+    page.evaluate("document.body.style.marginRight = '17px'")     # CSSOM で替える(CSP は style の要素を断る)
     page.locator("#filter-s").click()
     expect(page.locator("#filter")).to_be_visible()
     box = page.locator("#filter").bounding_box()
@@ -490,4 +490,36 @@ def test_in_settings_a_long_name_is_not_cut_to_a_sliver_and_is_shown_whole_when_
     page.locator(".to-search").click()
     expect(page.locator("#find")).to_be_visible()
     assert page.locator("#ws").evaluate("n => n.scrollWidth > n.clientWidth")
+    assert page.errors == []
+
+
+# 幅の広い字(Linux の既定の字など)に替える。CSSOM で、ページの CSS に規則を足す(CSP は style の要素を断る)
+WIDE_FONTS = """() => { const s = [...document.styleSheets].find(x => x.href && x.href.includes('app.css'));
+  s.insertRule('body, button, input, select { font-family: Verdana, "DejaVu Sans", sans-serif !important; }', s.cssRules.length);
+  s.insertRule('.mono, .code, .row, .pv-loc { font-family: "Courier New", "DejaVu Sans Mono", monospace !important; }', s.cssRules.length); }"""
+
+# 状態の答えで、エディターを使える(「VS Code で開く」を出す)ことにする
+WITH_EDITOR = """(() => {
+    const f = window.fetch;
+    window.fetch = async (u, o) => {
+        const r = await f(u, o);
+        if (!String(u).includes('/api/status') || !r.ok) return r;
+        const d = await r.json();
+        d.editor = { available: true, name: 'VS Code' };
+        return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
+    };
+})();"""
+
+
+@pytest.mark.parametrize("width", [200, 240])
+def test_on_a_very_narrow_page_the_opened_passage_stays_inside_even_with_wide_fonts(open_page, server, width):
+    page = open_page(server, width=width, height=760, locale="en-US", init=WITH_EDITOR)
+    expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))
+    page.evaluate(WIDE_FONTS)
+    search(page, "save game slot")
+    opener = page.locator('#results .row.is-sel [data-act="open"]')
+    expect(opener).to_be_visible()
+    # 選んだ行の下に開いた本文の、「VS Code で開く」も画面の中に収まる(文言はボタンの中で折り返す)
+    assert opener.bounding_box()["x"] + opener.bounding_box()["width"] <= width
+    assert no_sideways_scroll(page)
     assert page.errors == []

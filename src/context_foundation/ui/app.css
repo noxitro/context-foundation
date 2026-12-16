@@ -947,11 +947,17 @@ body.is-dead .mode-why {
   font-size: 12.5px;
 }
 
+/* ごく狭い幅では縮み、「VS Code で開く」はボタンの中で折り返す(横にはみ出さない) */
 .acts-b {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.acts-b .btn:not(.icon-b) {
+  flex-shrink: 1;
 }
 
 .pv-meta {
