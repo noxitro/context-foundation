@@ -264,7 +264,7 @@ setup は、Python のパッケージを pip で取得します(モデルは、�
 
 ```text
 python -m pip download -d <wheels> "tree-sitter>=0.25" "tree-sitter-c>=0.23" ^
-  "tree-sitter-cpp>=0.23" "tree-sitter-c-sharp>=0.23" "numpy>=2.0,<3" ^
+  "tree-sitter-cpp>=0.23" "tree-sitter-c-sharp>=0.23,<0.25" "numpy>=2.0,<3" ^
   "onnxruntime>=1.20,<2" "tokenizers>=0.21,<2" "huggingface_hub>=0.36,<3" ^
   "jsonschema>=4.20,<5"
 ```
@@ -356,7 +356,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   `--browser` は無くしました
 - Copilot CLI では、0.8.10 まで、`/context-f` まで打つと、skill の
   `/context-foundation:context-search` が先に補完されました【実測】。
-  0.8.11 で skill を外した後の補完は、確かめていません【未確認】
+  0.8.12 で skill を外した後の補完は、確かめていません【未確認】
 - 名前: 0.8.10 まで入っていた skill `context-search` とは別の名前にして
   います。GitHub Copilot app
   は、skill を名前空間なしの `/context-search` で候補に出し、同じ名前の
@@ -928,7 +928,7 @@ MCP の形で気を付けること:
   書く(ホストの MCP のログに残る。コマンドで 1 行を終え、次の行に新しい
   セッションのことを書く)。setup を済ませても、同じセッション
   には道具は出ない。新しいセッションから出る
-- `.cf` か索引の無い作業フォルダでは、起動の挨拶に指示を付けず(0.8.11
+- `.cf` か索引の無い作業フォルダでは、起動の挨拶に指示を付けず(0.8.12
   から。0.8.10 までは「No context-foundation index in this workspace; search
   with grep.」の 1 文)、道具の一覧は空で返す(0.4.7 から)。道具の定義は、
   使わない回でも毎回モデルに送られ、2 つで 381 トークンになるため
@@ -965,13 +965,13 @@ MCP の形で気を付けること:
 
 索引は、利用者が自分で作ると決めたときだけのものです。索引の無い作業
 フォルダでは、プラグインはエージェントに何も伝えず、索引づくりも用意
-(setup)も勧めません(0.8.11 から)。
+(setup)も勧めません(0.8.12 から)。
 
 | 出すもの | 索引の無い作業フォルダで |
 | --- | --- |
 | セッションの始めの hook | 何も出さない |
 | MCP サーバー | 起動はするが、道具の一覧は空。挨拶に指示を付けない |
-| skill | 入っていない(0.8.11 で外した) |
+| skill | 入っていない(0.8.12 で外した) |
 | 道具の後の hook | その作業フォルダについては何も出さない。触れた別のフォルダに索引があるときだけ、そのフォルダの索引を知らせる |
 | シェルの `ctxf.py search`・`status` | エージェントが呼ぶと、索引が無いことと、grep で探すこと、索引づくりを勧めないことだけを返す(終了コード 3)。用意の済んでいない PC でも同じ |
 | 拡張(`/context-find`) | 利用者が打つまで、何もしない |
@@ -987,7 +987,7 @@ MCP の形で気を付けること:
 書いていたので、索引の無いフォルダでも読まれました。Copilot CLI 1.0.128 と
 1.0.129 で(`gpt-5.6-luna`)、索引の無いフォルダに「〜に相当する処理はどこ」と
 尋ねると、3 回とも skill を読んで検索を呼び、「索引が無い。作るなら利用者に
-尋ねる」という返事を受け取っていました。skill を外した 0.8.11 では、2 回とも
+尋ねる」という返事を受け取っていました。skill を外した 0.8.12 では、2 回とも
 検索を試さずに grep とファイルの閲覧で答え、索引の話も出ませんでした
 【実測】。
 
@@ -1806,7 +1806,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.11"
+  "version": "0.8.12"
 }
 ```
 

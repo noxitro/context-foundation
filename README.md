@@ -53,10 +53,10 @@ workspaces that have an index, and (since version 0.6.0) a **postToolUse hook**
 that notes when a tool touches another folder with its own index, so the
 agent searches that index. The plugin works only where you have built an
 index: in a workspace without one it shows the agent no tools and no
-instructions, and never suggests building an index (since 0.8.11). When the
+instructions, and never suggests building an index (since 0.8.12). When the
 MCP tools are not available, the session-start hook gives the agent the
 command line for the same search. (Up to 0.8.10 a skill, `context-search`,
-did that; 0.8.11 removed it, because a skill is offered to the model in
+did that; 0.8.12 removed it, because a skill is offered to the model in
 every workspace, with or without an index.) A Copilot CLI
 **extension** adds one slash command, `/context-find`, that the user types,
 that takes no arguments, and that runs without calling the model, so it

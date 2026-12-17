@@ -665,7 +665,7 @@ def test_session_hint_only_where_an_index_exists(indexed_workspace, tmp_path, ou
 
 
 def test_the_plugin_ships_no_skill():
-    """プラグインに skill を入れない(0.8.11 から)。skill の説明は、索引の無い作業フォルダでもモデルに送られ、そこで
+    """プラグインに skill を入れない(0.8.12 から)。skill の説明は、索引の無い作業フォルダでもモデルに送られ、そこで
     検索を試して索引づくりの話になっていた。モデルに見せない指定(disable-model-invocation)は使えない: Copilot CLI
     1.0.129 は、プラグインの skill にこの項目があると「unsupported field」の誤りで読み込まない。
     0.2 までの形を測る手法(bench の agent_cf)のための写しは、プラグインが読まない bench/skills に置く。"""
@@ -949,7 +949,7 @@ def test_watch_index_notifies_once_per_change(monkeypatch):
 # 定数どうしでは比べない: 道具の説明・指示・hook の文・出力の形を変えると、ここで落ちる。
 # 0.4.24 で、道具の説明・挨拶・始めの 1 文を書き直した(mcp_instructions.txt・mcp_tools.json・
 # session_hint_mcp.json)。この 3 つは、エージェントでの合格率を測り直していない文になっている
-# (docs/copilot.md の「検索の限界」)。検索の結果の形(search_*.txt)は、変えていない。0.8.11 で、始めの 1 文の
+# (docs/copilot.md の「検索の限界」)。検索の結果の形(search_*.txt)は、変えていない。0.8.12 で、始めの 1 文の
 # 最後(道具が無いとき)だけを、skill の名前から検索のコマンドに変えた
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"

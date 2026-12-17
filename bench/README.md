@@ -25,7 +25,7 @@ MCP サーバー)も入れられます。結果は
 | --- | --- | :---: | :---: |
 | `agent_grep` | 無し(既存の手順) | ○ | ○ |
 | `agent_grep_cxxref` | cxxref の skill と hook(`--cxxref` で場所を渡す) | ○ | — |
-| `agent_cf` | この道具の skill と、セッションの始めの 1 文(hook)。0.2 までの既定の形。skill は、0.8.11 でプラグインから外したので、`bench/skills` に置いた 0.8.10 の文面を使う(始めの 1 文は 0.8.11 で変わったので、前の記録とそのまま比べない) | ○ | — |
+| `agent_cf` | この道具の skill と、セッションの始めの 1 文(hook)。0.2 までの既定の形。skill は、0.8.12 でプラグインから外したので、`bench/skills` に置いた 0.8.10 の文面を使う(始めの 1 文は 0.8.12 で変わったので、前の記録とそのまま比べない) | ○ | — |
 | `agent_cf_mcp` | この道具の MCP サーバーと、検索を先に使うように促す始めの 1 文(hook)。0.3 からの、プラグインの既定の形 | ○ | ○ |
 | `agent_lsp` | 言語サーバーの道具(Copilot CLI は `lsp`、Claude Code は `LSP`) | ○ | ○(手元の PC だけ) |
 | `agent_cf_mcp_lsp` | `agent_cf_mcp` と `agent_lsp` の両方 | ○ | ○(手元の PC だけ) |

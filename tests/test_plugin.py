@@ -111,7 +111,7 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     ((name, server),) = mcp["mcpServers"].items()
     assert name == "context-foundation" and server["type"] == "stdio" and server["command"] == "python"
     assert server["args"] == ["-I", "${PLUGIN_ROOT}/ctxf.py", "serve"]
-    # Agent Plugins 1.0: skill は skills/ の下だけから読まれる。このプラグインには入れない(0.8.11 から)
+    # Agent Plugins 1.0: skill は skills/ の下だけから読まれる。このプラグインには入れない(0.8.12 から)
     assert not (REPO / "skills").exists()
 
 

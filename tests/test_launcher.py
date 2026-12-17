@@ -1106,7 +1106,8 @@ def test_sdist_carries_what_the_tests_read():
 def test_dependencies_have_upper_bounds_where_a_major_version_broke_things():
     deps = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
     by_name = {re.match(r"[A-Za-z0-9_.-]+", d).group(0): d for d in deps}
-    for name, bound in (("numpy", "<3"), ("onnxruntime", "<2"), ("huggingface_hub", "<3"), ("jsonschema", "<5")):
+    for name, bound in (("numpy", "<3"), ("onnxruntime", "<2"), ("huggingface_hub", "<3"), ("jsonschema", "<5"),
+                        ("tree-sitter-c-sharp", "<0.25")):          # 0.25 で構文木の形が変わった
         assert bound in by_name[name], by_name[name]
     assert ">=0.36" in by_name["huggingface_hub"]          # 0.36 より前は、長いパスで取得が失敗する
 

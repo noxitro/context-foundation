@@ -180,7 +180,7 @@ def has_index(state: _State) -> bool:
 
 def instructions_for(state: _State) -> str | None:
     """起動の挨拶の指示。索引の無い作業フォルダでは、無い(None)。プラグインは利用者ごとに入るので、サーバーはどの
-    作業フォルダでも起動するが、利用者が索引を作っていないところでは、モデルに何も伝えない(0.8.11 から。前は「索引が
+    作業フォルダでも起動するが、利用者が索引を作っていないところでは、モデルに何も伝えない(0.8.12 から。前は「索引が
     無い」の 1 文を返していた)。"""
     return INSTRUCTIONS if has_workspace_index(state) else None
 
