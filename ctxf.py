@@ -194,15 +194,15 @@ def repair_command(kind=""):
 
 
 NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the search tool after setup: "
-                    "start a new session (the context-search skill works meanwhile).")
+                    "start a new session (until then, `ctxf.py search` in the shell works).")
 # setup の終わりに出す(setup の文面は日本語。上の NEW_SESSION_NOTE は、エージェント向けの英語の文に入る)
 SETUP_NEW_SESSION_NOTE = ("動いている Copilot のセッションには、setup の後も検索の道具が出ません。新しいセッションを"
-                          "始めてください(それまでは、skill context-search が使えます)。")
+                          "始めてください(それまでは、シェルの ctxf.py search が使えます)。")
 # Copilot の拡張の /context-find(利用者が打つ)。用意がまだなら、検索の画面が「設定」の表示で開き、そこから用意を
 # 始められる(モデルを呼ばない)。隣の .venv のときは直らないので、そのときは書かない
 PAGE_SETUP_NOTE = ("In Copilot with extensions on, the user can instead type /context-find and start the same "
                    "setup from the page it opens, without the agent.")
-# 隣の .venv が壊れているときは、控えの skill も同じ python で動くので、勧めない
+# 隣の .venv が壊れているときは、シェルの検索も同じ python で動くので、勧めない
 LOCAL_VENV_NEW_SESSION_NOTE = ("A Copilot session that is already running does not get the search tool after setup: "
                                "start a new session.")
 
@@ -214,10 +214,45 @@ def not_ready_message(reason, kind=""):
             + (LOCAL_VENV_NEW_SESSION_NOTE if kind == LOCAL_VENV else PAGE_SETUP_NOTE + " " + NEW_SESSION_NOTE) + "\n")
 
 
+# 索引が無いときに、エージェントへの文の終わりに付ける(src/context_foundation/config.py の NO_INDEX_ADVICE と同じ文)
+NO_INDEX_ADVICE = ("Search with grep as usual. Do not build an index, and do not suggest building one, unless the "
+                   "user asks for it.")
+
+
+def no_index_for_agent(argv):
+    """用意(setup)が済んでいない PC で、エージェントが、索引の無い作業フォルダから search・status を呼んだときの文。
+    索引は利用者が自分で作ると決めたときだけのもの。無いところでは、用意も索引づくりも促さない。ほかのとき(索引が
+    ある・索引を名指しした・人が端末で打った)は None(用意のしかたを知らせる)。"""
+    if argv[:1] not in (["search"], ["status"]) or os.environ.get("CF_CONFIG"):
+        return None
+    if any(a == "--config" or a.startswith("--config=") for a in argv[1:]):
+        return None
+    fmt = next((a[len("--format="):] for a in argv[1:] if a.startswith("--format=")), None)
+    if fmt is None and "--format" in argv[1:-1]:
+        fmt = argv[argv.index("--format") + 1]
+    if fmt != "agent" and (fmt is not None or sys.stdout.isatty()):
+        return None
+    if find_index(os.getcwd()) is not None:
+        return None
+    return ("No context-foundation index: no .cf" + os.sep + "index.db in " + os.getcwd() + " or above it. "
+            + NO_INDEX_ADVICE + "\n")
+
+
+# プラグインに skill は入れない(0.8.11 から)。skill の一覧は、どの作業フォルダでもモデルに送られ、索引の無いところ
+# でも読まれて、索引づくりの話になっていたため。MCP の道具が使えないときの検索は、コマンドそのものを、索引のある
+# ところでだけ出すこの 1 文に書く
+def shell_search():
+    """シェルで検索するコマンド。入口のパスに、シェルが別の意味に読む文字があれば、コマンドの形では書かない。"""
+    entry = os.path.join(HERE, "ctxf.py")
+    if _HINT_COMMAND_SAFE_RE.fullmatch(entry):
+        return 'python -I "' + entry + '" search --format agent "<question>"'
+    return "the `search` command of ctxf.py in this plugin's folder"
+
+
 SESSION_HINT = (
     "This workspace has a context-foundation index (.cf folder: the code and design docs, searchable by meaning "
     "and keywords). When you need to find where something is implemented or documented and do not know its exact "
-    "name or file, load the context-search skill before grepping. For a known identifier, grep as usual.")
+    "name or file, search the index before grepping. For a known identifier, grep as usual. To search it, run")
 # MCP サーバーも入っているとき(プラグインと一緒に入る)の 1 文。検索の道具を、grep より先に呼ぶように促す。
 # grep を先にするのは、質問の文が関数・クラス・マクロを名指ししているときだけ、と書く。「名前を知っているなら
 # grep」とは書かない: 公開のコードでは、モデルが名前を覚えているつもりで grep から始め、検索を 1 回も
@@ -231,20 +266,22 @@ SESSION_HINT_MCP = (
     "their text: use them to find the right place, not as the whole answer. Before answering, cover related code "
     "(the other variant, the caller, the next step): each top passage lists the other names in its file ('same "
     "file also has'); open the relevant ones, and grep only for what they do not cover. If that tool is not "
-    "available, load the context-search skill instead.")
+    "available, run")
+SESSION_HINT_SHELL_END = " in the shell, as a command of its own."
 
 
 def session_hint_not_ready(reason, kind=""):
     """索引はあるが、検索の道具が使えないときの 1 文。理由(find_python の理由)をそのまま入れる。隣の .venv が
-    壊れているときは、skill も同じ python で動くので使えない。直すコマンド(setup.bat)を書く。"""
+    壊れているときは、シェルの検索も同じ python で動くので使えない。直すコマンド(setup.bat)を書く。"""
     if kind == LOCAL_VENV:
         return ("This workspace has a context-foundation index (.cf folder), but the search tool is " + reason +
                 " on this PC. Search with grep meanwhile. To repair it, ask the user to run " + repair_command(kind) +
                 "; after that, the search tool appears in a new session.")
     return ("This workspace has a context-foundation index (.cf folder), but the search tool is " + reason +
-            " on this PC. If you need to find code or docs without knowing their names, load the context-search "
-            "skill: it says how to set the tool up (ask the user first). After setup, the search tool appears in a "
-            "new session.")
+            " on this PC. Search with grep meanwhile. If you need to find code or docs without knowing their names, ask "
+            "the user whether to set it up (it downloads " + SETUP_SIZE_NOTE + " and takes a few minutes); if they agree, "
+            "run " + repair_command(kind) + " in the shell. " + PAGE_SETUP_NOTE + " After setup, the search tool appears "
+            "in a new session.")
 
 
 def find_index(cwd, max_depth=None):
@@ -293,8 +330,8 @@ def index_age_note(path, now=None):
 
 
 def session_hint(mcp=False):
-    """Copilot の sessionStart の hook から呼ばれる。索引のある作業フォルダでだけ、skill の使いどころを 1 文で
-    知らせる(説明文だけでは、skill を読まずに grep から始めるモデルがあるため)。索引が無ければ何も足さない。
+    """Copilot の sessionStart の hook から呼ばれる。索引のある作業フォルダでだけ、検索の使いどころと、
+    シェルで検索するコマンドを知らせる(道具を置くだけでは、grep から始めるモデルがあるため)。索引が無ければ何も足さない。
     mcp が真なら(`session-hint --mcp`。MCP サーバーも入れているとき)、検索の道具を先に呼ぶように促す。
     用意ができていれば、索引の差分更新を切り離したプロセスで始める(_start_auto_index。待たない)。
     仮想環境の python で動かすのは、その切り離したプロセスだけ(セッションの始まりを遅くしないため)。
@@ -312,7 +349,8 @@ def session_hint(mcp=False):
             # 自動の更新が有効なら、索引は今から更新される(変わったファイルが無ければ書き直さないので、更新日時の
             # 古さは、古い索引とは限らない)。古さの知らせは、自動の更新が無効のときだけ
             age = "" if _auto_update_config(index) else index_age_note(index)
-            hint = ((SESSION_HINT_MCP if mcp else SESSION_HINT) + age if py is not None
+            hint = ((SESSION_HINT_MCP if mcp else SESSION_HINT) + " " + shell_search() + SESSION_HINT_SHELL_END + age
+                    if py is not None
                     else session_hint_not_ready(reason, kind))
             sys.stdout.write(json.dumps({"additionalContext": hint}))
             sys.stdout.flush()
@@ -435,7 +473,7 @@ def _hint_inner_command(quoted):
 def _hint_command_words(command, nested=False, configs=None):
     """シェルのコマンドから、パスらしい語を取り出す。引用符(" と ')の中を先に 1 語として切り出し、残りを空白で切る
     (shlex の posix の形は \\ を消すので使わない)。\\ か / を含むか、ドライブ文字で始まる語だけ。ただし
-    --config の値は、区切りが無くても取る(skill の検索の `--config sub`)。--name=<パス> と -Name:<パス>
+    --config の値は、区切りが無くても取る(シェルの検索の `--config sub`)。--name=<パス> と -Name:<パス>
     (PowerShell)は値を取る(--config="a b" のように、値が次の引用符の語のときも)。引用符の中身がコマンドの列
     なら、1 語のまま残したうえで、中身からも同じ決まりで取る(1 段まで)。configs にリストを渡すと、--config の
     値だった語をそこにも足す。"""
@@ -685,18 +723,17 @@ def path_hint_text(items, tools):
         text = name + " has its own context-foundation index. To find where something is implemented or documented "
         if tools:
             return (text + "there, call the context-foundation-search tool with directory " + name + " before grepping "
-                    "it. If that tool is not available, load the context-search skill and search with --config "
-                    + name + ".")
-        text += "there, load the context-search skill and run its search with --config " + name + "."
+                    "it. If that tool is not available, run `ctxf.py search` in the shell with --config " + name + ".")
+        text += "there, run `ctxf.py search` in the shell with --config " + name + " before grepping it."
         folder = items[0][1]
     else:
         text = (", ".join(names[:-1]) + " and " + names[-1] + " each have their own context-foundation index. To find "
                 "where something is implemented or documented in one of them, ")
         if tools:
             return (text + "call the context-foundation-search tool with that folder as directory (several as "
-                    "directories) before grepping it. If that tool is not available, load the context-search skill "
-                    "and search with --config and that folder.")
-        text += "load the context-search skill and run its search with --config and that folder."
+                    "directories) before grepping it. If that tool is not available, run `ctxf.py search` in the "
+                    "shell with --config and that folder.")
+        text += "run `ctxf.py search` in the shell with --config and that folder before grepping it."
         folder = "<folder>"
     entry = os.path.join(HERE, "ctxf.py")
     # \ で終わるフォルダ(ドライブの根 P:\)は、"P:\" の \" が閉じ引用符を打ち消すので、コマンドの形では書かない
@@ -704,6 +741,8 @@ def path_hint_text(items, tools):
             and not any(full.endswith("\\") for _, full in items)):
         text += (' The command is python -I "' + entry + '" search --config "' + folder + '" "<question>", run as a '
                  "command of its own.")
+    elif _hint_folder_ok(entry):                 # コマンドを書けないときは、入口の場所だけを書く
+        text += " ctxf.py is " + json.dumps(entry, ensure_ascii=False) + "."
     return text
 
 
@@ -1500,7 +1539,8 @@ def _setup(argv):
     # 埋め込みモデルは取得しない(OSS を利用者の PC に勝手に入れない)。有無と入手先だけを出す
     if report_model:
         _say(model_report(_setup_model_info(py)))
-    _say("用意ができました。次は、作業フォルダで索引を作ります: " + entry_command()
+    _say("用意ができました。検索は、索引を作った作業フォルダでだけ動きます(索引は自動では作りません)。作るときは、その"
+         "作業フォルダで: " + entry_command()
          + " index <フォルダ> [<フォルダ> ...](Copilot では、/context-find の画面の「設定」からも作れます)\n"
          + SETUP_NEW_SESSION_NOTE)
     return 0
@@ -1511,7 +1551,7 @@ def serve_not_ready(reason="not set up", kind=""):
 
     プラグインは MCP サーバーも一緒に登録するので、用意の前でも起動される。ここで誤りの文を標準出力に書いて
     終わると、エージェントの側では「サーバーが壊れている」としか見えない。そこで、道具を 1 つも出さない
-    サーバーとして答え続ける(用意のしかたは、始めの 1 文と skill が伝える)。標準ライブラリだけで動く。
+    サーバーとして答え続ける(用意のしかたは、索引のある作業フォルダでだけ、始めの 1 文が伝える)。標準ライブラリだけで動く。
     理由は、標準エラー(ホストの MCP のログに残る)と、道具を呼ばれたときの誤りの文に書く。
     """
     # コマンドの直後に句点を置かない(POSIX の直し方は `pip install -e .` で終わり、`-e ..` と読めてしまう)
@@ -2012,6 +2052,14 @@ def _run_child(cmd, env=None):
             raise
 
 
+def _say_not_ready(argv, reason, kind):
+    """用意が済んでいないことを書いて、終了コードを返す(4)。エージェントが索引の無い作業フォルダで呼んだときは、索引が
+    無いことだけを書く(3。CLI の EXIT_NO_INDEX と同じ)。"""
+    quiet = no_index_for_agent(argv)
+    sys.stdout.write(not_ready_message(reason, kind) if quiet is None else quiet)
+    return 4 if quiet is None else 3
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -2042,8 +2090,7 @@ def main():
     if py is None:
         if argv[:1] == ["serve"]:
             return serve_not_ready(reason, kind)
-        sys.stdout.write(not_ready_message(reason, kind))
-        return 4
+        return _say_not_ready(argv, reason, kind)
     try:
         rc = _run_child([py, "-I", os.path.abspath(__file__), "--run"] + argv)
     except OSError as e:
@@ -2058,8 +2105,7 @@ def main():
         # どちらのときも、子は標準入力を読む前に終わっている
         if argv[:1] == ["serve"]:
             return serve_not_ready(lost, kind)
-        sys.stdout.write(not_ready_message(lost, kind))
-        return 4
+        return _say_not_ready(argv, lost, kind)
     return rc
 
 

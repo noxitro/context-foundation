@@ -32,7 +32,7 @@ import traceback
 from pathlib import Path
 
 from . import __version__
-from .config import MODES, ConfigError, find_config, load_config
+from .config import MODES, NO_INDEX_ADVICE, ConfigError, find_config, load_config
 from .render import HARD_MAX_BYTES, status_agent, to_agent
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -49,9 +49,6 @@ INSTRUCTIONS = (
     "use them to find the right place, not as the whole answer. Before answering, cover related code (the other "
     "variant, the caller, the next step): each top passage lists the other names in its file ('same file also "
     "has'); open the relevant ones, and grep only for what they do not cover.")
-# 索引の無い作業フォルダ(プラグインは利用者ごとに入るので、どの作業フォルダでもサーバーが起動する)での挨拶。
-# 検索を grep より先に呼ぶようには促さない(呼んでも、索引が無いという誤りが返るだけ)
-INSTRUCTIONS_NO_INDEX = "No context-foundation index in this workspace; search with grep."
 # 質問の長さの上限(UTF-8 のバイト数)。自然文の質問は数百バイト。長いコードを貼られても、keyword の側は
 # 先頭の 256 語しか使わず、意味検索の側も 512 トークンで切れる
 MAX_QUERY_BYTES = 8_192
@@ -152,8 +149,7 @@ class _State:
         path = find_config(self.config, start=start)
         if path is None:
             raise LookupError(
-                "No context-foundation index: no .cf folder found from " + start + " upward. "
-                "Search with grep as usual. Building an index takes minutes; ask the user first.")
+                "No context-foundation index: no .cf folder found from " + start + " upward. " + NO_INDEX_ADVICE)
         key = str(path)
         hit = self.searchers.get(key)
         # 設定か、作業フォルダの用語の対応表が変わったら読み直す
@@ -182,8 +178,11 @@ def has_index(state: _State) -> bool:
     return has_workspace_index(state)
 
 
-def instructions_for(state: _State) -> str:
-    return INSTRUCTIONS if has_workspace_index(state) else INSTRUCTIONS_NO_INDEX
+def instructions_for(state: _State) -> str | None:
+    """起動の挨拶の指示。索引の無い作業フォルダでは、無い(None)。プラグインは利用者ごとに入るので、サーバーはどの
+    作業フォルダでも起動するが、利用者が索引を作っていないところでは、モデルに何も伝えない(0.8.11 から。前は「索引が
+    無い」の 1 文を返していた)。"""
+    return INSTRUCTIONS if has_workspace_index(state) else None
 
 
 def _glossary_mtime(cf_dir: Path, cfg) -> int | None:
@@ -329,7 +328,7 @@ def _search_directories(state: _State, directories: list[str], query: str, mode:
 
 def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
     from .search import UnknownSourceError, short_repr
-    from .store import IndexError_
+    from .store import IndexError_, index_error_for_agent
     try:
         if name == "status":
             from .autoindex import read_state
@@ -376,8 +375,7 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
     except LookupError as e:
         return True, str(e)
     except IndexError_ as e:
-        return True, ("No context-foundation index yet (" + str(e).splitlines()[0] + "). "
-                      "Search with grep as usual. Building an index takes minutes; ask the user first.")
+        return True, index_error_for_agent(e)
     except UnknownSourceError as e:
         return True, e.agent_text()
     except (ValueError, ConfigError) as e:
@@ -407,10 +405,13 @@ def handle(state: _State, msg: dict) -> dict | None:
     if method == "initialize":
         start_warm_up(state)
         want = params.get("protocolVersion")
-        return ok({"protocolVersion": want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                   "capabilities": {"tools": {"listChanged": True}},
-                   "serverInfo": {"name": "context-foundation", "version": __version__},
-                   "instructions": instructions_for(state)})
+        result = {"protocolVersion": want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+                  "capabilities": {"tools": {"listChanged": True}},
+                  "serverInfo": {"name": "context-foundation", "version": __version__}}
+        instructions = instructions_for(state)
+        if instructions:
+            result["instructions"] = instructions
+        return ok(result)
     if method == "ping":
         return ok({})
     if method == "tools/list":

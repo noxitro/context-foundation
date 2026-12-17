@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from . import INDEX_SCHEMA_VERSION, command_hint
+from .config import NO_INDEX_ADVICE
 
 VECTOR_BLOCK = 4096    # 1 行にまとめるベクトルの数
 
@@ -51,6 +52,20 @@ CREATE TABLE skipped_files(source_id TEXT NOT NULL, path TEXT NOT NULL, size INT
 
 class IndexError_(Exception):
     """索引が無い・版が合わない・壊れている。文面は利用者に見せる。"""
+
+
+class IndexMissing(IndexError_):
+    """索引のファイルが無い(まだ作っていない)。壊れているのとは分ける: 無いときは、エージェントに作るよう促さない。"""
+
+
+def index_error_for_agent(e: IndexError_) -> str:
+    """索引を使えないことの、エージェントに見せる文。作っていないだけなら促さない。あるのに読めない(壊れた・版が
+    合わない)ときは、利用者が作った索引なので、作り直しが要ることを伝える。"""
+    first = str(e).splitlines()[0]
+    if isinstance(e, IndexMissing):
+        return f"No context-foundation index ({first}). {NO_INDEX_ADVICE}"
+    return (f"The context-foundation index cannot be used ({first}). Search with grep meanwhile, and tell the user once "
+            "that the index needs rebuilding. Rebuilding takes minutes; ask the user first.")
 
 
 def pack_text(text: str) -> bytes:
@@ -138,7 +153,7 @@ class IndexWriter:
 def open_readonly(path: Path) -> sqlite3.Connection:
     path = Path(path)
     if not path.is_file():
-        raise IndexError_(f"索引がありません: {path}\n作るには `{command_hint('index')}`")
+        raise IndexMissing(f"索引がありません: {path}\n作るには `{command_hint('index')}`")
     try:
         db = sqlite3.connect(readonly_uri(path), uri=True)
     except sqlite3.Error as e:

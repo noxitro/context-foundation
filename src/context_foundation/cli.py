@@ -54,9 +54,9 @@ def _load(args):
     path = find_config(getattr(args, "config", None))
     if path is None:
         if _for_agent(args):
-            sys.stdout.write(
-                "No context-foundation index: no .cf folder found from " + os.getcwd() + " upward. "
-                "Search with grep as usual. Building an index takes minutes; ask the user first.\n")
+            from .config import NO_INDEX_ADVICE
+            sys.stdout.write("No context-foundation index: no .cf folder found from " + os.getcwd() + " upward. "
+                             + NO_INDEX_ADVICE + "\n")
         else:
             sys.stderr.write(
                 "索引(.cf/index.db)が見つかりません。作業フォルダで "
@@ -503,7 +503,7 @@ def cmd_sources(args) -> int:
 def cmd_search(args) -> int:
     from .render import to_agent, to_human, to_json
     from .search import Searcher, UnknownSourceError
-    from .store import IndexError_
+    from .store import IndexError_, index_error_for_agent
 
     cfg = _load(args)
     query = " ".join(args.query).strip()
@@ -515,12 +515,11 @@ def cmd_search(args) -> int:
         resp = Searcher.from_config(cfg).search(query, mode=args.mode, top_k=args.top_k, source_ids=args.source)
     except IndexError_ as e:
         if fmt == "agent":
-            sys.stdout.write("No context-foundation index yet (" + str(e).splitlines()[0] + ").\n"
-                             "Search with grep as usual. Building an index takes minutes; ask the user first.\n")
+            sys.stdout.write(index_error_for_agent(e) + "\n")
         else:
             sys.stderr.write(f"{e}\n")
         return EXIT_NO_INDEX
-    except UnknownSourceError as e:         # エージェントが読む形(控えの skill の経路)では、英語で返す
+    except UnknownSourceError as e:         # エージェントが読む形(シェルからの検索)では、英語で返す
         sys.stderr.write((e.agent_text() if fmt == "agent" else str(e)) + "\n")
         return EXIT_USAGE
     except ValueError as e:
@@ -539,7 +538,7 @@ def cmd_status(args) -> int:
     from .autoindex import read_state
     from .render import status_agent, status_human
     from .search import Searcher, freshness
-    from .store import IndexError_
+    from .store import IndexError_, index_error_for_agent
 
     cfg = _load(args)
     fmt = args.format or ("human" if sys.stdout.isatty() else "agent")
@@ -548,7 +547,7 @@ def cmd_status(args) -> int:
         if args.check:
             st["freshness"] = freshness(cfg)
     except IndexError_ as e:
-        sys.stderr.write(f"{e}\n")
+        sys.stderr.write((index_error_for_agent(e) if fmt == "agent" else str(e)) + "\n")
         return EXIT_NO_INDEX
     st["auto_update"] = read_state(cfg)
     if fmt == "json":

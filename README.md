@@ -51,9 +51,13 @@ The plugin adds a read-only **MCP server** with `search` and `status`, a
 **session-start hook** that tells the agent to search before grepping, only in
 workspaces that have an index, and (since version 0.6.0) a **postToolUse hook**
 that notes when a tool touches another folder with its own index, so the
-agent searches that index. A **skill**
-(`context-search`) that runs the same search through the command line stays
-as a fallback for when the MCP tools are not available. A Copilot CLI
+agent searches that index. The plugin works only where you have built an
+index: in a workspace without one it shows the agent no tools and no
+instructions, and never suggests building an index (since 0.8.11). When the
+MCP tools are not available, the session-start hook gives the agent the
+command line for the same search. (Up to 0.8.10 a skill, `context-search`,
+did that; 0.8.11 removed it, because a skill is offered to the model in
+every workspace, with or without an index.) A Copilot CLI
 **extension** adds one slash command, `/context-find`, that the user types,
 that takes no arguments, and that runs without calling the model, so it
 uses no tokens. It opens a search page (in a canvas, or in the browser; on
@@ -114,7 +118,7 @@ nearest `.cf/index.db` or legacy `.cf/config.toml` from that directory upward.
 Only the selected indexes are searched; missing ones are reported, not built
 automatically. Without either argument, search uses the session workspace
 index. In a workspace without an index, the MCP tools do not appear; use the
-fallback skill or `search --config <folder>` from the command line instead.
+`search --config <folder>` from the command line instead.
 
 The postToolUse hook (`ctxf.py path-hint --mcp`, `timeoutSec` 5) reads the
 path-like arguments of each tool call (`path`, `paths`, `file_path`, `root`,
@@ -122,7 +126,7 @@ path-like arguments of each tool call (`path`, `paths`, `file_path`, `root`,
 patterns), walks up from each path to the nearest `.cf/index.db`, and, for an
 index other than the workspace's own, appends one sentence to the tool result:
 search that folder (MCP `directory` when the tools are shown, otherwise the
-skill with `--config`). Each index is noted at most once per session; the
+command line with `--config`). Each index is noted at most once per session; the
 record is a set of empty files under `path-hint` in the per-user folder, and
 records older than seven days are removed when a new session's record is
 created. URLs and UNC or device paths
@@ -248,8 +252,8 @@ removed the question argument):
   (turn off "New worktree").
 - Both canvases load the page as a top-level navigation (not an iframe).
 
-The command is named `/context-find` because the app lists the skill
-`context-search` as `/context-search` and then does not list an extension
+The command is named `/context-find` because the app listed the former skill
+`context-search` as `/context-search` and then did not list an extension
 command with the same name. The server stops when Copilot exits, or after
 30 minutes without use. The token-bearing URL is not written to the session
 messages when the page opens in the canvas or the browser; it is shown once,
@@ -365,7 +369,6 @@ This tool does not include:
 | Path | Contents |
 | --- | --- |
 | `src/context_foundation` | The tool: ingest, chunking, index, search, evaluation, MCP server |
-| `skills/context-search` | The skill that tells an agent when and how to search |
 | `plugin.json`, `.github/plugin`, `com.github.copilot` | The Copilot plugin, its marketplace entry, the hooks (session start and after each tool call), and the `/context-find` extension |
 | `ctxf.py` | Launcher (standard library only): finds the Python environment and runs the tool; `setup` prepares it |
 | `bench` | Runs the agent methods with Copilot CLI and records the results |
@@ -394,7 +397,7 @@ game engines. It provides:
   searching (a built-in one for general terms and one per workspace);
 - passages without content (an include block, namespace braces, forward
   declarations) are kept out of the semantic ranking;
-- the Copilot plugin and marketplace (MCP server, hook and fallback skill),
+- the Copilot plugin and marketplace (MCP server and hooks),
   `/context-find` (the search page, with setup and indexing in its settings
   view) in Copilot CLI, and registration from a local clone;
 - an evaluation runner for the retrieval-only methods and a runner for the
@@ -492,7 +495,7 @@ How to run it in production (setup, configuration, operation, limits) is in
 
 The plugin starts its MCP server and hook with a command named `python`,
 which must be on `PATH`. Systems that only have `python3` need a `python`
-command as well. The fallback skill is written for PowerShell. Setup,
+command as well. Setup,
 troubleshooting, what is stored where and how to remove it are in
 [docs/copilot.md](docs/copilot.md) (in Japanese).
 

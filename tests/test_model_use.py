@@ -439,19 +439,8 @@ def test_setup_report_names_model_use(monkeypatch, tmp_path):
 # --- 用意の入口 ---
 
 
-def test_skill_descriptions_are_in_japanese_and_keep_their_triggers():
-    """skill の説明は、Copilot の / の一覧に、コマンドの説明として出る。日本語で書く(0.8.2 から)。モデルが選ぶ
-    手がかりの言い回しは、日本語と英語の両方を残す。"""
-    wanted = {"context-search": ("どこ", "which part handles X", ".cf", "grep")}
-    for name, words in wanted.items():
-        text = (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-        front = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
-        description = re.search(r"^description: (.{40,1024})$", front, re.M).group(1)
-        assert re.search(r"[\u3041-\u3096]", description), name                  # ひらがながある
-        assert len(description.encode("utf-8")) <= 1024, name                     # バイトで数える実装でも収まる
-        assert ": " not in description and " #" not in description, name          # YAML の素の文字列として読める
-        for word in words:
-            assert word in description, (name, word)
+def test_the_command_description_is_in_japanese():
+    """拡張のコマンドの説明は、Copilot の / の一覧に出る。日本語で書く(0.8.2 から)。"""
     ext = (REPO / "com.github.copilot" / "extensions" / "context-foundation" / "extension.mjs").read_text(encoding="utf-8")
     command = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
     assert re.search(r"[\u3041-\u3096]", command) and command.endswith("(モデルは呼ばない)")
@@ -460,7 +449,7 @@ def test_skill_descriptions_are_in_japanese_and_keep_their_triggers():
 def test_setup_is_a_command_not_a_skill():
     """用意は、モデルを呼ばない拡張のコマンド(/context-find の画面)でする(0.8.2 から)。モデルが読む skill(0.8.1
     までの context-search-setup)は置かない(トークンを使わない)。0.8.2 の /context-setup は 0.8.3 で無くした。"""
-    assert sorted(p.name for p in (REPO / "skills").iterdir() if p.is_dir() and p.name != "__pycache__") == ["context-search"]
+    assert not list(REPO.glob("skills/*/SKILL.md"))
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
     assert "context-search-setup" not in manifest
     launcher = (REPO / "ctxf.py").read_text(encoding="utf-8")
