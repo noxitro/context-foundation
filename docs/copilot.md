@@ -270,8 +270,9 @@ setup は、Python のパッケージを pip で取得します(モデルは、�
   それを写します
 
 ```text
-python -m pip download -d <wheels> "tree-sitter>=0.25" "tree-sitter-c>=0.23" ^
-  "tree-sitter-cpp>=0.23" "tree-sitter-c-sharp>=0.23,<0.25" "numpy>=2.0,<3" ^
+python -m pip download -d <wheels> "tree-sitter>=0.25,<0.28" ^
+  "tree-sitter-c>=0.23,<0.25" "tree-sitter-cpp>=0.23,<0.24" ^
+  "tree-sitter-c-sharp>=0.23,<0.25" "numpy>=2.0,<3" ^
   "onnxruntime>=1.20,<2" "tokenizers>=0.21,<2" "huggingface_hub>=0.36,<3" ^
   "jsonschema>=4.20,<5"
 ```

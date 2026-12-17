@@ -1070,11 +1070,12 @@ def test_sdist_carries_what_the_tests_read():
     assert "check_sdist.py" in ci
 
 
-def test_dependencies_have_upper_bounds_where_a_major_version_broke_things():
+def test_every_dependency_has_a_lower_and_an_upper_bound():
+    """上限が無いと、使い方や構文木の形が変わった新しい版が、出た日から setup で入る。"""
     deps = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
     by_name = {re.match(r"[A-Za-z0-9_.-]+", d).group(0): d for d in deps}
-    for name, bound in (("numpy", "<3"), ("onnxruntime", "<2"), ("huggingface_hub", "<3"), ("jsonschema", "<5")):
-        assert bound in by_name[name], by_name[name]
+    for d in deps:
+        assert re.search(r">=\d", d) and re.search(r"<\d", d), d
     assert ">=0.36" in by_name["huggingface_hub"]          # 0.36 より前は、長いパスで取得が失敗する
 
 
@@ -1088,7 +1089,10 @@ def test_ci_runs_weekly_and_at_the_lowest_declared_versions():
         assert "schedule:" in (REPO / ".github" / "workflows" / name).read_text(encoding="utf-8")
     ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "lowest_constraints.py" in ci and "-c " in ci
-    assert "package-ecosystem: github-actions" in (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    dependabot = (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
+    assert "package-ecosystem: github-actions" in dependabot
+    # 上限を超える版が出たら、上限だけを上げる PR を作らせる(既定の方針は、下限も上げる)
+    assert "package-ecosystem: pip" in dependabot and "versioning-strategy: increase-if-necessary" in dependabot
 
 
 # ---- 検索の画面(ui)の見張り役
