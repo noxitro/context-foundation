@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-foundation"
-version = "0.8.12"
+version = "0.8.13"
 description = "Retrieval-only search tool: find evidence passages in large codebases and design documents from natural-language questions."
 readme = "README.md"
 license = "MIT"
@@ -16,7 +16,7 @@ dependencies = [
     "tree-sitter>=0.25",
     "tree-sitter-c>=0.23",
     "tree-sitter-cpp>=0.23",
-    "tree-sitter-c-sharp>=0.23,<0.25",
+    "tree-sitter-c-sharp>=0.23,<0.26",
     # 手元で計算する埋め込み(ONNX)と、ベクトルの総当たり。
     # 上限は、次の大きな版(major)の手前。大きな版で壊れたことがあるもの(numpy 1→2、huggingface_hub 0→1、
     # jsonschema 3→4、tokenizers 0→1)と、索引を作る onnxruntime に付ける。版を固定した一覧(lock)は持たない(OS と Python の版ごとに
