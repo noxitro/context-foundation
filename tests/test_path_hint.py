@@ -298,7 +298,7 @@ def test_word_rules(monkeypatch, tmp_path):
     if os.name == "nt":
         assert ctxf._hint_path("/s", cwd) is None and ctxf._hint_path("\\foo", cwd) is None
         assert ctxf._hint_path("/c", cwd) is None
-        assert ctxf._hint_path("/e/dev/x", cwd) == "E:\\dev\\x"            # Git Bash の形
+        assert ctxf._hint_path("/e/work/x", cwd) == "E:\\work\\x"          # Git Bash の形
         assert ctxf._hint_path("/d/", cwd) == "D:\\"
         # 1 文字の区切りだけが並ぶ語は、詰めて書いた cmd のスイッチ(dir /s/b・findstr /s/i)。ドライブを調べない
         for switches in ("/s/b", "/s/i", "/a/b/", "/s/i/n"):
