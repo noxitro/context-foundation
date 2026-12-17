@@ -2,7 +2,7 @@
 
   python -I "<この skill のフォルダ>/ctxf.py" search "<質問>"
 
-プラグインの根にある入口(2 つ上の ctxf.py)を、同じ引数で動かす。skill の文から入口を「このフォルダの
+リポジトリの根にある入口(ctxf.py)を、同じ引数で動かす。skill の文から入口を「このフォルダの
 2 つ上」と書くと、エージェントがパスを組み立て間違えて検索が失敗する回があった(Godot での計測で、skill を
 読んだ 50 回のうち 15 回)。このファイルがあれば、skill のフォルダに名前を足すだけで呼べる。
 
@@ -13,7 +13,8 @@ import os
 import runpy
 import sys
 
-ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "ctxf.py")
+# bench/skills/context-search/ctxf.py から見て、3 つ上のフォルダ(リポジトリの根)
+ENTRY = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "ctxf.py"))
 AGENT_FORMAT_COMMANDS = ("search", "status")
 
 

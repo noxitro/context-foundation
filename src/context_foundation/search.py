@@ -20,7 +20,7 @@ from .embed import Embedder, ModelUnavailable, make_embedder
 from .glossary import Glossary, GlossaryError, resolve_workspace_file
 from .indexer import query_signature, signature_diff
 from .ingest import IngestStats, _long_path, iter_source_files
-from .store import IndexError_, fetch_passages, load_vectors, open_readonly, read_meta
+from .store import IndexError_, IndexMissing, fetch_passages, load_vectors, open_readonly, read_meta
 from .textproc import MAX_QUERY_TOKENS, fts_query, query_tokens, query_tokens_cut
 
 
@@ -174,7 +174,7 @@ class Searcher:
         try:
             st = self.index_path.stat()
         except OSError:
-            raise IndexError_(f"索引がありません: {self.index_path}\n作るには `{command_hint('index')}`") from None
+            raise IndexMissing(f"索引がありません: {self.index_path}\n作るには `{command_hint('index')}`") from None
         sig = (st.st_mtime_ns, st.st_size)
         if sig != self._sig:
             with closing(open_readonly(self.index_path)) as db:

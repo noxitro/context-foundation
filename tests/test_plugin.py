@@ -111,8 +111,8 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     ((name, server),) = mcp["mcpServers"].items()
     assert name == "context-foundation" and server["type"] == "stdio" and server["command"] == "python"
     assert server["args"] == ["-I", "${PLUGIN_ROOT}/ctxf.py", "serve"]
-    # Agent Plugins 1.0: skill は skills/ の下だけから読まれる
-    assert (REPO / "skills" / "context-search" / "SKILL.md").is_file()
+    # Agent Plugins 1.0: skill は skills/ の下だけから読まれる。このプラグインには入れない(0.8.12 から)
+    assert not (REPO / "skills").exists()
 
 
 def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests():
@@ -122,8 +122,8 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     ext = (folder / "extension.mjs").read_text(encoding="utf-8")
     lib = (folder / "lib.mjs").read_text(encoding="utf-8")
     # コマンドは /context-find だけ(0.8.0 から。0.8.2 で足した /context-setup は 0.8.3 で無くした。索引づくりと用意は、
-    # 画面の設定の表示からする)。名前は context-find(skill の context-search と同じ名前だと、アプリが skill だけを
-    # 候補に出す)
+    # 画面の設定の表示からする)。名前は context-find(0.8.10 まで入っていた skill の context-search と同じ名前だと、
+    # アプリが skill だけを候補に出した)
     assert re.findall(r"^\s+name: ([^,]+),$", ext, re.M) == ["FIND_COMMAND"]
     assert 'name: "context-search"' not in ext and ext.count("uiArgs(") == 1
     description = re.search(r'name: FIND_COMMAND,\s*description: "([^"]+)"', ext).group(1)
@@ -170,9 +170,6 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     plugin = json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))
     assert "/context-find" in plugin["description"]
     assert "/context-index" not in plugin["description"]
-    # skill は、索引が無いとき・用意がまだのとき、利用者に検索の画面を勧める(無くしたコマンドは勧めない)
-    skill = (REPO / "skills" / "context-search" / "SKILL.md").read_text(encoding="utf-8")
-    assert "/context-find" in skill and "/context-index" not in skill and "/context-setup" not in skill
     node = shutil.which("node")
     if not node:
         pytest.skip("node が無い")
@@ -247,7 +244,7 @@ def test_launcher_prefers_cf_python_then_the_local_venv(monkeypatch, tmp_path):
 
 
 def test_session_hint_says_not_ready_when_the_tool_is_not_set_up(indexed_workspace, tmp_path):
-    """索引はあるが、この PC に用意が無いとき: skill を読めば用意の仕方が分かる、と知らせる。"""
+    """索引はあるが、この PC に用意が無いとき: 用意の仕方を知らせる(利用者に尋ねてから)。"""
     plugin = tmp_path / "plugin"
     plugin.mkdir()
     (plugin / "ctxf.py").write_bytes((REPO / "ctxf.py").read_bytes())       # 隣に .venv の無い写し
@@ -258,7 +255,7 @@ def test_session_hint_says_not_ready_when_the_tool_is_not_set_up(indexed_workspa
                        timeout=60)
     assert r.returncode == 0
     ctx = json.loads(r.stdout)["additionalContext"]
-    assert "not set up" in ctx and "context-search skill" in ctx
+    assert "not set up" in ctx and "ask the user whether to set it up" in ctx and 'ctxf.py" setup' in ctx
     r = subprocess.run([sys.executable, "-I", str(plugin / "ctxf.py"), "search", "anything"], capture_output=True,
                        text=True, encoding="utf-8", env=env, cwd=indexed_workspace, timeout=60)
     assert r.returncode == 4 and "not set up" in r.stdout and "setup" in r.stdout

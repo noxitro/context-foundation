@@ -328,7 +328,7 @@ def command_for(args, exe: str, prompt: str, usage_file: Path, share: Path, root
     # 索引の古さの 1 文(session-hint)は足さない。足すと、前の回と文面が変わって比べられなくなる
     env: dict[str, str] = {"CF_INDEX_AGE_WARN_DAYS": "0"}
     if args.method == "agent_cf":
-        env["COPILOT_SKILLS_DIRS"] = str(REPO / "skills")
+        env["COPILOT_SKILLS_DIRS"] = str(BENCH / "skills")
     elif args.method == "agent_grep_cxxref":
         if not args.cxxref or not (Path(args.cxxref) / "skills").is_dir():
             raise SystemExit("agent_grep_cxxref には --cxxref <cxxref を置いたフォルダ> が要ります")

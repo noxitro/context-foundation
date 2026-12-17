@@ -9,8 +9,8 @@
 手元のフォルダの Marketplace から入れたプラグインは、写されずに、そのフォルダから直接読まれる
 (Copilot CLI 1.0.112 で実測。「nothing was copied」と出る)。そのため、このフォルダの .venv を
 そのまま使い、フォルダを更新すれば次のセッションから新しい中身で動く。プラグインには、読み取り専用の
-MCP サーバー(mcp.json)、索引のある作業フォルダでだけ検索の使いどころを 1 文で知らせる hook、MCP の
-道具が使えないときのための skill `context-search` が入る。
+MCP サーバー(mcp.json)、索引のある作業フォルダでだけ検索の使いどころを 1 文で知らせる hook、検索の画面を
+開く拡張が入る。
 
 GitHub から入れる人(アプリの Customize など)は、この登録を使わない(docs/copilot.md)。同じ名前の
 Marketplace やプラグインが、ほかの場所(GitHub・別のフォルダ)から入っているときは、触らずに知らせて止まる。
@@ -30,10 +30,10 @@ from pathlib import Path
 from . import command_hint
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SKILLS_DIR = REPO_ROOT / "skills"
+SKILLS_DIR = REPO_ROOT / "skills"                     # 0.1 の登録が指すフォルダ(今は無い)
 LAUNCHER = REPO_ROOT / "ctxf.py"
 PLUGIN_NAME = "context-foundation"
-SKILL_NAME = "context-search"
+SKILL_NAME = "context-search"                         # 0.1 で登録した skill(残っていれば外す)
 MCP_NAME = "context-foundation"
 LEGACY_HOOK_FILE_NAME = "context-foundation.json"     # 0.1 で hooks フォルダに置いたもの
 CMD_METACHARS = set('&|<>^%()!"')                     # copilot.cmd を経ると cmd に解釈される文字
@@ -243,7 +243,7 @@ def _register(exe: str, mp: str, args) -> int:
     legacy = legacy_registrations(exe)
     print("Copilot CLI の利用者設定に、次のものを登録します(アプリも同じ設定を使います):")
     print(f"  Marketplace {mp}: {REPO_ROOT}(このフォルダ。写さずに、ここから直接読まれます)")
-    print(f"  プラグイン {PLUGIN_NAME}@{mp}(MCP サーバー {MCP_NAME}、セッションの始めの hook、skill {SKILL_NAME})")
+    print(f"  プラグイン {PLUGIN_NAME}@{mp}(MCP サーバー {MCP_NAME}、セッションの始めと道具の後の hook、/context-find)")
     if args.mcp:
         print("  (--mcp は要らなくなりました。MCP サーバーは、プラグインに入っています)")
     for what in legacy:
@@ -317,9 +317,9 @@ def main(args) -> int:
         sys.stderr.write(f"このフォルダのパスに、cmd が特別に扱う文字({''.join(sorted(CMD_METACHARS))})が入っています: "
                          f"{REPO_ROOT}\nCopilot CLI(copilot.cmd)に正しく渡せないので、記号の無いフォルダに置き直してください\n")
         return 2
-    if not (SKILLS_DIR / SKILL_NAME / "SKILL.md").is_file() or not LAUNCHER.is_file():
-        # pip で入れたもの(wheel)には、入口・skill・Marketplace の定義が入らない
-        sys.stderr.write(f"skill のフォルダか入口(ctxf.py)がありません: {REPO_ROOT}\n"
+    if not LAUNCHER.is_file():
+        # pip で入れたもの(wheel)には、入口と Marketplace の定義が入らない
+        sys.stderr.write(f"入口(ctxf.py)がありません: {REPO_ROOT}\n"
                          "Copilot への登録は、取得したリポジトリのフォルダ(setup.bat を流したもの)からだけできます。"
                          "pip で入れたパッケージからは登録できません\n")
         return 2
