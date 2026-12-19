@@ -42,7 +42,6 @@ def plugin_copy(tmp_path: Path, with_src: bool = False) -> Path:
         shutil.copy2(REPO / name, plugin / name)
     if with_src:
         shutil.copytree(REPO / "src", plugin / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
-        shutil.copytree(REPO / "skills", plugin / "skills", ignore=shutil.ignore_patterns("__pycache__"))
     return plugin
 
 
@@ -403,6 +402,37 @@ def test_messages_name_a_runnable_command_when_started_through_the_launcher(tmp_
     assert "`ctxf " not in r.stdout and "setup.bat" not in r.stdout
 
 
+def test_without_an_index_the_agent_is_not_asked_to_set_up_or_build_one(indexed_workspace, monkeypatch, tmp_path,
+                                                                       outside_any_workspace, capsys):
+    """索引は、利用者が自分で作ると決めたときだけのもの。用意の済んでいない PC でも、索引の無い作業フォルダで
+    エージェントが検索を呼んだら、用意も索引づくりも促さない。索引があるときと、人が端末で打ったときは、今までどおり。"""
+    from context_foundation.config import NO_INDEX_ADVICE
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    assert ctxf.NO_INDEX_ADVICE == NO_INDEX_ADVICE and "do not suggest building one" in NO_INDEX_ADVICE
+    monkeypatch.setattr(ctxf, "find_python", lambda: (None, "", "not set up"))
+
+    def out(*argv, tty=False):
+        monkeypatch.setattr(sys, "argv", ["ctxf.py", *argv])
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: tty, raising=False)
+        rc = ctxf.main()
+        return rc, capsys.readouterr().out
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(empty)
+    for argv in (["search", "x"], ["status"], ["search", "--format", "agent", "x"], ["search", "--format=agent", "x"]):
+        rc, text = out(*argv)
+        assert rc == 3 and text.startswith("No context-foundation index") and text.endswith(NO_INDEX_ADVICE + "\n")
+        assert "setup" not in text and "set up" not in text and "ask the user" not in text
+    for argv, tty in ((["search", "x"], True), (["search", "--format", "human", "x"], False),
+                      (["search", "--config", str(indexed_workspace), "x"], False), (["index", "docs"], False)):
+        rc, text = out(*argv, tty=tty)
+        assert rc == 4 and "not set up" in text, argv
+    monkeypatch.chdir(indexed_workspace)
+    rc, text = out("search", "x")
+    assert rc == 4 and "not set up" in text
+
+
 def test_fallback_command_does_not_import_modules_from_the_current_folder(monkeypatch, tmp_path,
                                                                            outside_any_workspace):
     """CF_ENTRY が無いとき(pip で入れた ctxf)の案内のコマンドを、作業フォルダで打っても、そこにある同じ名前の
@@ -449,7 +479,7 @@ def test_runtime_venv_with_missing_base_python_reports_not_set_up(indexed_worksp
     r = run([sys.executable, "-I", plugin / "ctxf.py", "session-hint", "--mcp"], env,
             stdin=json.dumps({"cwd": str(indexed_workspace)}))
     hint = json.loads(r.stdout)["additionalContext"]
-    assert "no longer installed" in hint and "context-search skill" in hint and "new session" in hint
+    assert "no longer installed" in hint and 'ctxf.py" setup' in hint and "new session" in hint
     r = run([sys.executable, "-I", plugin / "ctxf.py", "serve"], env,
             stdin=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n" +
             json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}) + "\n")
@@ -484,7 +514,9 @@ def test_a_dependency_change_is_named_in_the_hint_and_the_server_error(indexed_w
 
 
 @pytest.mark.skipif(os.name != "nt", reason="終了コード 103 は Windows の仮想環境の python.exe のもの")
-def test_a_venv_python_that_cannot_find_its_base_falls_back_to_not_ready(monkeypatch, tmp_path, capsys):
+def test_a_venv_python_that_cannot_find_its_base_falls_back_to_not_ready(monkeypatch, tmp_path, capsys,
+                                                                         indexed_workspace):
+    monkeypatch.chdir(indexed_workspace)
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     monkeypatch.setattr(ctxf, "find_python", lambda: ("py.exe", "runtime", ""))
     monkeypatch.setattr(ctxf.subprocess, "Popen", FakeChild(103))
@@ -512,7 +544,7 @@ def test_a_broken_venv_next_to_the_launcher_names_setup_bat(indexed_workspace, t
     hint = json.loads(r.stdout)["additionalContext"]
     assert "no longer installed" in hint and repair in hint and "new session" in hint
     assert 'ctxf.py" setup' not in hint
-    r = run([sys.executable, "-I", plugin / "ctxf.py", "search", "x"], env)
+    r = run([sys.executable, "-I", plugin / "ctxf.py", "search", "x"], env, cwd=indexed_workspace)
     assert r.returncode == 4 and repair in r.stdout and 'ctxf.py" setup' not in r.stdout
     r = run([sys.executable, "-I", plugin / "ctxf.py", "serve"], env,
             stdin=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n" +
@@ -557,9 +589,11 @@ def test_a_venv_whose_python_link_now_points_at_another_version_is_not_ready(ind
     assert ctxf.find_python()[1] == "runtime"
 
 
-def test_a_child_that_cannot_import_its_packages_falls_back_to_not_ready(monkeypatch, tmp_path, capsys):
+def test_a_child_that_cannot_import_its_packages_falls_back_to_not_ready(monkeypatch, tmp_path, capsys,
+                                                                         indexed_workspace):
     """子(--run)が、要るパッケージを読めずに VENV_IMPORT_FAILED で終わったとき(OS を問わない): serve は道具の無い
     サーバーとして答え、ほかのコマンドは用意をやり直す文面を出す。"""
+    monkeypatch.chdir(indexed_workspace)
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     monkeypatch.setattr(ctxf, "find_python", lambda: ("py", "runtime", ""))
     monkeypatch.setattr(ctxf.subprocess, "Popen", lambda *a, **k: FakeChild(ctxf.VENV_IMPORT_FAILED))
@@ -956,10 +990,10 @@ def test_a_copied_folder_runs_and_registers_its_own_code(tmp_path):
     assert Path(r.stdout.strip()) == copy.resolve()
 
 
-# --- skill の取り次ぎ(MCP-10) ---
+# --- 計測用の skill(bench/skills)の取り次ぎ(MCP-10) ---
 
 def test_skill_relay_defaults_to_agent_format(indexed_workspace, tmp_path):
-    spec = importlib.util.spec_from_file_location("relay", REPO / "skills" / "context-search" / "ctxf.py")
+    spec = importlib.util.spec_from_file_location("relay", REPO / "bench" / "skills" / "context-search" / "ctxf.py")
     relay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(relay)
     assert relay.with_agent_format(["search", "q"]) == ["search", "--format", "agent", "q"]
@@ -970,15 +1004,15 @@ def test_skill_relay_defaults_to_agent_format(indexed_workspace, tmp_path):
     # 取り次ぎが、実際に with_agent_format を通して入口へ渡すこと(引数を書き出すだけの偽の入口で確かめる。
     # 本物の入口では、標準出力がパイプなら CLI が自分で agent の形を選ぶので、結線が無くても通ってしまう)
     fake = tmp_path / "fake-plugin"
-    (fake / "skills" / "context-search").mkdir(parents=True)
+    relay_copy = fake / "bench" / "skills" / "context-search" / "ctxf.py"
+    relay_copy.parent.mkdir(parents=True)
     (fake / "ctxf.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
-    shutil.copy2(REPO / "skills" / "context-search" / "ctxf.py", fake / "skills" / "context-search" / "ctxf.py")
+    shutil.copy2(REPO / "bench" / "skills" / "context-search" / "ctxf.py", relay_copy)
     for given, passed in ((["search", "q"], ["search", "--format", "agent", "q"]),
                           (["search", "--format", "json", "q"], ["search", "--format", "json", "q"])):
-        r = run([sys.executable, "-I", fake / "skills" / "context-search" / "ctxf.py", *given], base_env(tmp_path))
+        r = run([sys.executable, "-I", relay_copy, *given], base_env(tmp_path))
         assert json.loads(r.stdout) == passed, r.stdout + r.stderr
-    plugin = plugin_copy(tmp_path, with_src=True)
-    r = run([sys.executable, "-I", plugin / "skills" / "context-search" / "ctxf.py", "search", "buffer pool"],
+    r = run([sys.executable, "-I", REPO / "bench" / "skills" / "context-search" / "ctxf.py", "search", "buffer pool"],
             base_env(tmp_path, CF_PYTHON=sys.executable), cwd=indexed_workspace)
     assert r.returncode == 0 and r.stdout.startswith("context-foundation search:")
 
@@ -1018,11 +1052,10 @@ def test_model_download_failure_is_one_message_with_the_cause(monkeypatch, tmp_p
 def test_register_from_an_installed_package_says_it_needs_the_source_folder(monkeypatch, tmp_path, capsys):
     from types import SimpleNamespace
 
-    # wheel で入れたときの形: site-packages には入口・skill・Marketplace の定義のどれも無い
+    # wheel で入れたときの形: site-packages には入口も Marketplace の定義も無い
     site = tmp_path / "site-packages"
     site.mkdir()
     monkeypatch.setattr(copilot_reg, "REPO_ROOT", site)
-    monkeypatch.setattr(copilot_reg, "SKILLS_DIR", site / "skills")
     monkeypatch.setattr(copilot_reg, "LAUNCHER", site / "ctxf.py")
 
     def no_marketplace(*a):
@@ -1061,7 +1094,7 @@ def test_sdist_carries_what_the_tests_read():
     (.github/scripts/check_sdist.py)。"""
     manifest = (REPO / "MANIFEST.in").read_text(encoding="utf-8")
     assert not re.search(r"^\s*graft\b", manifest, re.M)       # 無視しているファイルまで入る
-    for line in ("recursive-include tests ", "recursive-include .github ", "skills/context-search/ctxf.py",
+    for line in ("recursive-include tests ", "recursive-include .github ", "bench/skills/context-search/ctxf.py",
                  "com.github.copilot/hooks/hooks.json", "com.github.copilot/extensions/context-foundation/lib.mjs", "docs/design.md", "bench/agent_run.py", "prune bench/local",
                  "prune bench/runs", ".cf/*"):
         assert line in manifest, line
@@ -1091,7 +1124,7 @@ def test_ci_runs_weekly_and_at_the_lowest_declared_versions():
     assert "lowest_constraints.py" in ci and "-c " in ci
     dependabot = (REPO / ".github" / "dependabot.yml").read_text(encoding="utf-8")
     assert "package-ecosystem: github-actions" in dependabot
-    # 上限を超える版が出たら、上限だけを上げる PR を作らせる(既定の方針は、下限も上げる)
+    # 上限を超える版が出たときだけ、範囲を変える PR を作らせる
     assert "package-ecosystem: pip" in dependabot and "versioning-strategy: increase-if-necessary" in dependabot
 
 

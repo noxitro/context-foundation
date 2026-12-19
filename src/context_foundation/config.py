@@ -26,6 +26,12 @@ SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODES = ("hybrid", "keyword", "semantic")
 
 
+# 索引が無いときに、エージェントへの文の終わりに付ける。索引は利用者が自分で作ると決めたときだけのもので、無い作業
+# フォルダでは、この道具のことを持ち出させない(入口 ctxf.py の NO_INDEX_ADVICE と同じ文。テストで確かめる)
+NO_INDEX_ADVICE = ("Search with grep as usual. Do not build an index, and do not suggest building one, unless the "
+                   "user asks for it.")
+
+
 class ConfigError(Exception):
     """設定の誤り。利用者に見せる文面をそのまま持つ。"""
 

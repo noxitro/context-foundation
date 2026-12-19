@@ -10,7 +10,7 @@ include bench/README.md bench/agent_run.py bench/answer-format.txt bench/claude_
 include bench/methods.py bench/hint_hook.py bench/arms.claude.example.json
 include examples/o3de/README.md examples/o3de/cases.jsonl examples/o3de/config.example.toml
 include examples/godot/README.md examples/godot/cases.jsonl examples/godot/config.example.toml
-include skills/context-search/SKILL.md skills/context-search/ctxf.py
+include bench/skills/context-search/SKILL.md bench/skills/context-search/ctxf.py
 include com.github.copilot/hooks/hooks.json
 include com.github.copilot/extensions/context-foundation/extension.mjs com.github.copilot/extensions/context-foundation/lib.mjs
 include com.github.copilot/extensions/context-foundation/lib.test.mjs

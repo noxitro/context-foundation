@@ -8,7 +8,6 @@ on:
   pull_request:
     paths:
       - "src/**"
-      - "skills/**"
       - "com.github.copilot/**"
       - "ctxf.py"
       - "mcp.json"

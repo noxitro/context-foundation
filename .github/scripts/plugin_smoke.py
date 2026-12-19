@@ -30,7 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 # プラグインとして写される形に近づける: 隣に .venv の無い写しを作り、そこから入口を動かす
 PLUGIN_FILES = ("ctxf.py", "pyproject.toml", "plugin.json", "mcp.json")
-PLUGIN_DIRS = ("src", "skills", "com.github.copilot")
+PLUGIN_DIRS = ("src", "com.github.copilot")
 QUESTION = "GPU のバッファをまとめて確保しておき、解放されたものを使い回している処理はどこですか"
 EXPECTED_PATH = "Render/BufferPool.cpp"
 # tests/fixtures の質問で、実物のモデルの hybrid が上位 5 件に根拠を出す割合の下限。手元の実測は 0.80

@@ -8,6 +8,14 @@
 - 直前のコメント(説明)は、その単位に含める
 - 解析できなかった範囲(マクロで文法が崩れた所)は、行で分ける代替に落とし、その行数を数える
 
+C# の文法(tree-sitter-c-sharp)は、0.25 で構文木の形が変わった。0.24 までの形と、どちらでも同じに分ける。
+- `namespace A.B;` の後ろの宣言: 0.24 までは兄弟、0.25 からはこのノードの子
+- `///` の説明コメント: 0.24 までは行ごとの comment、0.25 からは続いた行をまとめた documentation_comment
+- `#if`・`#else`・`#endif`: 0.24 までは中身を包む入れ物、0.25 からはその行だけのノード。0.25 では、`#elif`・`#else` の
+  後ろの枝は読まれない本文になり、`#endif` までが 1 つの preproc_else になる。この本文は、置かれた場所
+  (クラスの本体・メソッドの本体など)に合う包みを付けて、行と桁を変えずに解析し直して分ける
+- `@"..."` の文字列: 0.25 からは中に子ノードがある。長い関数を分けるとき、0.24 までと同じく 1 つのまとまりとして扱う
+
 C・C++ では、解析の前に「属性のようなマクロ」を同じ長さの空白に置き換える(行と桁は変わらない)。
 `class ENGINE_API Foo : public Bar` の `ENGINE_API` や、`UCLASS(...)` のように 1 行を占める呼び出しは、
 そのままだと文法が崩れてクラス全体が解析できなくなるため。passage の本文は元のままを使う。
@@ -70,8 +78,22 @@ SPECS: dict[str, LangSpec] = {
                    "event_declaration": "event"},
         kinds={"enum_declaration": "enum", "delegate_declaration": "delegate", "field_declaration": "field",
                "event_field_declaration": "event", "using_directive": "using", "global_statement": "statement",
-               "file_scoped_namespace_declaration": "namespace"}),
+               "file_scoped_namespace_declaration": "namespace"},
+        comments=frozenset({"comment", "documentation_comment"})),
 }
+
+# C# の 0.25 からの `#else` の枝を解析し直すときの、入れ子の上限と、枝の置かれた場所ごとの包み
+# (頭は `#else` の行に置き、終わりは枝の次の行に置く。下りる先は、包みの中で枝の本文が入るノード)
+_REPARSE_DEPTH = 8
+_INACTIVE_WRAPS = {
+    "top": ("", "", ()),
+    "member": ("class _ {", "}", ("class_declaration",)),
+    "statement": ("class _ { void _() {", "}}", ("class_declaration", "method_declaration")),
+    "enum": ("enum _ {", "}", ("enum_declaration",)),
+}
+
+# 長い単位を分けるとき、中に下りないノード(0.25 から子ノードを持つようになった C# の文字列)
+_TILE_LEAVES = frozenset({"verbatim_string_literal"})
 
 # C・C++: 中に本体のある型を包む宣言(`struct A {...} a;`、`typedef struct {...} A;`、入れ子の `struct Inner {...};`)
 _C_WRAPPERS = frozenset({"template_declaration", "declaration", "field_declaration", "type_definition"})
@@ -181,6 +203,7 @@ class _Ctx:
         self.li, self.cfg, self.spec, self.src, self.stats = li, cfg, spec, src, stats
         self.error_starts = error_starts
         self.last_row = len(li) - 1
+        self.depth = 0                    # `#else` の枝を解析し直した深さ(0 はファイル全体)
 
     # --- 小さな道具 ---
     def rows(self, node) -> tuple[int, int]:
@@ -296,10 +319,18 @@ class _Ctx:
                 else:
                     out.append(Item(pending[0], pending[1], "comment", scope))
                 pending = None
-            if node.type == "file_scoped_namespace_declaration":   # C#: 以後の兄弟がこの名前空間に入る
+            if node.type == "file_scoped_namespace_declaration":   # C#: 以後の宣言がこの名前空間に入る
                 name = self.name_of(node)
-                out.append(Item(start, r1, "namespace", scope, self.signature(node.start_byte, node, None), name))
+                # 見出しは `;` まで。後ろの宣言は、0.24 までは以後の兄弟、0.25 からはこのノードの子
+                semi = next((c for c in node.children if c.type == ";"), None)
+                head_end = node.end_byte if semi is None else semi.end_byte
+                head_r1 = r1 if semi is None else min(semi.end_point.row, self.last_row)
+                sig = _collapse(self.src[node.start_byte:head_end].decode("utf-8", "replace")).rstrip("{").rstrip()
+                out.append(Item(start, head_r1, "namespace", scope, sig, name))
                 scope = self.join(scope, name)
+                inner = [c for c in node.children if c.is_named and c.start_byte >= head_end]
+                if inner:
+                    self.walk(inner, scope, out)
                 continue
             self.node(node, start, r0, r1, scope, out)
         if pending is not None:
@@ -319,8 +350,12 @@ class _Ctx:
         it = inner.type
         size = li.size(start, r1)
 
-        if it in spec.transparent:
+        # C# の 0.25 からの `#if`・`#else` は、中身を包まない(その行だけか、読まれない枝の本文)。ふつうの単位にする
+        if it in spec.transparent and (spec.name != "csharp" or self.transparent_kids(inner)):
             self.transparent(inner, start, r0, r1, scope, out)
+            return
+        if it in spec.transparent and r1 > r0:
+            self.inactive(inner, start, r0, r1, scope, out)
             return
 
         if it in spec.containers and inner.child_by_field_name("body") is not None:
@@ -384,11 +419,73 @@ class _Ctx:
             self.unparsed(start, r1, scope, out)
             return
         name = self.name_of(inner)
-        sig = _collapse(self.text(node), 200) if size <= 200 else li.first_line(r0, r1, 200)
+        if spec.name == "csharp" and it.startswith("preproc"):
+            sig = li.first_line(r0, r1, 200)        # 0.25 からは、ノードが `#` の後ろから始まる
+        elif size <= 200:
+            sig = _collapse(self.text(node), 200)
+        else:
+            sig = li.first_line(r0, r1, 200)
         if size <= cfg.max_bytes:
             out.append(Item(start, r1, kind, scope, sig, name))
         else:
             out.append(self.parts(inner, start, r1, kind, scope, sig, name))
+
+    def inactive(self, node, start: int, r0: int, r1: int, scope: str, out: list) -> None:
+        """C# の 0.25 からの `#elif`・`#else`(後ろの枝が、読まれない本文になっている)。
+
+        指示の行はそのまま単位にする。枝の本文は、置かれた場所に合う包みを付けて(行と桁を変えずに)解析し直し、
+        ふつうに分ける。1 つの単位にすると、まとめた passage の代表が `#else` の行になり、中の名前も拾えない。
+        解析し直しても誤りが出るとき(枝の中で波かっこが閉じていない、など)は、本文を 1 つの単位にする。"""
+        li = self.li
+        out.append(Item(start, r0, "preproc", scope, li.first_line(r0, r0, 200)))
+        body = li.trim(r0 + 1, r1)
+        if body is None:
+            return
+        a, b = body
+        kids = self.reparse(node, r0, a, b) if self.depth < _REPARSE_DEPTH else None
+        if kids is None:
+            sig = li.first_line(a, b, 200)
+            if li.size(a, b) <= self.cfg.max_bytes:
+                out.append(Item(a, b, "preproc", scope, sig))
+            else:
+                out.append(self.parts(node, a, b, "preproc", scope, sig, ""))
+            return
+        sub, nodes = kids
+        sub.walk(nodes, scope, out)
+
+    def reparse(self, node, r0: int, a: int, b: int):
+        """`#else` の枝の本文(a〜b 行)を解析し直す。(新しい _Ctx, 本文のノードの並び)。できなければ None。"""
+        parent = node.parent
+        where = parent.type if parent is not None else "compilation_unit"
+        if where in ("compilation_unit", "file_scoped_namespace_declaration"):
+            wrap = "top"
+        elif where == "declaration_list":
+            outer = parent.parent
+            wrap = "top" if outer is not None and outer.type == "namespace_declaration" else "member"
+        elif where == "block":
+            wrap = "statement"
+        elif where == "enum_member_declaration_list":
+            wrap = "enum"
+        else:
+            return None
+        head, tail, path = _INACTIVE_WRAPS[wrap]
+        piece = ("\n" * r0 + head + "\n" * (a - r0) + self.li.text(a, b) + "\n" + tail + "\n").encode("utf-8")
+        parser, _ = _load(self.spec.name)
+        tree = parser.parse(piece)
+        if tree.root_node.has_error:
+            return None
+        box = tree.root_node
+        for t in path:
+            decl = next((c for c in box.named_children if c.type == t), None)
+            box = decl.child_by_field_name("body") if decl is not None else None
+            if box is None:
+                return None
+        nodes = [c for c in box.named_children if a <= c.start_point.row and c.end_point.row <= b + 1]
+        if len(nodes) != box.named_child_count:
+            return None
+        sub = _Ctx(self.li, self.cfg, self.spec, piece, [], self.stats)
+        sub.depth = self.depth + 1
+        return sub, nodes
 
     def unparsed(self, r0: int, r1: int, scope: str, out: list) -> None:
         """解析できなかった範囲。短いもの(1 行のマクロ呼び出しなど)は、ふつうの単位として隣とまとめる。
@@ -399,14 +496,17 @@ class _Ctx:
         else:
             out.append(Item(r0, r1, "lines", scope, fallback=True))
 
-    def transparent(self, node, start: int, r0: int, r1: int, scope: str, out: list) -> None:
-        """スコープにならない入れ物(#if〜#endif、extern "C" { })を、中身を兄弟として並べ直す。"""
+    def transparent_kids(self, node) -> list:
+        """スコープにならない入れ物の中身(条件の式は除く)。"""
         if node.type == "linkage_specification":
             body = node.child_by_field_name("body")
-            kids = [] if body is None else (body.named_children if body.type == "declaration_list" else [body])
-        else:
-            kids = [c for i, c in enumerate(node.children)
-                    if c.is_named and node.field_name_for_child(i) not in ("name", "condition")]
+            return [] if body is None else (body.named_children if body.type == "declaration_list" else [body])
+        return [c for i, c in enumerate(node.children)
+                if c.is_named and node.field_name_for_child(i) not in ("name", "condition")]
+
+    def transparent(self, node, start: int, r0: int, r1: int, scope: str, out: list) -> None:
+        """スコープにならない入れ物(#if〜#endif、extern "C" { })を、中身を兄弟として並べ直す。"""
+        kids = self.transparent_kids(node)
         sig = self.li.first_line(r0, r1, 160)
         out.append(Item(start, r0, "preproc", scope, sig))            # `#if …` の行
         self.walk(kids, scope, out)
@@ -435,7 +535,7 @@ class _Ctx:
             if k1 < k0:
                 continue
             size = li.size(k0, k1)
-            if size > cfg.max_bytes // 3 and k.named_child_count and k1 > k0:
+            if size > cfg.max_bytes // 3 and k.named_child_count and k1 > k0 and k.type not in _TILE_LEAVES:
                 stack.append((iter(k.named_children), k0, k1, (len(out), (k0, k1))))
             elif size > cfg.max_bytes:
                 out.extend(split_rows(li, k0, k1, cfg.max_bytes, 10 ** 9))

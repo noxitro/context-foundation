@@ -23,7 +23,7 @@ from test_mcp_cli import assert_golden
 REPO = Path(__file__).resolve().parents[1]
 CTXF = REPO / "ctxf.py"
 OWN_NOTE = "context-foundation-search tool with directory"
-CLI_NOTE = "load the context-search skill and run its search with --config"
+CLI_NOTE = "run `ctxf.py search` in the shell with --config"
 
 
 def make_index(folder: Path) -> Path:
@@ -93,7 +93,7 @@ def test_view_announces_another_index_once_per_session(tmp_path, layout):
     text = run_hint(tmp_path, view(ws, app / "src" / "a.cpp"))
     assert text.startswith(json.dumps(str(app)) + " has its own context-foundation index.")
     assert f"{OWN_NOTE} {json.dumps(str(app))} before grepping it." in text       # 作業フォルダに道具が出ている
-    assert "load the context-search skill and search with --config" in text
+    assert CLI_NOTE in text
     assert run_hint(tmp_path, view(ws, app / "src" / "a.cpp")) == ""              # 同じセッションでは 1 回だけ
     assert run_hint(tmp_path, view(ws, app)) == ""
     assert json.dumps(str(app)) in run_hint(tmp_path, view(ws, app, session="s2"))   # 別のセッションには知らせる
@@ -189,7 +189,7 @@ def test_paths_in_file_text_and_other_fields_are_not_read(tmp_path, layout):
 
 
 def test_own_tools_and_own_cli_only_mark_the_index(tmp_path, layout):
-    """このプラグインの道具(context-foundation-*)と、skill からの ctxf.py の検索では知らせない。そのとき渡した
+    """このプラグインの道具(context-foundation-*)と、シェルからの ctxf.py の検索では知らせない。そのとき渡した
     フォルダの索引は「知らせ済み」になり、後でそのフォルダに触れても知らせない。"""
     ws, app = layout
     payload = {"sessionId": "s1", "cwd": str(ws), "toolName": "context-foundation-search",
@@ -200,7 +200,7 @@ def test_own_tools_and_own_cli_only_mark_the_index(tmp_path, layout):
                "toolArgs": {"query": "x", "directories": [str(app)]}}
     assert run_hint(tmp_path, payload) == ""
     assert run_hint(tmp_path, view(ws, app, session="s2")) == ""
-    command = f'python -I "{REPO / "skills" / "context-search" / "ctxf.py"}" search --config "{app}" "where is a"'
+    command = f'python -I "{CTXF}" search --config "{app}" "where is a"'
     assert run_hint(tmp_path, shell(ws, command, session="s3")) == ""
     assert run_hint(tmp_path, view(ws, app, session="s3")) == ""
     # --config に区切りの無い相対パスを渡したとき(知らせの文が勧める形)も、知らせ済みにする
@@ -298,7 +298,7 @@ def test_word_rules(monkeypatch, tmp_path):
     if os.name == "nt":
         assert ctxf._hint_path("/s", cwd) is None and ctxf._hint_path("\\foo", cwd) is None
         assert ctxf._hint_path("/c", cwd) is None
-        assert ctxf._hint_path("/e/dev/x", cwd) == "E:\\dev\\x"            # Git Bash の形
+        assert ctxf._hint_path("/d/work/x", cwd) == "D:\\work\\x"         # Git Bash の形
         assert ctxf._hint_path("/d/", cwd) == "D:\\"
         # 1 文字の区切りだけが並ぶ語は、詰めて書いた cmd のスイッチ(dir /s/b・findstr /s/i)。ドライブを調べない
         for switches in ("/s/b", "/s/i", "/a/b/", "/s/i/n"):
@@ -423,10 +423,10 @@ def test_not_set_up_means_silent_even_with_tools(tmp_path, layout):
     assert run_hint(tmp_path, view(ws, app), env=dict(env, CF_PYTHON=sys.executable), ctxf=plugin / "ctxf.py")
 
 
-def test_without_tools_the_note_points_to_the_skill_and_cli(tmp_path, layout):
+def test_without_tools_the_note_gives_the_shell_command(tmp_path, layout):
     ws, app = layout
     text = run_hint(tmp_path, view(ws, app), mcp=False)                 # --mcp 無し
-    assert OWN_NOTE not in text and f"{CLI_NOTE} {json.dumps(str(app))}." in text
+    assert OWN_NOTE not in text and f"{CLI_NOTE} {json.dumps(str(app))} before grepping it." in text
     assert f'The command is python -I "{CTXF}" search --config "{app}" "<question>"' in text
     plain = tmp_path / "plain"                                          # 索引の無い作業フォルダ: 道具は出ていない
     plain.mkdir()
@@ -449,6 +449,7 @@ def test_unsafe_folder_names_get_no_command(tmp_path, layout, name):
         pytest.skip(f"このファイルシステムでは作れない名前: {name}")
     text = run_hint(tmp_path, view(ws, folder), mcp=False)
     assert json.dumps(str(folder)) in text and CLI_NOTE in text and "The command is" not in text
+    assert f"ctxf.py is {json.dumps(str(CTXF))}." in text
 
 
 def test_quotes_and_control_characters(tmp_path, monkeypatch):
@@ -485,7 +486,7 @@ def test_folders_with_unicode_spaces_are_announced(tmp_path, layout, name):
 
 def test_paths_under_the_plugin_are_not_examined(tmp_path, monkeypatch):
     ctxf = load_launcher(monkeypatch, tmp_path)
-    paths = ctxf._hint_paths([("path", str(REPO / "skills" / "context-search" / "SKILL.md")),
+    paths = ctxf._hint_paths([("path", str(REPO / "src" / "context_foundation" / "cli.py")),
                               ("path", str(tmp_path / "x"))], str(tmp_path))
     assert paths == [(str(tmp_path / "x"), False)]
 

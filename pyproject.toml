@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "context-foundation"
-version = "0.8.11"
+version = "0.8.14"
 description = "Retrieval-only search tool: find evidence passages in large codebases and design documents from natural-language questions."
 readme = "README.md"
 license = "MIT"
@@ -12,12 +12,12 @@ license = "MIT"
 requires-python = ">=3.11,<3.15"
 dependencies = [
     # 構文の単位で分けるための解析器(C・C++・C#)。1.0 より前なので、2 番目の数字が上がると構文木の形が変わり
-    # うる。形が変わると、エラーは出ないまま分け方が粗くなるので、どれも確かめた版の次の手前に上限を付ける。
-    # C# は、0.25 で名前空間の中身・説明コメント・#if の形が変わり、#else の中を解析しなくなった
+    # うる。形が変わると、エラーは出ないまま分け方が粗くなるので、どれも確かめた版の次の手前に上限を付ける
+    # (C# は 0.25 で形が変わり、0.8.13 で両方の形に対応した)
     "tree-sitter>=0.25,<0.28",
     "tree-sitter-c>=0.23,<0.25",
     "tree-sitter-cpp>=0.23,<0.24",
-    "tree-sitter-c-sharp>=0.23,<0.25",
+    "tree-sitter-c-sharp>=0.23,<0.26",
     # 手元で計算する埋め込み(ONNX)と、ベクトルの総当たり。
     # 上限は、次の大きな版(major)の手前。大きな版で壊れたことがあるもの(numpy 1→2、huggingface_hub 0→1、
     # jsonschema 3→4、tokenizers 0→1)と、索引を作る onnxruntime に付ける。版を固定した一覧(lock)は持たない(OS と Python の版ごとに

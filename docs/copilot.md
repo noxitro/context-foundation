@@ -13,8 +13,9 @@ Visual Studio Code は、今回の確認と手順の対象にしていません�
 このリポジトリは、Copilot のプラグイン `context-foundation` で、リポジトリ
 自身がそのプラグインを載せた Marketplace です(`plugin.json`、
 `.github/plugin/marketplace.json`)。プラグインには、読み取り専用の MCP
-サーバー(`mcp.json`)、hook(セッションの始めと、道具の後)、控えの skill
-`context-search` が入っています。
+サーバー(`mcp.json`)、hook(セッションの始めと、道具の後)、検索の画面を
+開く拡張が入っています。動くのは、索引を自分で作った作業フォルダでだけです
+(「[索引の無い作業フォルダでは](#索引の無い作業フォルダでは)」)。
 
 | 入れ方 | 向いている人 | Python の依存の置き場 |
 | --- | --- | --- |
@@ -22,13 +23,9 @@ Visual Studio Code は、今回の確認と手順の対象にしていません�
 | リポジトリを取得して `register-copilot.bat` | 手元で試す人、道具を直す人 | 取得したフォルダの `.venv`(`setup.bat` が作る) |
 
 どちらも、`python` という名前のコマンドで Python が起動できることが前提です。
-MCP サーバー・hook・skill は、どれも `python` で入口の `ctxf.py` を
-動かします。skill は、skill のフォルダに置いた取り次ぎ
-(`skills/context-search/ctxf.py`)を呼び、取り次ぎが同じ入口を動かします
-(skill の文に「2 つ上のフォルダ」と書くと、エージェントがパスを組み立て
-間違える回があったため)。`python` が無い PC では、MCP サーバーは起動
-できず、hook は何も足さず、skill は検索できません。どれも、何も知らせ
-ません(下の「うまく動かないとき」)。
+MCP サーバー・hook は、どちらも `python` で入口の `ctxf.py` を動かします。
+`python` が無い PC では、MCP サーバーは起動できず、hook は何も足しません。
+どちらも、何も知らせません(下の「うまく動かないとき」)。
 
 - 用意(setup)に使う Python は 3.11 から 3.14 です。3.15 以降には、検索に
   要る onnxruntime の配布物がまだありません。`python` が 3.15 以降でも、
@@ -55,9 +52,6 @@ MCP サーバー・hook・skill は、どれも `python` で入口の `ctxf.py` 
   PATH の通ったフォルダに `python` という名前のリンク)。シェルの alias
   は効きません(Copilot は、対話のシェルを通さずに起動します)。Linux と
   macOS でプラグインとして動かすことは、確かめていません【未確認】
-- 控えの skill の文は、PowerShell で動かすこと(`\` 区切りのパス、
-  `[Console]::OutputEncoding` の指定)を前提に書いています。Windows の
-  ほかでは、エージェントが読み替えることになります
 
 ## GitHub の Marketplace から入れる
 
@@ -76,8 +70,7 @@ MCP サーバー・hook・skill は、どれも `python` で入口の `ctxf.py` 
 
 確かめるときは、索引のある作業フォルダで新しいセッションを始め、名前の
 分からないものを探す質問(例: 「〜に相当する処理はどこ?」)をして、次の
-3 つを見ます。既定の出し方は MCP の道具なので、skill が読まれることは、
-確かめる目安にしません(skill は控えです)。
+3 つを見ます。
 
 1. 道具の一覧に、`context-foundation-search` が出る
 2. 質問のときに、それが呼ばれ、結果が「No context-foundation index」で
@@ -87,9 +80,9 @@ MCP サーバー・hook・skill は、どれも `python` で入口の `ctxf.py` 
 1 が出なければ、MCP サーバーが起動していません。`python` と setup を
 疑います(下の「うまく動かないとき」)。2 が「No context-foundation
 index」なら、アプリがサーバーに作業フォルダ(環境変数
-`COPILOT_SESSION_CWD`)を渡していない見込みがあります。そのときは、控えの
-skill(`ctxf.py search`)で検索が動くかを見ます。skill は、作業フォルダで
-動くシェルから呼ばれるので、作業フォルダを受け取れます。
+`COPILOT_SESSION_CWD`)を渡していない見込みがあります。そのときは、シェルの
+`ctxf.py search` で検索が動くかを見ます。作業フォルダで動くシェルから呼ぶ
+ので、作業フォルダを受け取れます。
 
 ### CLI
 
@@ -170,8 +163,9 @@ GitHub から入れたプラグインは、Copilot の設定フォルダの
 - Copilot で: `/context-find` で開く検索の画面の「用意を始める」(下の
   「この PC の用意とモデルのフォルダ」)。拡張を読み込んでいれば、これが
   いちばん簡単です
-- エージェントに頼む: 用意ができていないと、skill がそう知らせ、エージェント
-  は利用者に尋ねてから `ctxf.py setup` を動かします
+- エージェントに頼む: 索引のある作業フォルダで用意ができていないと、
+  セッションの始めの hook がそう知らせ、エージェントは利用者に尋ねてから
+  `ctxf.py setup` を動かします
 - 自分で動かす: 次の 1 行です(`<プラグインのフォルダ>` は上の場所)
 
 ```text
@@ -181,7 +175,8 @@ python -I "<プラグインのフォルダ>\ctxf.py" setup
 置くものと場所の一覧は、下の「保存されるものと消し方」にあります。
 
 - 終わったら、Copilot の新しいセッションを始めます。動いているセッション
-  には、検索の道具は出ません(そのセッションでは、控えの skill が動きます)
+  には、検索の道具は出ません(そのセッションでは、シェルの `ctxf.py search` が
+  使えます)
 - setup は、埋め込みモデルを取得しません。終わりに、インストールされて
   いるかを出し、無ければ入手先・ライセンス・取得のコマンドを出します。
   `setup --no-model` は、その知らせも出しません
@@ -221,8 +216,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" setup
   確かめてから覚えます)
 - 検索と索引づくりも取得しません。無ければ keyword(BM25)だけで動き、
   結果の note や索引づくりのログに、インストールされていないことが出ます
-- エージェントは、モデルを取得するコマンドを自分では動かしません(skill に
-  そう書いてあります)
+- エージェントに、モデルを取得するコマンドは伝えません
 - 取得するのは、利用者が入手先とライセンスを確かめたうえで、自分で次を
   実行したときだけです(`ctxf.py index --download` も同じく、利用者が
   明示的に頼むもの)
@@ -251,10 +245,9 @@ skill はモデルが読んで動かすので、質問とコマンドの結果�
 使います。同じことを `/context-find` の画面でできるので、0.8.2 で無くし
 ました。
 拡張を読み込めないホストでは、上のターミナルのコマンド(`ctxf.py setup`・
-`ctxf.py model use`・`ctxf.py index`)を利用者が動かします。検索の控えの
-skill `context-search` は残しています。用意がまだのときは、利用者に
-`/context-find` を勧めます(モデルを取得するコマンドは、自分では動かし
-ません)。
+`ctxf.py model use`・`ctxf.py index`)を利用者が動かします。索引があるのに
+用意がまだのときは、セッションの始めの hook が、setup と `/context-find` の
+ことをモデルに伝えます(動かす前に、利用者に尋ねさせます)。
 
 ### インターネットに出られない PC・PyPI のミラー
 
@@ -272,7 +265,7 @@ setup は、Python のパッケージを pip で取得します(モデルは、�
 ```text
 python -m pip download -d <wheels> "tree-sitter>=0.25,<0.28" ^
   "tree-sitter-c>=0.23,<0.25" "tree-sitter-cpp>=0.23,<0.24" ^
-  "tree-sitter-c-sharp>=0.23,<0.25" "numpy>=2.0,<3" ^
+  "tree-sitter-c-sharp>=0.23,<0.26" "numpy>=2.0,<3" ^
   "onnxruntime>=1.20,<2" "tokenizers>=0.21,<2" "huggingface_hub>=0.36,<3" ^
   "jsonschema>=4.20,<5"
 ```
@@ -329,7 +322,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   入ります。除く規則は [readme-ja.md](../readme-ja.md) の「設定ファイル」
 - 大きいコードの最初の索引づくりは、エージェントに任せず、自分の端末で
   動かすのがよいです(数十分かかり、その間エージェントは待つだけになり
-  ます)。skill の文も、そう勧めるよう書いています
+  ます)
 - `.cf` は、自分で作ります。取ってきたリポジトリに `.cf` が入っていたら、
   使わずに消して、作り直してください。設定は、作業フォルダの外のフォルダ
   (source のルート、モデルのフォルダ、用語の対応表)も指せるためです
@@ -362,10 +355,11 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   前に出します(打つたびにパネルが増えません)。canvas を出せないホストでは、
   既定のブラウザーで開きます。0.8.1 までの `/context-find [質問]` と
   `--browser` は無くしました
-- Copilot CLI では、`/context-f` まで打つと、skill の
-  `/context-foundation:context-search` が先に補完されます【実測】。
-  `/context-find` と最後まで打ちます
-- 名前: skill `context-search` とは別の名前にしています。GitHub Copilot app
+- Copilot CLI では、0.8.10 まで、`/context-f` まで打つと、skill の
+  `/context-foundation:context-search` が先に補完されました【実測】。
+  0.8.12 で skill を外した後の補完は、確かめていません【未確認】
+- 名前: 0.8.10 まで入っていた skill `context-search` とは別の名前にして
+  います。GitHub Copilot app
   は、skill を名前空間なしの `/context-search` で候補に出し、同じ名前の
   拡張のコマンドを候補に出さなかったためです【実測。1.6.2】
 - 合言葉(token): サーバーは起動のたびに合言葉を作り、画面と API はそれが
@@ -637,7 +631,8 @@ Copilot CLI で canvas を出せないときは、`/context-find` が同じ画�
   (Copilot CLI 1.0.118)【実測】。開いた画面での検索も、手元のサーバーに
   問い合わせるだけで、モデルは呼ばない。ただし、アプリで新しいセッションの
   最初の入力に打ったときと、CLI で補完の skill
-  (`/context-foundation:context-search`)を選んだときは、モデルに送られる
+  (`/context-foundation:context-search`。0.8.10 まで)を選んだときは、
+  モデルに送られる
   (上の「打ち方」と下のアプリの項)
 - GitHub Copilot app(1.6.2): コマンド パレット(Ctrl+Shift+P)→
   Canvases →「コード検索」で、パネルに開いた。新しいセッションの最初の
@@ -872,19 +867,23 @@ copilot plugin install context-foundation@context-foundation
   フォルダから入れたものだけを外します。状態は `copilot status` で
   見られます
 - 登録は、取得したリポジトリのフォルダからだけできます。pip で入れた
-  パッケージ(`ctxf` のコマンドだけがあるもの)からは、skill と入口が
+  パッケージ(`ctxf` のコマンドだけがあるもの)からは、入口が
   無いので、知らせて止まります
 - 登録のあと、PATH の `python` が無いか起動しないときは、そう知らせます
   (MCP サーバーと hook は `python` で起動するため)。登録は止めません
 - フォルダのパスに `& | < > ^ % ( ) ! "` があると、npm で入れた Copilot CLI
   (`copilot.cmd`)に正しく渡せないので、登録を断ります
 
-## 出し方: MCP サーバーと hook(既定)、skill は控え
+## 出し方: MCP サーバーと hook
+
+索引は、利用者が自分で作ったところでだけ使います。索引の無い作業フォルダ
+では、プラグインはエージェントに何も伝えません(下の「[索引の無い作業
+フォルダでは](#索引の無い作業フォルダでは)」)。
 
 | 出し方 | 中身 | 入れ方 |
 | --- | --- | --- |
-| MCP サーバーと hook(既定) | ツールは `search`・`status`(0.5 にあった `references` は、0.6.0 で CLI だけにした)。読み取り専用。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。セッションの始めの hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新))。道具の後の hook は、道具が触れた別のフォルダに索引があれば知らせる(下の「[道具の後の hook](#道具の後の-hook別のフォルダの索引を知らせる)」) | プラグイン(`mcp.json` と `hooks.json`) |
-| skill(控え) | `skills/context-search`。MCP の道具が使えない場面で、検索の CLI を 1 回呼ぶ。用意がまだなら、利用者に `/context-find` を勧める | プラグイン |
+| MCP サーバーと hook | ツールは `search`・`status`(0.5 にあった `references` は、0.6.0 で CLI だけにした)。読み取り専用。`directory` または `search` の `directories` に参照先を渡すと、その場所から親へ探した `.cf` の索引を使う。索引は自動作成しない。セッションの始めの hook は、索引のある作業フォルダでだけ、検索を grep より先に使うように 1 文で知らせ、索引の差分更新を裏で始める(保存用索引は更新しない。[索引を更新する](#セッションの始めの自動の更新))。道具の後の hook は、道具が触れた別のフォルダに索引があれば知らせる(下の「[道具の後の hook](#道具の後の-hook別のフォルダの索引を知らせる)」) | プラグイン(`mcp.json` と `hooks.json`) |
+| シェルの検索(控え) | MCP の道具が使えない場面で、`ctxf.py search` を動かす。そのコマンドは、セッションの始めの hook が、索引のある作業フォルダでだけ伝える(0.8.10 までは skill `context-search` だった) | プラグイン(`ctxf.py`) |
 | 拡張(`/context-find`) | 利用者が打つ、検索の画面を開くコマンド。画面から、用意と索引づくりもする。引数は取らない。モデルを呼ばない(トークンを使わない)。Copilot CLI の実験的機能を有効にすると読み込まれる(上の「拡張が読み込まれる条件」) | プラグイン(`com.github.copilot\extensions`) |
 
 0.2 までは、skill と hook が既定で、MCP サーバーは追加でした。0.3 で入れ
@@ -906,10 +905,10 @@ copilot plugin install context-foundation@context-foundation
 
 MCP の形で気を付けること:
 
-- 道具の定義は、使わない回でも、モデルを呼ぶたびに送られる。索引の無い
-  作業フォルダでも送られる。合成のコーパスでの実測では、モデルを呼ぶ
-  1 回目の入力の上乗せは、skill と始めの 1 文で +358、MCP サーバーで +365
-  トークンだった(0.2 のときの計測)
+- 道具の定義は、使わない回でも、モデルを呼ぶたびに送られる(索引の無い
+  作業フォルダでは、道具を出さないので送られない)。合成のコーパスでの
+  実測では、モデルを呼ぶ 1 回目の入力の上乗せは、skill と始めの 1 文で
+  +358、MCP サーバーで +365 トークンだった(0.2 のときの計測)
 - サーバーは、セッションごとに起動したままになる。索引のある作業
   フォルダでは、起動のときに埋め込みモデルとベクトルを読み込む。最初の
   検索は、読み込みを待つと 1.2 秒、先に読み込んであれば 0.03 秒だった。
@@ -923,16 +922,18 @@ MCP の形で気を付けること:
 - 道具の名前は、Copilot CLI では `context-foundation-search` と
   `context-foundation-status` になる【実測】
 - 最初の用意(`ctxf.py setup`)が済んでいない PC では、サーバーは道具を
-  1 つも出さずに起動したままになる。始めの 1 文が、理由(「not set up」
-  「set up for an older version」など)と、skill を読めば用意のしかたが
-  分かることを知らせる。サーバーは、理由と setup のコマンドを、標準誤差に
+  1 つも出さずに起動したままになる。索引のある作業フォルダでは、始めの
+  1 文が、理由(「not set up」「set up for an older version」など)と、
+  利用者に尋ねてから動かす setup のコマンド、`/context-find` でも同じことが
+  できることを知らせる。サーバーは、理由と setup のコマンドを、標準誤差に
   書く(ホストの MCP のログに残る。コマンドで 1 行を終え、次の行に新しい
   セッションのことを書く)。setup を済ませても、同じセッション
   には道具は出ない。新しいセッションから出る
-- `.cf` か索引の無い作業フォルダでは、起動の挨拶の指示は「No
-  context-foundation index in this workspace; search with grep.」の 1 文
-  になり、道具の一覧は空で返す(0.4.7 から)。道具の定義は、使わない回でも
-  毎回モデルに送られ、2 つで 381 トークンになるため(Copilot CLI 1.0.114 の
+- `.cf` か索引の無い作業フォルダでは、起動の挨拶に指示を付けず(0.8.12
+  から。0.8.10 までは「No context-foundation index in this workspace; search
+  with grep.」の 1 文)、道具の一覧は空で返す(0.4.7 から)。道具の定義は、
+  使わない回でも毎回モデルに送られ、2 つで 381 トークンになるため
+  (Copilot CLI 1.0.114 の
   `/context` で数えた)【実測】。この数字は、0.4.23 までの定義(2 つ、1,296
   バイト)でのもの。0.5.0 で道具が 3 つ(2,312 バイト)になり、0.5.1 では
   2,398 バイト、0.6.0 で `references` を外して 2 つ(1,742 バイト)にした。
@@ -955,13 +956,50 @@ MCP の形で気を付けること:
 - リポジトリを取得して使う人の `register-copilot.bat --mcp` は、要らなく
   なった(指定しても、何もしない)
 
-skill の形(控え)の弱み【実測】:
+シェルの検索(控え)の弱み【実測】:
 
-- 検索のたびに、モデルの呼び出しが 1 回増える(skill を読む回)
 - 検索のたびに CLI を起動するので、1 回に 1.5〜2 秒かかる(約 7 万 passage
   の索引で、中央値 2.0 秒)
 - shell の許可が要る(下の「許可」)
-- skill を読むかどうかは、モデルが決める
+
+### 索引の無い作業フォルダでは
+
+索引は、利用者が自分で作ると決めたときだけのものです。索引の無い作業
+フォルダでは、プラグインはエージェントに何も伝えず、索引づくりも用意
+(setup)も勧めません(0.8.12 から)。
+
+| 出すもの | 索引の無い作業フォルダで |
+| --- | --- |
+| セッションの始めの hook | 何も出さない |
+| MCP サーバー | 起動はするが、道具の一覧は空。挨拶に指示を付けない |
+| skill | 入っていない(0.8.12 で外した) |
+| 道具の後の hook | その作業フォルダについては何も出さない。触れた別のフォルダに索引があるときだけ、そのフォルダの索引を知らせる |
+| シェルの `ctxf.py search`・`status` | エージェントが呼ぶと、索引が無いことと、grep で探すこと、索引づくりを勧めないことだけを返す(終了コード 3)。用意の済んでいない PC でも同じ |
+| 拡張(`/context-find`) | 利用者が打つまで、何もしない |
+
+- 索引を作るときは、利用者が `/context-find` と打って「設定」の「索引を
+  作る」を押すか、自分の端末で `ctxf.py index <フォルダ>` を動かします
+- 索引が壊れている・別の版で作られているときは、利用者が作ったものなので、
+  作り直しが要ることを、エージェントが利用者に 1 回伝えます
+- 人が端末で `search` を打ったときは、今までどおり、索引の作り方を出します
+
+0.8.10 までは、プラグインに skill `context-search` が入っていました。skill の
+名前と説明は、どの作業フォルダでもモデルに送られます。説明に「最初に使う」と
+書いていたので、索引の無いフォルダでも読まれました。Copilot CLI 1.0.128 と
+1.0.129 で(`gpt-5.6-luna`)、索引の無いフォルダに「〜に相当する処理はどこ」と
+尋ねると、3 回とも skill を読んで検索を呼び、「索引が無い。作るなら利用者に
+尋ねる」という返事を受け取っていました。skill を外した 0.8.12 では、2 回とも
+検索を試さずに grep とファイルの閲覧で答え、索引の話も出ませんでした
+【実測】。
+
+skill を残して、モデルにだけ見せない形にはできませんでした。Copilot CLI
+1.0.129 は、このプラグインの SKILL.md に `disable-model-invocation` を書くと、
+「Skill frontmatter contains unsupported field」の誤りで、skill を読み込み
+ません【実測】。
+
+索引があって MCP の道具が使えない場面では、始めの 1 文のコマンドが控えに
+なります。MCP サーバーを切ったセッションの 2 回とも、モデルはそのコマンドで
+検索しました【実測】。
 
 ## 道具の後の hook(別のフォルダの索引を知らせる)
 
@@ -1022,12 +1060,13 @@ skill の形(控え)の弱み【実測】:
 - 作業フォルダに索引があって、検索の道具が出ているときは、
   「`<フォルダ>` has its own context-foundation index. … call the
   context-foundation-search tool with directory `<フォルダ>` before grepping
-  it.」と、道具が使えないときの skill の使い方を出します。作業フォルダに
-  索引が無く、道具が出ていないときは、skill `context-search` と
-  `--config <フォルダ>` を案内します。パスとプラグインのフォルダが安全な
-  文字だけのときは、`python -I "<…>\ctxf.py" search --config "<フォルダ>"
-  "<question>"` のコマンドも書きます(`$`・`;`・`"` などを含むフォルダと、
-  `\` で終わるドライブの根(`P:\`)では書きません)
+  it.」と、道具が使えないときのシェルでの検索(`ctxf.py search` と
+  `--config`)を出します。作業フォルダに索引が無く、道具が出ていないときは、
+  シェルの `ctxf.py search` に `--config <フォルダ>` を渡すよう案内します。
+  パスとプラグインのフォルダが安全な文字だけのときは、`python -I
+  "<…>\ctxf.py" search --config "<フォルダ>" "<question>"` のコマンドも
+  書きます(`$`・`;`・`"` などを含むフォルダと、`\` で終わるドライブの根
+  (`P:\`)では書かず、`ctxf.py` の場所だけを書きます)
 - 文の中のフォルダは、作業フォルダの下なら作業フォルダからの相対パス、外
   なら絶対パスで書きます。コマンドの形の `--config` には、作業フォルダの下
   でも絶対パスを書きます(どのフォルダから動かしても、同じ索引を指すため)。
@@ -1075,7 +1114,7 @@ skill の形(控え)の弱み【実測】:
 - 会話が圧縮されて知らせが消えても、同じセッションでは、もう一度は出し
   ません
 - 索引の無い作業フォルダでは、MCP の道具が出ないので、別のフォルダの索引は
-  skill か CLI の `--config` で使います。postToolUse の hook を動かさない
+  CLI の `--config` で使います。postToolUse の hook を動かさない
   ホストでは、知らせも出ません。エージェントに、フォルダを `directory` か
   `--config` で渡すよう頼みます
 - 要らないときは、Copilot を起動する環境に `CF_PATH_HINT=0` を置きます
@@ -1087,7 +1126,7 @@ MCP の道具は、対話のセッションでは、最初に呼ぶときに許�
 では、`--allow-tool context-foundation` で通りました【実測】。shell の
 許可は要りません。
 
-控えの skill は、shell で `python` を起動します。入口の `ctxf.py` は作業フォルダの
+控えの検索(CLI)は、shell で `python` を起動します。入口の `ctxf.py` は作業フォルダの
 外にあるので、対話のセッションでは、最初の実行のときに許可を尋ねられます。
 確認のできない実行(`copilot -p`)では、`--allow-tool "shell(python:*)"`
 で通りました【実測】。この指定は、`python` で始まる命令をすべて通します。
@@ -1105,8 +1144,7 @@ MCP の道具は、対話のセッションでは、最初に呼ぶときに許�
 - 0.4.23 までは、エージェントへの始めの 1 文と道具の説明が、検索の語を
   「英語で」とだけ求めていました。日本語の設計文書は、日本語の語が検索に
   入らないと、順位が下がりやすいです。0.5.1 からは、「英語で書き、英語で
-  ない利用者の言葉も残す」と書いています(控えの skill の文は、前から
-  そう書いています)
+  ない利用者の言葉も残す」と書いています
 - 0.5.1 で書き直した文(始めの 1 文、サーバーの挨拶、道具の説明)では、
   エージェントの合格率を測り直していません【未確認】。前の文は、Godot と
   O3DE でエージェントの計測をした形でした。[benchmarks.md](benchmarks.md) の
@@ -1127,14 +1165,14 @@ python -I "<プラグインのフォルダ>\ctxf.py" where
 | 道具の一覧に `context-foundation-search` が出ない | `where` の `PATH python:`。`copilot mcp list` に `context-foundation` があるか | `python` が無い・起動しないなら、PATH に足す(上の「入れ方は 2 つ」)。あれば、下の 2 行を見る |
 | 道具が出ず、始めの 1 文が「the search tool is not set up …」「the search tool is set up for …」「the search tool is set up with …」 | `where` の `python:` の行の理由と `setup:` の行 | 理由が「not set up」「set up for an older version」「set up with a Python that is no longer installed」なら、`setup:` の行のコマンドを動かし、新しいセッションを始める。プラグインとして入れた人は `ctxf.py setup`(Copilot なら、`/context-find` で開く画面の「用意を始める」でも同じ)、リポジトリを取得した人(隣の `.venv`)は `setup.bat` |
 | 道具が出ず、検索のコマンドが「set up in a virtual environment whose packages can no longer be loaded」(終了コード 4) | `where` の `model:` の行。この理由は、`where` の `python:` の行(仮想環境の python のパスが出る)にも始めの 1 文にも出ない。`model:` が `unknown (ImportError: …)` などになる。MCP のログにも出る | `setup:` の行のコマンドを動かし、新しいセッションを始める。setup は、読めないパッケージに気づくと、仮想環境を 1 回作り直して入れ直す。それでも直らなければ、文面のとおり仮想環境のフォルダ(リポジトリを取得した人は `.venv`)を消してから、もう一度 setup |
-| setup の後も道具が出ない | 同じセッションのままか | 新しいセッションを始める。動いているセッションには出ない(控えの skill は動く) |
-| 検索が「No context-foundation index」 | `where` の `index:` と `index (COPILOT_SESSION_CWD):` | 作業フォルダで `init` と `index`。アプリで、索引はあるのにこう出るなら、作業フォルダが渡っていない見込み(上の「アプリ」) |
+| setup の後も道具が出ない | 同じセッションのままか | 新しいセッションを始める。動いているセッションには出ない(シェルの `ctxf.py search` は動く) |
+| 検索が「No context-foundation index」 | `where` の `index:` と `index (COPILOT_SESSION_CWD):` | 索引を作っていない作業フォルダなら、このままでよい(エージェントは grep で探す)。使いたいときだけ、`/context-find` の「設定」か `ctxf.py index <フォルダ>` で作る。アプリで、索引はあるのにこう出るなら、作業フォルダが渡っていない見込み(上の「アプリ」) |
 | 結果の note が「Fell back to keyword」 | note の理由。`where` の `model:` | 「embedding model is not available」なら、モデルがインストールされていない。入手先とライセンスを確かめ、使ってよければ利用者が `model download` を実行する(setup では入らない)。「embedded with different settings」なら `index` で作り直す |
 | 結果に `[changed since index]` が多い・新しいファイルが出ない | `status --check` | `index` を流す(上の「索引を更新する」) |
 | setup が pip で失敗する | 最後の 1 行の原因 | 長いパスなら `CF_HOME` を短く。届かないなら `HTTPS_PROXY` か `PIP_INDEX_URL`(上の「インターネットに出られない PC・PyPI のミラー」) |
 | `index` が終了コード 1 で止まる | 文面の `index.db.new` | 索引を開いているセッションを閉じてから、もう一度 `index` |
 | `index` が終了コード 5 で止まる(「埋め込みの計算が途中で止まりました」) | 文面の括弧の中(誤りのわけ) | もう一度 `index`(計算した分は残っていて、続きから計算する)。GPU で続けて止まるなら、設定の `[embedding]` に `device = "cpu"` と書いて CPU で計算する |
-| 日本語が文字化けする(控えの skill) | PowerShell の出力の文字コード | `[Console]::OutputEncoding = [Text.Encoding]::UTF8` を 1 回動かす |
+| 日本語が文字化けする(シェルの `ctxf.py search`) | PowerShell の出力の文字コード | `[Console]::OutputEncoding = [Text.Encoding]::UTF8` を 1 回動かす |
 
 `status`(`--format human` で人が読む形)は、索引の作成日時、source ごとの
 フォルダ、除いたファイルの数(理由ごと)、既定の名前で除いたフォルダの中に
@@ -1769,7 +1807,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.11"
+  "version": "0.8.14"
 }
 ```
 

@@ -5,7 +5,8 @@
 # Dependabot opens a pull request that raises the upper bound, and CI on it
 # shows whether the tool works with that release. Releases inside a range open
 # nothing; the weekly CI run (ci.yml, smoke.yml) checks those. Before merging
-# such a pull request, bump the version, add a CHANGELOG entry (setup has to be
+# such a pull request, check that it kept the lower bound (the lowest-versions
+# CI job tests it), bump the version, add a CHANGELOG entry (setup has to be
 # run again) and update the pip download command in docs/copilot.md.
 version: 2
 updates:

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from context_foundation.config import NO_INDEX_ADVICE
 from context_foundation.render import HARD_MAX_BYTES
 
 from conftest import CASES, CORPUS, write_config
@@ -145,7 +146,7 @@ def test_mcp_uses_nearest_index_for_directory_and_reports_missing_index(tmp_path
         assert not is_error and "Core/JobScheduler.cpp" in text
         is_error, text = server.tool("search", {
             "query": "NoxMarkSearchNeedle", "mode": "keyword", "directory": "external/Missing"})
-        assert is_error and "No context-foundation index yet" in text
+        assert is_error and text.startswith("No context-foundation index (") and NO_INDEX_ADVICE in text
         assert str(missing / ".cf" / "index.db") in text
         is_error, text = server.tool("search", {
             "query": "x", "directory": str(tmp_path / "not-a-directory")})
@@ -498,6 +499,7 @@ def test_mcp_without_index_answers_instead_of_crashing(tmp_path, outside_any_wor
         server.call("initialize", {"protocolVersion": "2025-06-18"})
         is_error, text = server.tool("search", {"query": "anything"})
         assert is_error and "No context-foundation index" in text and "grep" in text
+        assert text.endswith(NO_INDEX_ADVICE) and "ask the user" not in text      # 索引づくりを促さない
     finally:
         server.close()
 
@@ -582,6 +584,16 @@ def test_cli_index_search_status_eval_validate(tmp_path):
 def test_cli_without_config_tells_the_agent_to_fall_back(tmp_path, outside_any_workspace):
     r = run_cli("search", "anything", cwd=tmp_path)
     assert r.returncode == 3 and "No context-foundation index" in r.stdout and "grep" in r.stdout
+    assert r.stdout.rstrip().endswith(NO_INDEX_ADVICE) and "ask the user" not in r.stdout     # 索引づくりを促さない
+    # 設定だけがあって索引が無いときも同じ。壊れた索引は、利用者が作ったものなので、作り直しが要ると伝える
+    write_config(tmp_path)
+    for command in (("search", "anything"), ("status",)):
+        r = run_cli(*command, cwd=tmp_path)
+        text = r.stdout + r.stderr
+        assert r.returncode == 3 and NO_INDEX_ADVICE in text and "ask the user" not in text, text
+    (tmp_path / ".cf" / "index.db").write_bytes(b"not a database" * 100)
+    r = run_cli("search", "anything", cwd=tmp_path)
+    assert r.returncode == 3 and "cannot be used" in r.stdout and "needs rebuilding" in r.stdout, r.stdout + r.stderr
 
 
 def test_cli_rejects_bad_config(tmp_path):
@@ -617,28 +629,32 @@ def test_launcher_runs_the_cli_with_the_given_python(indexed_workspace):
 
 
 def test_session_hint_only_where_an_index_exists(indexed_workspace, tmp_path, outside_any_workspace):
-    """sessionStart の hook: 索引のある作業フォルダでだけ、skill の使いどころを 1 文で足す。"""
+    """sessionStart の hook: 索引のある作業フォルダでだけ、検索の使いどころとコマンドを足す。"""
     def hint(cwd) -> str:
         r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint"], capture_output=True,
                            input=json.dumps({"cwd": str(cwd), "source": "new"}), text=True, encoding="utf-8",
-                           cwd=tmp_path, timeout=60)
+                           cwd=tmp_path, env=ready, timeout=60)
         assert r.returncode == 0
         return r.stdout
 
+    # 用意が済んでいる PC での文面を見るので、使う python を CF_PYTHON で渡す(隣に .venv が無い環境でも同じ結果)
+    ready = dict(os.environ, CF_PYTHON=sys.executable)
+    command = f'python -I "{REPO / "ctxf.py"}" search --format agent "<question>"'
     sub = indexed_workspace / "some" / "sub"
     sub.mkdir(parents=True, exist_ok=True)
     out = json.loads(hint(sub))
-    assert "context-search skill" in out["additionalContext"] and len(out["additionalContext"]) < 400
+    said = out["additionalContext"].replace(command, "<COMMAND>")      # 長さは、入口のパスを除いて見る
+    assert "run <COMMAND> in the shell" in said and len(said) < 400
+    assert "context-search" not in said             # プラグインに無い skill の名前は出さない
     assert hint(tmp_path) == ""                       # 索引が無ければ、何も足さない
-    # MCP サーバーも入れているとき(プラグイン): 検索の道具を先に呼ぶように促す。道具が無ければ skill、とも書く。
-    # 用意が済んでいる PC での文面を見るので、使う python を CF_PYTHON で渡す(隣に .venv が無い環境でも同じ結果)
-    ready = dict(os.environ, CF_PYTHON=sys.executable)
+    # MCP サーバーも入れているとき(プラグイン): 検索の道具を先に呼ぶように促す。道具が無ければコマンド、とも書く
     r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint", "--mcp"], capture_output=True,
                        input=json.dumps({"cwd": str(sub)}), text=True, encoding="utf-8", cwd=tmp_path, env=ready,
                        timeout=60)
-    ctx = json.loads(r.stdout)["additionalContext"]
+    ctx = json.loads(r.stdout)["additionalContext"].replace(command, "<COMMAND>")
     # 長さの上限: 0.4.9 で、関連する処理を見てから答える文を足した(O3DE の評価で、品質を保ったまま費用が下がった文面)
-    assert "context-foundation-search tool first" in ctx and "context-search skill" in ctx and len(ctx) < 900
+    assert "context-foundation-search tool first" in ctx and "run <COMMAND> in the shell" in ctx and len(ctx) < 950
+    assert "context-search" not in ctx
     r = subprocess.run([sys.executable, "-I", str(REPO / "ctxf.py"), "session-hint", "--mcp"], capture_output=True,
                        input=json.dumps({"cwd": str(tmp_path)}), text=True, encoding="utf-8", cwd=tmp_path, env=ready,
                        timeout=60)
@@ -648,11 +664,16 @@ def test_session_hint_only_where_an_index_exists(indexed_workspace, tmp_path, ou
     assert r.returncode == 0 and r.stdout == ""       # 入力が壊れていても、セッションを止めない
 
 
-def test_skill_file_points_at_the_launcher():
-    folder = REPO / "skills" / "context-search"
+def test_the_plugin_ships_no_skill():
+    """プラグインに skill を入れない(0.8.12 から)。skill の説明は、索引の無い作業フォルダでもモデルに送られ、そこで
+    検索を試して索引づくりの話になっていた。モデルに見せない指定(disable-model-invocation)は使えない: Copilot CLI
+    1.0.129 は、プラグインの skill にこの項目があると「unsupported field」の誤りで読み込まない。
+    0.2 までの形を測る手法(bench の agent_cf)のための写しは、プラグインが読まない bench/skills に置く。"""
+    assert not list(REPO.glob("skills/*/SKILL.md"))
+    assert "skill" not in json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))["description"]
+    folder = REPO / "bench" / "skills" / "context-search"
     skill = (folder / "SKILL.md").read_text(encoding="utf-8")
     assert skill.startswith("---\nname: context-search\ndescription: ")
-    assert "ctxf.py\" search" in skill and (REPO / "ctxf.py").is_file()
     # 入口は、skill のフォルダの直下の取り次ぎから呼ぶ。「2 つ上」と書くと、エージェントがパスを組み立て
     # 間違える回があった(Godot での計測で、skill を読んだ 50 回のうち 15 回)
     assert '"<base directory of this skill>\\ctxf.py" search' in skill and "..\\" not in skill
@@ -663,7 +684,7 @@ def test_skill_folder_launcher_forwards_to_the_entry(tmp_path):
     def where(script):
         return subprocess.run([sys.executable, "-I", str(script), "where"], capture_output=True, encoding="utf-8",
                               errors="replace", cwd=tmp_path, timeout=60)
-    via_skill, direct = where(REPO / "skills" / "context-search" / "ctxf.py"), where(REPO / "ctxf.py")
+    via_skill, direct = where(REPO / "bench" / "skills" / "context-search" / "ctxf.py"), where(REPO / "ctxf.py")
     assert via_skill.returncode == direct.returncode and direct.returncode in (0, 4)   # 4: 依存がまだ入っていない PC
     assert via_skill.stdout == direct.stdout and str(REPO / "ctxf.py") in via_skill.stdout
 
@@ -841,7 +862,7 @@ def test_initialize_instructions_depend_on_index(indexed_workspace, tmp_path, ou
     server = Mcp(tmp_path)
     try:
         init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
-        assert init["instructions"] == "No context-foundation index in this workspace; search with grep."
+        assert "instructions" not in init              # 索引を作っていない作業フォルダでは、モデルに何も伝えない
         assert init["capabilities"]["tools"]["listChanged"] is True
         # 索引の無い作業フォルダでは、道具を出さない(定義が毎回モデルに送られるため)
         assert server.call("tools/list")["result"]["tools"] == []
@@ -873,7 +894,7 @@ def test_tools_appear_with_a_notification_when_an_index_is_built(indexed_workspa
 
 def test_an_index_in_a_subfolder_named_external_does_not_offer_tools(indexed_workspace, tmp_path, outside_any_workspace):
     """0.6.0 から、作業フォルダの下の特定の名前のフォルダ(以前の external)は特別に扱わない。作業フォルダに索引が
-    無ければ、下のフォルダに索引があっても、道具は出さず、挨拶も索引の無い 1 文のまま。"""
+    無ければ、下のフォルダに索引があっても、道具は出さず、挨拶にも指示を付けない。"""
     import shutil
     from context_foundation import mcp_server
     ws = tmp_path / "project"
@@ -882,7 +903,7 @@ def test_an_index_in_a_subfolder_named_external_does_not_offer_tools(indexed_wor
     server = Mcp(ws)
     try:
         init = server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]
-        assert init["instructions"] == mcp_server.INSTRUCTIONS_NO_INDEX
+        assert "instructions" not in init
         assert server.call("tools/list")["result"]["tools"] == []
         # 道具は出していないが、directory で渡せば、その索引を探せる(hook の知らせが無いホストでも、壊れない)
         is_error, text = server.tool("search", {"query": "job scheduler steal", "mode": "keyword",
@@ -928,7 +949,8 @@ def test_watch_index_notifies_once_per_change(monkeypatch):
 # 定数どうしでは比べない: 道具の説明・指示・hook の文・出力の形を変えると、ここで落ちる。
 # 0.4.24 で、道具の説明・挨拶・始めの 1 文を書き直した(mcp_instructions.txt・mcp_tools.json・
 # session_hint_mcp.json)。この 3 つは、エージェントでの合格率を測り直していない文になっている
-# (docs/copilot.md の「検索の限界」)。検索の結果の形(search_*.txt)は、変えていない
+# (docs/copilot.md の「検索の限界」)。検索の結果の形(search_*.txt)は、変えていない。0.8.12 で、始めの 1 文の
+# 最後(道具が無いとき)だけを、skill の名前から検索のコマンドに変えた
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
 # 正解のファイル → search の引数(先頭の行の索引の日時だけ <CREATED_AT> にしてある)
@@ -1000,7 +1022,9 @@ def test_session_hint_for_a_ready_indexed_workspace_is_the_031_text(root_workspa
                        input=json.dumps({"cwd": str(root_workspace)}).encode("utf-8"), cwd=tmp_path,
                        env=dict(os.environ, CF_PYTHON=sys.executable), timeout=60)
     assert r.returncode == 0
-    assert_golden("session_hint_mcp.json", r.stdout)
+    entry = json.dumps(str(REPO / "ctxf.py"), ensure_ascii=True)[1:-1].encode()      # 入口のパスは、置き場で変わる
+    assert entry in r.stdout
+    assert_golden("session_hint_mcp.json", r.stdout.replace(entry, b"<CTXF>"))
 
 
 def test_agent_texts_state_the_same_rules():
@@ -1066,6 +1090,8 @@ def test_golden_files_hold_nothing_of_this_machine():
         data = f.read_bytes()
         assert b"\r" not in data and not data.startswith(b"\xef\xbb\xbf"), f.name
         text = data.decode("utf-8")
+        if f.name == "session_hint_mcp.json":            # コマンドの引用符が \" になるので、JSON をほどいてから見る
+            text = json.loads(text)["additionalContext"]
         assert "\\" not in text and ":/" not in text and "/home/" not in text and "Users" not in text, f.name
 
 
@@ -1138,16 +1164,16 @@ def test_has_index_counts_any_failure_to_read_the_config_as_an_index(monkeypatch
 
 
 def test_initialize_with_a_broken_config_or_a_missing_index_file(indexed_workspace, tmp_path):
-    """TOML の誤り → 索引があるとみなして元の指示。設定はあるが index.db が無い → 索引の無い 1 文。"""
+    """TOML の誤り → 索引があるとみなして元の指示。設定はあるが index.db が無い → 指示なし。"""
     from context_foundation import mcp_server
     cases = [(_workspace_with_config(indexed_workspace, tmp_path / "broken", b"this is [not toml"),
               mcp_server.INSTRUCTIONS),
              (_workspace_with_config(indexed_workspace, tmp_path / "noindex", with_index=False),
-              mcp_server.INSTRUCTIONS_NO_INDEX)]
+              None)]
     for ws, want in cases:
         server = Mcp(ws)
         try:
-            assert server.call("initialize", {"protocolVersion": "2025-06-18"})["result"]["instructions"] == want
+            assert server.call("initialize", {"protocolVersion": "2025-06-18"})["result"].get("instructions") == want
         finally:
             server.close()
 

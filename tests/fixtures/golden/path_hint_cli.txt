@@ -1,1 +1,1 @@
-"Engine" has its own context-foundation index. To find where something is implemented or documented there, load the context-search skill and run its search with --config "Engine". The command is python -I "<CTXF>" search --config "<DIR>" "<question>", run as a command of its own.
+"Engine" has its own context-foundation index. To find where something is implemented or documented there, run `ctxf.py search` in the shell with --config "Engine" before grepping it. The command is python -I "<CTXF>" search --config "<DIR>" "<question>", run as a command of its own.

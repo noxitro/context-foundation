@@ -104,18 +104,19 @@ def test_cpp_unparsable_region_falls_back_to_lines():
 
 
 def test_error_in_a_class_header_does_not_lose_the_members():
-    """継承の並びの途中に #if があると、見出しの行は解析できない。本体は読めているので、メンバーは構文の単位のまま。"""
+    """継承の並びの途中に #if があると、C# の解析器の 0.24 までは見出しの行を解析できない(0.25 からは読める)。
+    本体は読めているので、どちらでもメンバーは構文の単位のまま。"""
     methods = "\n".join(
         f"    /// <summary>Does thing {i}.</summary>\n    public int Method{i}(int value)\n    {{\n"
         f"        return Compute(value, {i}) + Offset(value, {i}) * Scale(value, {i});\n    }}\n" for i in range(30))
     text = ("namespace Demo.Linq\n{\n    public abstract class Token : IEnumerable<Token>\n#if HAVE_CLONE\n"
             "        , ICloneable\n#endif\n    {\n" + methods + "    }\n}\n")
     chunks, stats = chunk_file(text, "csharp", CFG)
-    assert stats.fallback_lines == 0 and stats.inner_error_units >= 1
+    assert stats.fallback_lines == 0
     later = next(c for c in chunks if "Method25" in c.symbols)     # 小さなメソッドは、隣どうしでまとまる
     assert later.kind == "method" and later.method == "syntax" and later.scope == "Demo.Linq.Token"
     head = next(c for c in chunks if c.kind == "class")
-    assert head.signature == "public abstract class Token : IEnumerable<Token>"
+    assert head.signature.startswith("public abstract class Token : IEnumerable<Token>")
     assert head.scope == "Demo.Linq.Token" and "Method0" in head.symbols
     assert len(chunks) >= 4 and all(c.method == "syntax" for c in chunks)
 
@@ -137,6 +138,75 @@ def test_csharp_scope_and_signature():
     _, chunks, _ = chunks_of("app/Input/InputRebinder.cs")
     rebind = next(c for c in chunks if "Rebind" in c.symbols)
     assert rebind.scope == "Kestrel.App.Input.InputRebinder"     # 波かっこの namespace + クラス
+
+
+def _cs_methods(prefix: str, n: int) -> str:
+    return "".join(
+        f"    /// <summary>Does {prefix}{i}.</summary>\n    /// <param name=\"value\">The input.</param>\n"
+        f"    public int {prefix}{i}(int value)\n    {{\n"
+        f"        return Compute(value, {i}) + Offset(value, {i}) * Scale(value, {i});\n    }}\n" for i in range(n))
+
+
+def test_csharp_preprocessor_branches_and_doc_comments():
+    """C# の解析器は 0.25 で、`#if`・`#else`・`#endif` と `///` の木の形が変わった。どちらでも同じに分ける。
+
+    `#else` の後ろの枝は、0.25 からは読まれない本文になる。名前は拾えないが、行で分ける代替には落とさない。"""
+    text = ("namespace Demo.Platform;\n\npublic sealed class Host\n{\n#if WINDOWS\n" + _cs_methods("Win", 12)
+            + "#else\n" + _cs_methods("Posix", 12) + "#endif\n" + _cs_methods("Shared", 12) + "}\n")
+    chunks, stats = chunk_file(text, "csharp", CFG)
+    assert stats.fallback_lines == 0 and all(c.method == "syntax" for c in chunks)
+    for name in ("Win10", "Shared8"):
+        c = next(c for c in chunks if name in c.symbols)
+        assert c.kind == "method" and c.scope == "Demo.Platform.Host", (name, c)
+    posix = [c for c in chunks if "Posix" in c.text]
+    assert posix and all(c.scope == "Demo.Platform.Host" for c in posix)
+    assert not any(c.signature == "#else" for c in chunks)
+    lines = text.split("\n")
+    for c in chunks:                 # 説明のコメントは、その後ろのメソッドと同じ passage に入る
+        assert not lines[c.start_line - 2].lstrip().startswith("///"), c
+    ns = next(c for c in chunks if c.kind == "namespace" or "Demo.Platform" in c.symbols)
+    assert ns.start_line == 1
+
+
+def test_csharp_else_branches_in_members_bodies_and_enums():
+    """`#else` の枝が、クラスの本体・メソッドの本体・enum の中にあっても、行で分ける代替に落とさない。"""
+    text = ("namespace Demo;\n\npublic enum Mode\n{\n    First,\n#if WIDE\n    Wide,\n#else\n    Narrow,\n#endif\n}\n\n"
+            "public static class Flags\n{\n" + _cs_methods("Pad", 6)
+            + "#if WINDOWS\n    public static int Count => 1;\n#else\n    /// <summary>The flag.</summary>\n"
+              "    public static bool ImplicitDistributed\n    {\n        get => false;\n\n"
+              "        [SupportedOSPlatform(\"windows\")]\n        set\n        {\n            if (value)\n            {\n"
+              "                throw new PlatformNotSupportedException();\n            }\n        }\n    }\n#endif\n\n"
+            + _cs_methods("Mid", 6)
+            + "    public static int Run(int value)\n    {\n        var total = value;\n#if DEBUG\n"
+              "        total += Check(value);\n#else\n        total += Fast(value);\n#endif\n        return total;\n    }\n}\n")
+    chunks, stats = chunk_file(text, "csharp", CFG)
+    assert stats.fallback_lines == 0 and all(c.method == "syntax" for c in chunks)
+    prop = next(c for c in chunks if "ImplicitDistributed" in c.symbols)
+    assert prop.scope == "Demo.Flags" and prop.kind in ("property", "method"), prop
+    run = next(c for c in chunks if "Run" in c.symbols)
+    assert run.scope == "Demo.Flags" and "Fast(value)" in run.text
+    mode = next(c for c in chunks if "Narrow" in c.text)
+    assert mode.start_line <= 3 and mode.method == "syntax"
+
+
+def test_csharp_global_using_in_branches_keeps_its_kind():
+    text = "#if REAL_T_IS_DOUBLE\nglobal using real_t = System.Double;\n#else\nglobal using real_t = System.Single;\n#endif\n"
+    chunks, _ = chunk_file(text, "csharp", CFG)
+    assert len(chunks) == 1 and chunks[0].kind == "using"
+    assert chunks[0].signature == "global using real_t = System.Double;"
+
+
+def test_csharp_long_verbatim_string_is_cut_as_before():
+    """長いメソッドの中の、上限を超える `@"..."` の文字列は、行で切る(0.25 からは文字列の中に子ノードがあるが、
+    そこへは下りない)。切れ目は、解析器の版によらず同じ。"""
+    rows = "\n".join(f"Row {i}: \"\"quoted\"\" value {i} and some padding text" for i in range(35))
+    text = ("public static class Report\n{\n    public static int Build(int value)\n    {\n        var total = 0;\n"
+            "        total += Step(value, 0);\n        total += Step(value, 1);\n"
+            "        var sheet = @\"" + rows + "\";\n        total -= Undo(value);\n"
+            "        return total + sheet.Length;\n    }\n}\n")
+    chunks, stats = chunk_file(text, "csharp", CFG)
+    parts = [(c.start_line, c.end_line) for c in chunks if "Build" in c.symbols]
+    assert stats.fallback_lines == 0 and parts == [(3, 7), (8, 36), (37, 46)], parts
 
 
 def test_markdown_headings_become_scope():
