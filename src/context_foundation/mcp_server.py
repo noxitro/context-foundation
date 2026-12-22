@@ -36,7 +36,7 @@ from .config import MODES, NO_INDEX_ADVICE, ConfigError, find_config, load_confi
 from .render import HARD_MAX_BYTES, status_agent, to_agent
 
 # 答えられる MCP の仕様の版。新しいものが先(知らない版を求められたら、先頭を返す)。ctxf.py の MCP_PROTOCOL_VERSIONS と
-# 同じにする(tests/test_mcp_cli.py が見る)。2026-07-28 からは、挨拶(initialize)が無くなり、要求ごとに版を伝える形に
+# 同じにする(tests/test_launcher.py が見る)。2026-07-28 からは、挨拶(initialize)が無くなり、要求ごとに版を伝える形に
 # 変わったので、ここに足すだけでは対応にならない。両方の形で話せるホストは、server/discover が誤りになると、挨拶に戻る
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # 索引のある作業フォルダでの挨拶。手順は、始めの 1 文(ctxf.py の SESSION_HINT_MCP)・道具の説明・結果の終わりの

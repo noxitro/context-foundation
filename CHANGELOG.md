@@ -31,6 +31,9 @@ MCP の仕様の版 2025-11-25 に対応しました。これまでは 2025-06-1
   (`initialize`)が無くなり、要求ごとに版を伝える形に変わった版です。両方の
   形で話せるホストは、前の形に戻ってつながります(Claude Code 2.1.310 で
   確かめました【実測】)
+- 使う場面と使わない場面の指針を、README と
+  [docs/production.md](docs/production.md) に足しました。検索の当たりは、この
+  版で測り直して、前の版と同じでした([docs/benchmarks.md](docs/benchmarks.md))
 
 ### 更新のあとにすること
 

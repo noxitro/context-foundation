@@ -403,6 +403,26 @@ game engines. It provides:
 - an evaluation runner for the retrieval-only methods and a runner for the
   agent methods.
 
+### When to use it
+
+Use it while you do not yet know where to look; once you know the place or
+the name, move on to grep and reading files. In one task that usually means
+the first one or two searches.
+
+| Moment | Advice |
+| --- | --- |
+| Right after reading a design document, to find its implementation | Use it (about 30% less time on O3DE) |
+| Before writing code, to look for a similar implementation | Use it (about 20% less time on O3DE) |
+| Entering an unfamiliar area with only a description in Japanese | Use it; the gain is in answer quality, not time. Questions in English showed no consistent gain |
+| The identifier, file name or error text is known | grep is enough; the agent usually starts with it by itself |
+| Listing every use of a symbol (a rename, or impact before a removal) | Do not use it: it returns top passages only. Use grep or a reference index |
+| Finding code written moments ago | Do not use it: the index is as old as its last update |
+
+The figures compare version 0.4.9 with grep only on O3DE, with three to nine
+questions per row, so read them as directions, not sizes; the current version
+has not been measured again. Details are in
+[docs/production.md](docs/production.md) (in Japanese).
+
 ### Validation on public C++ game engines
 
 The agent with this tool (the current form: an MCP server and a session-start
@@ -426,7 +446,9 @@ beforehand; 80% acceptable answers is the threshold):
   The figures come from runs interleaved with grep in the same time window;
   a comparison with grep answers from another day gave 4% and 3% lower, so
   these figures move from day to day.
-- Godot has not been measured again with version 0.4.9.
+- Godot has not been measured again with version 0.4.9. A run stopped after
+  nine questions (not graded) showed no gain in time or cost, so expect less
+  than the table says.
 - Version 0.5.1 rewrote the texts sent to the agent on every call (the
   session-start hint, the MCP server instructions and the tool descriptions).
   Both rows above were measured with the texts before that rewrite; the
