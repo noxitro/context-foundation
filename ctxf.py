@@ -1546,6 +1546,11 @@ def _setup(argv):
     return 0
 
 
+# 用意の前の MCP サーバーが答えられる仕様の版。新しいものが先。src/context_foundation/mcp_server.py の
+# PROTOCOL_VERSIONS と同じにする(用意の前は、パッケージを読めないので、ここにも持つ)
+MCP_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+
 def serve_not_ready(reason="not set up", kind=""):
     """用意(setup)が済んでいない PC で、MCP サーバーとして起動されたとき。
 
@@ -1574,7 +1579,9 @@ def serve_not_ready(reason="not set up", kind=""):
         reply = {"jsonrpc": "2.0", "id": msg["id"]}
         if method == "initialize":
             want = params.get("protocolVersion") if isinstance(params, dict) else None
-            reply["result"] = {"protocolVersion": want if isinstance(want, str) else "2025-06-18",
+            if want not in MCP_PROTOCOL_VERSIONS:     # 知らない版を、そのまま返さない(対応していると読まれる)
+                want = MCP_PROTOCOL_VERSIONS[0]
+            reply["result"] = {"protocolVersion": want,
                                "capabilities": {"tools": {"listChanged": False}},
                                "serverInfo": {"name": "context-foundation", "version": "0"}}
         elif method == "ping":
