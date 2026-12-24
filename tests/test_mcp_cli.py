@@ -94,6 +94,25 @@ def test_mcp_handshake_and_tool_list(mcp):
     assert len(json.dumps(tools)) < 2400
 
 
+def test_mcp_negotiates_the_protocol_version(mcp):
+    """知っている版は同じ版で、知らない版は、答えられるいちばん新しい版で答える(仕様の「Version Negotiation」)。"""
+    from context_foundation.mcp_server import PROTOCOL_VERSIONS
+    assert PROTOCOL_VERSIONS[0] == "2025-11-25" and list(PROTOCOL_VERSIONS) == sorted(PROTOCOL_VERSIONS, reverse=True)
+    for want in PROTOCOL_VERSIONS:
+        assert mcp.call("initialize", {"protocolVersion": want})["result"]["protocolVersion"] == want
+    for want in ("2026-07-28", "1999-01-01", None, 5, ["2025-11-25"]):
+        assert mcp.call("initialize", {"protocolVersion": want})["result"]["protocolVersion"] == "2025-11-25"
+
+
+def test_a_client_that_probes_with_discover_can_fall_back_to_initialize(mcp):
+    """2026-07-28 と前の版の両方を話すホストは、先に server/discover で尋ね、誤りなら挨拶(initialize)に戻る
+    (Claude Code 2.1.310 の動き)。新しい仕様の誤りの符号(-32020〜-32099)で答えると、戻らなくなる。"""
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+    assert mcp.call("server/discover", {"_meta": meta})["error"]["code"] == -32601
+    assert mcp.call("initialize", {"protocolVersion": "2025-11-25"})["result"]["protocolVersion"] == "2025-11-25"
+    assert [t["name"] for t in mcp.call("tools/list")["result"]["tools"]] == ["search", "status"]
+
+
 def test_mcp_search_and_status(mcp):
     mcp.call("initialize", {"protocolVersion": "2024-11-05"})
     is_error, text = mcp.tool("search", {"query": "job scheduler steal", "mode": "keyword", "top_k": 3})

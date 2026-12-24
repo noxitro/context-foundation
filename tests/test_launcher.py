@@ -746,6 +746,21 @@ def test_the_not_ready_server_writes_only_json_and_survives_bad_lines(tmp_path):
     assert [x["id"] for x in replies] == [1, 2] and replies[1]["result"] == {}
 
 
+def test_the_not_ready_server_answers_only_with_versions_it_knows(monkeypatch, tmp_path):
+    """用意の前のサーバーも、求められた版をそのまま返さない(知らない版は、答えられるいちばん新しい版で答える)。
+    版の一覧は、本来のサーバーと同じ。"""
+    from context_foundation.mcp_server import PROTOCOL_VERSIONS
+    assert load_launcher(monkeypatch, tmp_path / "home").MCP_PROTOCOL_VERSIONS == PROTOCOL_VERSIONS
+    plugin = plugin_copy(tmp_path)
+    asked = [*PROTOCOL_VERSIONS, "2026-07-28", "1999-01-01", None, 5, ["2025-11-25"]]
+    lines = [json.dumps({"jsonrpc": "2.0", "id": i, "method": "initialize", "params": {"protocolVersion": want}})
+             for i, want in enumerate(asked)]
+    lines.append(json.dumps({"jsonrpc": "2.0", "id": len(asked), "method": "initialize", "params": [1]}))
+    r = run([sys.executable, "-I", plugin / "ctxf.py", "serve"], base_env(tmp_path), stdin="\n".join(lines) + "\n")
+    got = [json.loads(line)["result"]["protocolVersion"] for line in r.stdout.splitlines()]
+    assert r.returncode == 0 and got == [*PROTOCOL_VERSIONS, *["2025-11-25"] * 6], r.stderr
+
+
 def test_serve_ends_before_reading_stdin_when_a_package_cannot_be_imported(tmp_path):
     plugin = plugin_copy(tmp_path, with_src=True)
     server = plugin / "src" / "context_foundation" / "mcp_server.py"
