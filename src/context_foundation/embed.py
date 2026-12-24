@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,6 +59,30 @@ def error_text(e: BaseException) -> str:
     # 頭と末尾を残す(DirectML の誤りの文は、頭に場所、末尾に誤りの番号と OS の文が来る)
     head = ERROR_TEXT_LIMIT // 3
     return text[:head] + "…" + text[-(ERROR_TEXT_LIMIT - head):]
+
+
+class GpuMemoryError(MemoryError):
+    """GPU での実行が、割り当てに失敗した。PC のメモリが足りないときも、GPU のメモリが足りないときも、同じ誤りになる
+    (DirectML の 8007000E)。"""
+
+
+# onnxruntime は、割り当ての失敗を MemoryError にせず、文だけの誤りにして返す(文は、割り当てに上限を付けて確かめた。
+# docs/design.md の「メモリが足りないとき」)。始めのものは C++ の std::bad_alloc で、いつも PC のメモリ。次のものは
+# 計算先のメモリで、CPU で計算しているなら PC のメモリ
+_BAD_ALLOC = re.compile(r"bad allocation|bad_alloc")
+_NO_BUFFER = re.compile(r"\b8007000E\b|Failed to allocate memory for requested buffer")
+
+
+def as_memory_error(e: BaseException, provider: str) -> MemoryError | None:
+    """割り当ての失敗なら MemoryError(GPU の側かもしれなければ GpuMemoryError)、ほかの誤りなら None。"""
+    if isinstance(e, MemoryError):
+        return e
+    text = error_text(e)
+    if _BAD_ALLOC.search(text):
+        return MemoryError(text)
+    if _NO_BUFFER.search(text):
+        return MemoryError(text) if provider == CPU_PROVIDER else GpuMemoryError(text)
+    return None
 
 
 def _why(e: BaseException) -> str:
@@ -595,6 +620,10 @@ GPU_BATCH_SIZE = 32                # GPU では、束を大きくしたほうが
 # もの(DXGI の 887A0006)で、OS が GPU をリセットする。画面を使っているほかのプログラムにも響くので、
 # 同じ索引づくりで何度も起こさない
 GPU_REOPEN_LIMIT = 1
+# 索引づくりの途中でメモリの割り当てに失敗したときに、やり直すまで待つ秒数(この回数だけやり直す)。1 回目は同じ
+# 束で、2 回目からは束を半分ずつにする。どれも通らなければ MemoryError で止まる(GPU での割り当ての失敗なら、GPU の
+# 誤りの続け方に進む)
+MEMORY_RETRY_WAITS = (2, 10, 30)
 GPU_HOWTO = ("GPU で計算するには、仮想環境の onnxruntime を、GPU の実行先を持つもの(Windows なら onnxruntime-directml)"
              "に入れ替えます。手順は docs/design.md の「GPU で計算する」")
 
@@ -632,7 +661,8 @@ class OnnxEmbedder(Embedder):
     def __init__(self, spec: ModelSpec, threads: int = 0, batch_size: int = 16, provider: str = CPU_PROVIDER,
                  cpu_batch_size: int = 0, log=None):
         """cpu_batch_size は、GPU の実行が途中で誤りになり、やり直しても通らないときに、CPU に替えて続けるための
-        束の大きさ(0 なら、替えずに EmbedRunError で止まる)。log は、そのときの知らせの出し先。"""
+        束の大きさ(0 なら、替えずに EmbedRunError で止まる)。log は、そのときと、メモリが足りなくて待つときの
+        知らせの出し先。"""
         onnx_path, tok_path = model_files(spec)
         self.spec, self.name, self.revision, self.batch_size = spec, spec.name, spec.revision, max(1, batch_size)
         self.onnx_file = onnx_path.name
@@ -645,6 +675,7 @@ class OnnxEmbedder(Embedder):
         self.gpu_reopens = 0               # GPU のセッションを作り直した回数
         self.gpu_fallback = ""             # 途中で GPU から CPU に替えたときの、わけ(替えていなければ空)
         self._dead = ""                    # 続けられなくなったときの文面(空でなければ、計算せずに止まる)
+        self._gpu_full = False             # 待っても GPU で割り当てられないので、GPU の誤りとして扱う(_embed が決める)
         self.session = self._open_session(provider)
         self.provider = provider
         self.input_names = [i.name for i in self.session.get_inputs()]
@@ -702,6 +733,9 @@ class OnnxEmbedder(Embedder):
         1. 同じ束を、もう一度計算する(一時的な誤り)
         2. GPU のセッションを作り直して、もう一度計算する(GPU_REOPEN_LIMIT 回まで)
         3. CPU に替えて、残りを計算する(cpu_batch_size が 0 なら、替えずに止まる)
+
+        割り当ての失敗(MemoryError)では、どれもせずに _embed に返す。待って、束を小さくしても GPU で通らないときだけ、
+        ここに来る(_gpu_full)。
         """
         gpu = self.provider
         reasons: list[str] = []            # 起きた順の、誤りのわけ(始めのわけを、後のわけで消さない)
@@ -753,14 +787,20 @@ class OnnxEmbedder(Embedder):
         return EmbedRunError(text)
 
     def _infer(self, ids: np.ndarray, mask: np.ndarray) -> np.ndarray:
-        """1 つの束を、いまのセッションで計算する。モデルの実行の誤りは、わけを 1 行にした EmbedRunError にする。"""
+        """1 つの束を、いまのセッションで計算する。モデルの実行の誤りは、わけを 1 行にした EmbedRunError にする。
+        割り当ての失敗は MemoryError にする(_infer_on_gpu は受けない。_embed が受けて、待ってからやり直す)。"""
         feeds = {"input_ids": ids, "attention_mask": mask}
         if "token_type_ids" in self.input_names:
             feeds["token_type_ids"] = np.zeros_like(ids)
         try:
             out = self.session.run([self.output_name], {k: v for k, v in feeds.items() if k in self.input_names})[0]
+        except MemoryError:
+            raise
         except Exception as e:
-            raise EmbedRunError(error_text(e)) from e
+            short = as_memory_error(e, self.provider)
+            if short is None or (self._gpu_full and isinstance(short, GpuMemoryError)):
+                raise EmbedRunError(error_text(e)) from e
+            raise short from e
         if out.ndim == 3:
             if self.spec.pooling == "cls":
                 vec = out[:, 0, :]
@@ -772,25 +812,51 @@ class OnnxEmbedder(Embedder):
         vec = vec.astype(np.float32)
         return vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-12)
 
-    def _embed(self, texts: list[str], progress=None) -> np.ndarray:
+    def _embed(self, texts: list[str], progress=None, memory_waits: tuple = ()) -> np.ndarray:
+        """memory_waits は、メモリの割り当てに失敗したときに、やり直すまで待つ秒数の並び(空なら、やり直さない)。"""
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
         # 長さの近いものを同じ束にして、埋め草を減らす
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
-        done = 0
+        done = failures = 0
         while done < len(order):
-            # 束の大きさは、毎回読む(GPU から CPU に替えると、計算の途中で小さくなる。始めに刻みを決めて
-            # しまうと、小さくなった後の束が、刻みの一部しか計算しない)
+            # 束の大きさは、毎回読む(GPU から CPU に替えたときと、メモリが足りないときに、計算の途中で小さくなる。
+            # 始めに刻みを決めてしまうと、小さくなった後の束が、刻みの一部しか計算しない)
             idx = order[done:done + self.batch_size]
-            out[idx] = self._run([texts[i] for i in idx])
+            short = None
+            try:
+                out[idx] = self._run([texts[i] for i in idx])
+            except MemoryError as e:
+                short, gpu = " ".join(str(e).split()), isinstance(e, GpuMemoryError)
+            if short is not None:
+                # except の外で待つ(中で待つと、誤りがつかんでいる途中の配列が、メモリに残ったままになる)
+                if failures < len(memory_waits):
+                    self._wait_for_memory(memory_waits[failures], len(idx), failures > 0, short)
+                    failures += 1
+                elif gpu:                  # GPU のメモリが足りないのかもしれない。GPU の誤りの続け方(CPU など)に進む
+                    self._gpu_full = True
+                else:
+                    raise MemoryError(short)
+                continue
+            failures, self._gpu_full = 0, False
             done += len(idx)
             if progress:
                 progress(done, len(texts))
         return out
 
+    def _wait_for_memory(self, seconds: float, size: int, shrink: bool, why: str) -> None:
+        """メモリの割り当てに失敗した束(size 件)を、やり直す前に待つ。ほかのプログラムが一時的に使っているだけなら、
+        待つと通る。shrink なら、束を半分にする(その後の束も、その大きさで計算する。戻すと、足りない間、何度も待つ)。"""
+        if shrink:
+            self.batch_size = max(1, size // 2)
+        self._say(f"注意: メモリが足りないので、{seconds:g} 秒待ってから"
+                  + (f"、束を {self.batch_size} 件にして" if shrink else "") + "やり直します"
+                  + (f"({why})" if why else ""))
+        time.sleep(seconds)
+
     def embed_passages(self, texts: list[str], progress=None) -> np.ndarray:
-        return self._embed([self.spec.passage_prefix + t for t in texts], progress)
+        return self._embed([self.spec.passage_prefix + t for t in texts], progress, MEMORY_RETRY_WAITS)
 
     def embed_query(self, text: str) -> np.ndarray:
         return self._embed([self.spec.query_prefix + text])[0]
@@ -871,6 +937,7 @@ def make_embedder(cfg: EmbeddingConfig, for_index: bool = False, log=None) -> Em
     for_index が真(索引づくり)のときだけ、設定の device に従って GPU を使う。auto は、GPU の実行先があれば GPU、
     無ければ CPU。GPU でセッションを作れなかったとき(ドライバーが古いなど)も、auto なら CPU で続ける。
     gpu は、GPU を使えなければ ModelUnavailable。
+    索引づくりでは、PC のメモリの割り当てに失敗したら MemoryError(CPU にも、keyword だけの索引にも替えない)。
     """
     if os.environ.get("CF_TEST_EMBEDDER") == "hash" or cfg.model == HashEmbedder.name:
         return HashEmbedder()
@@ -889,13 +956,17 @@ def make_embedder(cfg: EmbeddingConfig, for_index: bool = False, log=None) -> Em
             except ModelUnavailable:
                 raise
             except Exception as e:
-                if cfg.device == "gpu":
+                short = as_memory_error(e, gpu)
+                if cfg.device == "gpu" or (short is not None and not isinstance(short, GpuMemoryError)):
                     raise
                 if log:
                     log(f"注意: GPU({gpu})で埋め込みを始められないので、CPU で計算します({_why(e)})")
-        return OnnxEmbedder(spec, threads=cfg.threads, batch_size=cfg.batch_size)
+        return OnnxEmbedder(spec, threads=cfg.threads, batch_size=cfg.batch_size, log=log)
     except ModelUnavailable:
         raise
     except Exception as e:   # onnxruntime が入っていない・モデルが壊れている など
+        short = as_memory_error(e, CPU_PROVIDER) if for_index else None
+        if short is not None:
+            raise MemoryError(str(short)) from e
         raise ModelUnavailable("埋め込みモデルを読み込めません("
                                + (str(e) if isinstance(e, EmbedRunError) else f"{type(e).__name__}: {e}") + ")") from e

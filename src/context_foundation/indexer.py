@@ -54,7 +54,15 @@ class ReplaceError(BuildError):
 
 
 class EmbedError(BuildError):
-    """埋め込みの計算が途中で誤りになって、索引を作れない。計算した分は <索引>.partial に残してある。"""
+    """埋め込みの計算が途中で誤りになったか、メモリが足りなくなって、索引を作れない。計算した分は <索引>.partial に
+    残してある。"""
+
+
+def _out_of_memory(e: MemoryError, kept: str) -> EmbedError:
+    """メモリの割り当てに失敗したときの知らせ。kept は、残してある埋め込みの説明。"""
+    why = " ".join(str(e).split())
+    return EmbedError("メモリが足りないので、索引づくりを止めました" + (f"({why})" if why else "") + "。\n"
+                      f"ほかのプログラムを閉じて、もう一度 `{command_hint('index')}` を実行してください。{kept}")
 
 
 _LICENSE_WORDS = re.compile(r"copyright|licen[sc]e|spdx|著作権", re.IGNORECASE)
@@ -306,6 +314,7 @@ class _Resume:
         self.dim, self.dtype = signature["dim"], signature["vector_dtype"]
         self.db: sqlite3.Connection | None = None
         self.pending: list[tuple[bytes, bytes]] = []
+        self.saved = 0                     # 今回、ファイルに書けた数
         self.broken = False
         if os.path.islink(self.path):
             # 置かれたリンクをたどって、作業フォルダの外にファイルを作らない。リンクだけを消す
@@ -332,7 +341,8 @@ class _Resume:
             for i, (key, data) in enumerate(rows):
                 mat[i] = np.frombuffer(data, dtype=self.dtype)
                 keys[key] = i
-        except (sqlite3.Error, ValueError, TypeError, OverflowError, MemoryError) as e:
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as e:
+            # メモリが足りないだけ(MemoryError)のときは、消さずに止まる(メモリが空けば使える)
             log(f"  前回の途中までの埋め込みは使えないので消します({str(e).splitlines()[0] if str(e) else e})")
             self.discard()
             return {}, None
@@ -361,6 +371,7 @@ class _Resume:
             self.db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES('signature', ?)", (self.signature,))
         self.db.executemany("INSERT OR REPLACE INTO vectors(key, data) VALUES(?,?)", self.pending)
         self.db.commit()
+        self.saved += len(self.pending)
         self.pending = []
 
     def close(self) -> None:
@@ -368,7 +379,7 @@ class _Resume:
         try:
             if not self.broken:
                 self.flush()
-        except sqlite3.Error:
+        except (sqlite3.Error, MemoryError):
             pass
         if self.db is not None:
             self.db.close()
@@ -589,6 +600,8 @@ def build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Emb
                             revision=revision, reuse=reuse, snapshot=snapshot,
                             _fail_on_unreadable=_fail_on_unreadable or snapshot,
                             replace_snapshot=replace_snapshot, _lock_held=_lock_held)
+    except MemoryError as e:               # 埋め込みのループの外(取り込み・モデルの読み込み・前の埋め込みの読み込みなど)
+        raise _out_of_memory(e, "途中まで計算した埋め込みが残っていれば、続きから計算します。") from e
     finally:
         if not _lock_held:
             _release_lock(lock, False)
@@ -814,13 +827,19 @@ def _build_index(cfg: Config, *, use_embedding: bool | None = None, embedder: Em
                         eta = (len(missing) - done) / rate if rate else 0
                         say(f"  埋め込み中: {done:,} / {len(missing):,} passage"
                             f"({rate:.0f} 件/秒、残り 約 {eta:.0f} 秒)")
-            except EmbedRunError as e:
-                # 計算した分は、下の resume.close() が <索引>.partial に書き残す(次の索引づくりが、続きから作る)
+            except (EmbedRunError, MemoryError) as e:
+                # 計算した分を <索引>.partial に書き残す(次の索引づくりが、続きから作る)。書けた数を知らせに出す
+                resume.close()
+                saved = resume.saved
+                if isinstance(e, MemoryError):
+                    raise _out_of_memory(
+                        e, f"今回計算した {saved:,} passage の埋め込みは残してあるので、続きから計算します。" if saved
+                        else "前に計算した埋め込みが残っていれば、使い回します。") from e
                 # 止まったときの実行先を見る(途中で CPU に替わった後の誤りに、CPU での作り方を勧めない)
                 hint = (' GPU で続けて止まるときは、設定の [embedding] device を "cpu" にすると、CPU で計算します。'
                         if on_gpu and getattr(emb, "provider", provider) != CPU_PROVIDER else "")
                 again = f"もう一度 `{command_hint('index')}` を実行すると、"
-                kept = (f"今回計算した {done:,} passage の埋め込みは残してあるので、{again}続きから計算します。" if done
+                kept = (f"今回計算した {saved:,} passage の埋め込みは残してあるので、{again}続きから計算します。" if saved
                         else f"{again}計算し直します(前に計算した埋め込みが残っていれば、使い回します)。")
                 raise EmbedError(f"埋め込みの計算が途中で止まりました({e})。\n{kept}{hint}") from e
             finally:
