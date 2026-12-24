@@ -286,6 +286,8 @@ TRACE = os.environ.get("CF_UI_TRACE") == "1"     # 調べるとき用。要求�
 DEFAULT_TOP_K, MAX_TOP_K = 20, 50
 MAX_OPEN_BODY = 4096
 MAX_INDEX_BODY = 32 * 1024  # /api/index の本文の上限
+MAX_SKIP_BODY = MAX_INDEX_BODY  # 断った要求の本文を、読み捨てる大きさの上限(超えるものは、読まずに閉じる)
+SKIP_SECONDS = 2.0          # 断った要求の本文を、読み捨てるのにかける秒数の上限(全部で)
 MAX_MODEL_FOLDER_CHARS = 2000   # /api/model の folder の字数の上限
 # 入口(ctxf.py の ui)との取り決め。値は ctxf.py の UI_* と同じ(tests/test_webui.py が比べる)
 UI_RESTART = 75                 # 「用意の様子を見直して、起こし直して」と頼む終了コード
@@ -1570,6 +1572,11 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = REQUEST_TIMEOUT
+    _body_read = False      # いまの要求の本文を、もう読んだ(読みはじめた)か
+
+    def parse_request(self):
+        self._body_read = False         # 同じつながりの、前の要求のものを引き継がない
+        return super().parse_request()
 
     def log_message(self, format, *args):     # 要求ごとには何も書かない(質問の文を残さない)
         pass
@@ -1594,6 +1601,37 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         if TRACE:
             self._trace(status)
+        if status != 200:
+            self._skip_body()
+
+    def _content_length(self) -> int:
+        """本文の長さ。無いか、数でなければ -1。"""
+        headers = getattr(self, "headers", None)    # 要求行を読めなかったときは、まだ無い
+        try:
+            return int((headers.get("Content-Length") if headers else None) or "-1")
+        except ValueError:
+            return -1
+
+    def _skip_body(self):
+        """本文を読まずに断ったとき、つながりを閉じる前に読み捨てる。
+
+        読んでいない本文が残ったまま閉じると、TCP は RST を送る。Windows の相手は、届いていた返事ごと捨てて
+        しまい、断られたわけの代わりに ConnectionAbortedError(WinError 10053)を受け取る。相手を待ち続けない
+        ように、大きさと時間に上限を付ける。長さが分からない本文と、上限を超える本文は、読まずに閉じる。"""
+        left = self._content_length()
+        if self._body_read or not 0 < left <= MAX_SKIP_BODY:
+            return
+        self._body_read = True
+        deadline = time.monotonic() + SKIP_SECONDS
+        try:
+            while left > 0 and (wait := deadline - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                got = self.rfile.read1(min(left, 8192))
+                if not got:                         # 相手が、途中で送り終えた
+                    return
+                left -= len(got)
+        except OSError:                             # 時間切れか、相手が先に切った。返事は、もう送ってある
+            pass
 
     def _trace(self, status: int):
         # 調べるときだけ(CF_UI_TRACE=1)。問い(query)と合言葉は書かない。パスと、どこから来た要求かだけ
@@ -1769,15 +1807,13 @@ class Handler(BaseHTTPRequestHandler):
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             if ctype != "application/json":
                 raise ApiError(415, "bad_content_type", "Content-Type は application/json です")
-            try:
-                length = int(self.headers.get("Content-Length") or "-1")
-            except ValueError:
-                length = -1
+            length = self._content_length()
             if length < 0:
                 raise ApiError(400, "bad_request", "Content-Length が要ります")
             if length > limit:
                 self.close_connection = True       # 読まない本文が残るので、つながりは閉じる
                 raise ApiError(413, "too_large", f"本文が大きすぎます({limit:,} バイトまで)")
+            self._body_read = True
             raw = self.rfile.read(length)
             try:
                 body = json.loads(raw.decode("utf-8"))
