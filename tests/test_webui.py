@@ -797,6 +797,92 @@ def test_a_non_200_answer_closes_the_connection(ui):
         conn.close()
 
 
+def refused(ui, headers=None, body=b"", *, length=None, method="POST", path="/api/index"):
+    """要求を本文ごと一度に送り、サーバーが断り終えてから、閉じられるまで読む。(状態, かかった秒数)を返す。
+
+    サーバーが本文を残したまま閉じていると、ここで読むときには返事が捨てられていて、ConnectionError になる
+    (Windows は 10053・10054)。"""
+    import socket
+    head = {"Host": f"127.0.0.1:{ui.port}", "Content-Length": len(body) if length is None else length,
+            **(headers or {})}
+    lines = "".join(f"{k}: {v}\r\n" for k, v in head.items())
+    with socket.create_connection(("127.0.0.1", ui.port), timeout=20) as s:
+        t0 = time.monotonic()
+        s.sendall(f"{method} {path} HTTP/1.1\r\n{lines}\r\n".encode("ascii") + body)
+        if body:
+            time.sleep(0.1)
+        got = b""
+        while chunk := s.recv(65536):
+            got += chunk
+        return int(got.split(b" ", 2)[1]), time.monotonic() - t0
+
+
+@pytest.mark.parametrize("why, status", [
+    ("site", 403), ("host", 403), ("origin", 403), ("token", 403), ("page", 403), ("ctype", 415),
+    ("api", 404), ("path", 404), ("method", 405)])
+def test_a_refusal_reaches_the_client_although_the_body_was_not_used(ui, why, status):
+    """断る返事は、使わなかった本文があっても相手に届く。
+
+    前は、本文を読まずに閉じていたので、Windows では返事が捨てられて ConnectionAbortedError になることがあった。
+    本文は、サーバーがヘッダーと一緒に読み込む分(8 KB)より大きくする(小さいと、読み残しができない)。"""
+    from context_foundation.webui import MAX_SKIP_BODY
+    headers = {"X-CF-Token": ui.token, "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{ui.port}"}
+    headers |= {"site": {"Sec-Fetch-Site": "cross-site"}, "host": {"Host": "evil.example"},
+                "origin": {"Origin": "http://evil.example"}, "token": {"X-CF-Token": "wrong"},
+                "ctype": {"Content-Type": "text/plain"}}.get(why, {})
+    if why == "page":
+        del headers["Origin"]
+    path = {"api": "/api/nothing", "path": "/nothing"}.get(why, "/api/index")
+    for _ in range(3):                      # 読み残しても、たまたま届くことがある
+        got, _ = refused(ui, headers, b" " * MAX_SKIP_BODY, path=path, method="PUT" if why == "method" else "POST")
+        assert got == status
+
+
+def test_a_refused_body_is_waited_for_only_within_the_limits(ui, monkeypatch):
+    """断った要求の本文を待つのは、大きさと時間の上限の内だけ。"""
+    import socket
+
+    from context_foundation import webui
+    assert 0 < webui.SKIP_SECONDS <= 5 and webui.MAX_SKIP_BODY <= 64 * 1024
+    monkeypatch.setattr(webui, "SKIP_SECONDS", 0.5)
+    # 送ると言った本文が来なくても、返事は届き、決めた秒数で閉じる
+    status, took = refused(ui, length=100)
+    assert status == 403 and 0.4 < took < 8
+    # 少しずつ届いても、秒数は全部で数える(届くたびに数え直さない)
+    with socket.create_connection(("127.0.0.1", ui.port), timeout=0.1) as s:
+        s.sendall(f"POST /api/index HTTP/1.1\r\nHost: 127.0.0.1:{ui.port}\r\nContent-Length: 30000\r\n\r\n".encode())
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            try:
+                if not s.recv(65536):
+                    break
+            except TimeoutError:            # まだ閉じていない。もう 1 バイト送る
+                try:
+                    s.sendall(b" ")
+                except ConnectionError:
+                    break
+            except ConnectionError:
+                break
+        assert time.monotonic() - t0 < 8
+    # 上限を超える本文は、読まずに、すぐ閉じる
+    monkeypatch.setattr(webui, "SKIP_SECONDS", 15.0)
+    status, took = refused(ui, length=webui.MAX_SKIP_BODY + 1)
+    assert status == 403 and took < 8
+
+
+@pytest.mark.parametrize("given, length", [
+    (None, -1), ("", -1), ("abc", -1), ("1.5", -1), ("-5", -5), ("0", 0), ("12", 12)])
+def test_the_length_of_a_body_is_taken_only_from_a_number(given, length):
+    # 通信を通さずに確かめる(おかしな Content-Length は、割り込む道具がサーバーの前で断ることがある)
+    from context_foundation.webui import Handler
+    h = Handler.__new__(Handler)
+    assert h._content_length() == -1            # ヘッダーを読む前(要求行を読めなかったとき)
+    h.headers = {} if given is None else {"Content-Length": given}
+    assert h._content_length() == length
+    if length <= 0:
+        h._skip_body()                          # 読むものが無ければ、つながりには触らない
+
+
 def test_the_handler_does_not_wait_forever_for_a_request(ui, monkeypatch):
     """要求を送らずに、つながりだけを持ち続ける相手は、待つ秒数(REQUEST_TIMEOUT)が過ぎたら切る。
     ここでは待つ秒数を短く差し替えて、実際に切られることを見る。"""
