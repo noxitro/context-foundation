@@ -5,6 +5,8 @@ GPU とモデルの実物は使わない(偽のセッションで、誤りの道
 - GPU の実行の誤りは、同じ束をもう一度 → GPU のセッションを作り直す → CPU に替える、の順で続ける
 - `device = "gpu"` と決めたときは、CPU に替えずに、1 つの文面で止まる
 - 止まっても、計算した分は残り、次の索引づくりが続きから計算する(終了コードは 5)
+- メモリの割り当てに失敗したときは、GPU の誤りとして扱わず、待ってから、束を小さくしてやり直す。だめなら、
+  することの分かる文で止まる(終了コードは 5。計算した分は残る)
 """
 from __future__ import annotations
 
@@ -91,7 +93,7 @@ def _embedder(first: _Session, later: list, cpu_batch_size: int = 8):
     emb.batch_size, emb.cpu_batch_size = 32, cpu_batch_size
     emb.notes = []
     emb.log = emb.notes.append
-    emb.gpu_reopens, emb.gpu_fallback, emb._started, emb._dead = 0, "", True, ""
+    emb.gpu_reopens, emb.gpu_fallback, emb._started, emb._dead, emb._gpu_full = 0, "", True, "", False
     emb.session, emb.provider = first, first.provider
     emb.opened = []
 
@@ -204,6 +206,134 @@ def test_an_error_on_the_cpu_is_one_line_and_is_not_retried():
     assert cpu.runs == 1 and emb.opened == []
 
 
+NO_ROOM = "Unable to allocate 22.2 MiB for an array with shape (32, 474, 384) and data type float32"
+
+
+class _NoRoom(np.ndarray):
+    """掛け算の結果を置くメモリを取れない配列(実測で止まったのは、_infer の平均を取る行の掛け算)。"""
+    def __mul__(self, other):
+        raise MemoryError(NO_ROOM)
+
+
+class _Tight(_Session):
+    """メモリが足りない PC でのセッション。始めの short 回と、room 件より大きい束は、計算の後の掛け算で失敗する。"""
+
+    def __init__(self, provider: str, short: int = 0, room: int = 10 ** 6):
+        super().__init__(provider)
+        self.short, self.room, self.sizes = short, room, []
+
+    def run(self, outputs, feeds):
+        out = super().run(outputs, feeds)[0]
+        self.sizes.append(len(out))
+        if self.short > 0 or len(out) > self.room:
+            self.short -= 1
+            return [out.view(_NoRoom)]
+        return [out]
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """待った秒数の並び(ほんとうには待たない)。"""
+    slept: list[float] = []
+    monkeypatch.setattr(embed, "time", SimpleNamespace(sleep=slept.append))
+    return slept
+
+
+@pytest.mark.parametrize("provider", [GPU, CPU_PROVIDER])
+def test_a_short_lack_of_memory_waits_and_runs_the_same_batch_again(waits, provider):
+    session = _Tight(provider, short=1)
+    emb = _embedder(session, [])
+    vecs = emb.embed_passages(["a", "bcd"])
+    assert vecs.shape == (2, 4) and np.allclose(np.linalg.norm(vecs, axis=1), 1.0)
+    assert session.sizes == [2, 2] and waits == [2] and emb.batch_size == 32
+    assert emb.opened == [] and emb.provider == provider and emb.gpu_fallback == ""      # GPU の誤りとして扱わない
+    assert emb.notes == [f"注意: メモリが足りないので、2 秒待ってからやり直します({NO_ROOM})"]
+
+
+def test_a_lasting_lack_of_memory_makes_the_batches_smaller(waits):
+    gpu = _Tight(GPU, room=8)
+    emb = _embedder(gpu, [])
+    vecs = emb.embed_passages(["x" * (i % 7 + 1) for i in range(70)])
+    assert np.allclose(np.linalg.norm(vecs, axis=1), 1.0)          # 束が小さくなっても、どの文も計算から漏れない
+    # 同じ束 → 半分 → その半分。通った大きさのまま続けるので、次の束からは待たない
+    assert gpu.sizes == [32, 32, 16] + [8] * 8 + [6] and waits == [2, 10, 30] and emb.batch_size == 8
+    assert emb.opened == [] and emb.provider == GPU
+    assert "10 秒待ってから、束を 16 件にしてやり直します" in emb.notes[1] and "束を 8 件にして" in emb.notes[2]
+
+
+def test_memory_that_never_comes_back_stops_without_moving_to_the_cpu(waits):
+    gpu = _Tight(GPU, room=0)
+    emb = _embedder(gpu, [])
+    with pytest.raises(MemoryError, match="Unable to allocate 22.2 MiB"):
+        emb.embed_passages(["a"] * 3)
+    assert gpu.sizes == [3, 3, 1, 1] and waits == list(embed.MEMORY_RETRY_WAITS)
+    assert emb.opened == [] and emb.provider == GPU and emb._dead == ""
+
+
+def test_a_question_does_not_wait_for_memory(waits):
+    emb = _embedder(_Tight(CPU_PROVIDER, short=1), [])
+    with pytest.raises(MemoryError):                              # 検索を何十秒も待たせない
+        emb.embed_query("a")
+    assert waits == [] and emb.notes == []
+
+
+BAD_ALLOC = "[ONNXRuntimeError] : 1 : FAIL : bad allocation"
+NO_BUFFER = ("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Non-zero status code returned while running Add node. "
+             "Status Message: bfc_arena.cc:358 onnxruntime::BFCArena::AllocateRawInternal "
+             "Failed to allocate memory for requested buffer of size 100663296\n")
+# DirectML の文は、末尾が OS の言葉(UTF-8 として読めず、UnicodeDecodeError で来る)
+DML_FULL = "Status Message: MLOperatorAuthorImpl.cpp(2578) Exception(3) tid(c0dc) 8007000E メモリ リソースが不足しています。"
+
+
+class _Failing(_Session):
+    """実行が、渡した誤りになる。並びを使い切ったら通る(last を渡すと、その誤りが続く)。"""
+
+    def __init__(self, provider: str, *errors: Exception, last: Exception | None = None):
+        super().__init__(provider)
+        self.errors, self.last, self.sizes = list(errors), last, []
+
+    def run(self, outputs, feeds):
+        self.sizes.append(len(feeds["input_ids"]))
+        error = self.errors.pop(0) if self.errors else self.last
+        if error is not None:
+            raise error
+        return super().run(outputs, feeds)
+
+
+@pytest.mark.parametrize("provider, text", [(CPU_PROVIDER, BAD_ALLOC), (CPU_PROVIDER, NO_BUFFER), (GPU, BAD_ALLOC),
+                                            (GPU, NO_BUFFER), (GPU, DML_FULL)])
+def test_an_allocation_error_from_the_runtime_waits_on_the_same_session(waits, provider, text):
+    """onnxruntime は、割り当ての失敗を、文だけの誤りにして返す(文は実物のもの)。メモリが空けば、同じセッションで通る。"""
+    session = _Failing(provider, RuntimeError(text))
+    emb = _embedder(session, [])
+    assert emb.embed_passages(["a"]).shape == (1, 4)
+    assert session.sizes == [1, 1] and waits == [2] and emb.opened == [] and emb.provider == provider
+    assert len(emb.notes) == 1 and "メモリが足りない" in emb.notes[0] and "\n" not in emb.notes[0]
+
+
+def test_a_gpu_that_never_has_room_ends_on_the_cpu(waits):
+    """GPU のメモリが足りないだけのとき(小さい GPU と大きいモデル)は、待っても通らない。GPU の誤りの続け方に進む。"""
+    full, cpu = RuntimeError(DML_FULL), _Session(CPU_PROVIDER)
+    first = _Failing(GPU, last=full)
+    emb = _embedder(first, [_Failing(GPU, last=full), cpu])
+    vecs = emb.embed_passages(["x" * (i % 7 + 1) for i in range(40)])
+    assert np.allclose(np.linalg.norm(vecs, axis=1), 1.0)
+    assert waits == [2, 10, 30] and first.sizes == [32, 32, 16, 8, 8, 8]      # 待つ間は作り直さない
+    assert emb.opened == [GPU, CPU_PROVIDER] and emb.provider == CPU_PROVIDER and "8007000E" in emb.gpu_fallback
+
+    emb = _embedder(_Failing(GPU, last=full), [_Failing(GPU, last=full)], cpu_batch_size=0)
+    with pytest.raises(EmbedRunError, match="やり直しても通りません.*8007000E"):         # device = "gpu"
+        emb.embed_passages(["a"])
+
+
+def test_the_pc_running_out_of_memory_on_the_gpu_does_not_end_on_the_cpu(waits):
+    gpu = _Failing(GPU, RuntimeError("887A0005 device removed"), last=RuntimeError(BAD_ALLOC))
+    emb = _embedder(gpu, [])                                      # GPU の誤りの後のやり直しで足りなくなっても同じ
+    with pytest.raises(MemoryError, match="bad allocation"):
+        emb.embed_passages(["a"])
+    assert waits == [2, 10, 30] and emb.opened == [] and emb.provider == GPU
+
+
 def test_only_auto_lets_a_running_gpu_fall_back(monkeypatch):
     made = []
 
@@ -273,6 +403,65 @@ def test_a_failed_embedding_run_keeps_what_was_computed(tmp_path, corpus_copy, m
     err = capsys.readouterr().err
     assert "Traceback" not in err and "埋め込みの計算が途中で止まりました" in err
     assert index.read_bytes() == before
+
+
+class _OutOfMemory(_Stopping):
+    """fail_at 回目の呼び出しで、メモリの割り当てに失敗する。"""
+    def embed_passages(self, texts, progress=None):
+        if self.calls + 1 == self.fail_at:
+            raise MemoryError(NO_ROOM)
+        return super().embed_passages(texts)
+
+
+def test_a_lack_of_memory_keeps_what_was_computed_and_says_what_to_do(tmp_path, corpus_copy, monkeypatch, capsys):
+    monkeypatch.setattr(indexer, "EMBED_TASK", 2)
+    ws = tmp_path / "ws"
+    index = ws / ".cf" / "index.db"
+    write_config(ws, corpus_copy)
+    monkeypatch.setattr(indexer, "make_embedder", lambda *a, **kw: _OutOfMemory(fail_at=3))
+    assert cli_main(["index", "--config", str(ws), "--quiet"]) == 5
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and f"メモリが足りないので、索引づくりを止めました({NO_ROOM})。" in err
+    assert "ほかのプログラムを閉じて、もう一度" in err
+    assert "今回計算した 4 passage の埋め込みは残してあるので、続きから計算します" in err
+    assert "[embedding]" not in err                               # CPU での作り方は勧めない(メモリは空かない)
+    assert not index.exists() and not list(index.parent.glob("index.db.tmp-*"))
+
+    again = _Stopping()
+    result = _build(ws, corpus_copy, embedder=again)
+    assert result["timings"]["reused_passages"] == 4              # 続きから作る
+    assert again.passages == result["timings"]["embedded_passages"] > 0
+    assert not index.with_name("index.db.partial").exists()
+
+
+def test_a_lack_of_memory_does_not_claim_what_could_not_be_saved(tmp_path, corpus_copy, monkeypatch):
+    monkeypatch.setattr(indexer, "EMBED_TASK", 2)
+
+    def flush(self):
+        raise MemoryError
+    monkeypatch.setattr(indexer._Resume, "flush", flush)
+    with pytest.raises(EmbedError) as caught:
+        _build(tmp_path / "ws", corpus_copy, embedder=_OutOfMemory(fail_at=3))
+    text = str(caught.value)
+    assert text.startswith("メモリが足りないので") and "今回計算した" not in text
+
+
+def test_a_lack_of_memory_outside_the_embedding_loop_keeps_the_partial_file(tmp_path, corpus_copy, monkeypatch):
+    """止まった後の索引づくりが、残した分を読むところでまた足りなくなっても、残した分を消さない。"""
+    monkeypatch.setattr(indexer, "EMBED_TASK", 2)
+    ws = tmp_path / "ws"
+    index = ws / ".cf" / "index.db"
+    with pytest.raises(EmbedError):
+        _build(ws, corpus_copy, embedder=_OutOfMemory(fail_at=3))
+    with monkeypatch.context() as m:
+        def empty(*a, **kw):
+            raise MemoryError
+        m.setattr(indexer.np, "empty", empty)
+        with pytest.raises(EmbedError, match="^メモリが足りないので、索引づくりを止めました。\n") as caught:
+            _build(ws, corpus_copy, embedder=_Stopping())
+    assert "続きから計算します" in str(caught.value)
+    assert index.with_name("index.db.partial").exists() and not list(index.parent.glob("index.db.tmp-*"))
+    assert _build(ws, corpus_copy, embedder=_Stopping())["timings"]["reused_passages"] == 4
 
 
 def test_an_error_on_the_cpu_does_not_suggest_the_cpu(tmp_path, corpus_copy):
@@ -442,3 +631,33 @@ def test_an_error_in_the_first_run_is_a_gpu_that_cannot_start(fake_runtime, monk
     fake_runtime.sessions[:] = [_Session(GPU, failures=None)]
     with pytest.raises(embed.ModelUnavailable, match=r"読み込めません\(RuntimeError: 887A0005 device removed"):
         embed.make_embedder(EmbeddingConfig(device="gpu"), for_index=True)
+
+
+def test_waiting_for_memory_is_shown_on_the_cpu_too(fake_runtime, waits):
+    notes: list[str] = []
+    fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER)]
+    emb = embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True, log=notes.append)
+    emb.session.short = 1
+    assert emb.embed_passages(["a"]).shape == (1, 4)
+    assert waits == [2] and len(notes) == 1 and "メモリが足りないので、2 秒待って" in notes[0]
+
+
+def test_a_lack_of_memory_at_the_start_neither_moves_to_the_cpu_nor_gives_up_embeddings(fake_runtime, monkeypatch):
+    monkeypatch.setattr(embed, "gpu_provider", lambda: GPU)
+    notes: list[str] = []
+    fake_runtime.sessions[:] = [_Tight(GPU, short=1), _Session(CPU_PROVIDER)]
+    with pytest.raises(MemoryError, match="Unable to allocate"):  # ModelUnavailable だと、keyword だけの索引になる
+        embed.make_embedder(EmbeddingConfig(), for_index=True, log=notes.append)
+    assert fake_runtime.asked == [[GPU, CPU_PROVIDER]] and notes == []
+
+    # GPU のメモリが足りないのかもしれないときは、前と同じ(CPU で計算する)。その CPU でも足りなければ止まる
+    fake_runtime.sessions[:] = [_Failing(GPU, RuntimeError(DML_FULL)), _Session(CPU_PROVIDER)]
+    assert embed.make_embedder(EmbeddingConfig(), for_index=True, log=notes.append).provider == CPU_PROVIDER
+    assert len(notes) == 1 and "GPU(DmlExecutionProvider)で埋め込みを始められないので" in notes[0]
+    fake_runtime.sessions[:] = [_Failing(GPU, RuntimeError(DML_FULL)), _Failing(CPU_PROVIDER, RuntimeError(NO_BUFFER))]
+    with pytest.raises(MemoryError, match="Failed to allocate memory"):
+        embed.make_embedder(EmbeddingConfig(), for_index=True)
+
+    fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER, short=1)]    # 検索では、前と同じ(keyword だけで答える)
+    with pytest.raises(embed.ModelUnavailable, match="MemoryError: Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig())

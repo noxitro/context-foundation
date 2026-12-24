@@ -27,7 +27,8 @@ from . import __version__, command_hint
 from .config import MODES, ConfigError, find_config, load_config
 
 EXIT_USAGE, EXIT_NO_INDEX = 2, 3
-# index: 埋め込みの計算が途中で誤りになって止まった(計算した分は残してあり、もう一度流すと続きから計算する)。
+# index: 埋め込みの計算が途中で誤りになったか、メモリが足りなくて止まった(計算した分は残してあり、もう一度流すと
+# 続きから計算する)。
 # 4 は、入口 ctxf.py が「用意が済んでいない」に使う
 EXIT_EMBED_FAILED = 5
 # serve が、要るパッケージを読めずに終わったとき(入口 ctxf.py の VENV_IMPORT_FAILED と同じ値。入口はこれを見て、
