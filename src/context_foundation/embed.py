@@ -377,7 +377,9 @@ def download_model(spec: ModelSpec, log=print) -> Path:
 
     folder = model_folder(spec)
     folder.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    # 既定の候補は、誰でも取得できる公開のモデル。PC に保存された Hugging Face の鍵(利用者が分かる)を付けない。
+    # 別の配布元(HF_ENDPOINT のミラー)は、鍵が要ることがあるので、そのまま
+    public = any(p.repo == spec.repo for p in MODEL_PRESETS.values()) and not os.environ.get("HF_ENDPOINT")
     for name in (spec.onnx_file, spec.tokenizer_file):
         target = folder / name
         want = spec.files.get(name)
@@ -387,7 +389,8 @@ def download_model(spec: ModelSpec, log=print) -> Path:
             size = f"(約 {want[0] / 1e6:.0f} MB)" if want else ""
             log(f"取得します: {spec.repo} {name} {size}")
             try:
-                hf_hub_download(repo_id=spec.repo, filename=name, revision=spec.revision, local_dir=str(folder))
+                hf_hub_download(repo_id=spec.repo, filename=name, revision=spec.revision, local_dir=str(folder),
+                                token=False if public else None)
             except Exception as e:      # 素の traceback では、何をすればよいかが分からないので、1 つの文にする
                 raise ModelUnavailable(download_failure_message(name, e)) from None
         if want is not None:
@@ -599,11 +602,22 @@ GPU_HOWTO = ("GPU で計算するには、仮想環境の onnxruntime を、GPU 
              "に入れ替えます。手順は docs/design.md の「GPU で計算する」")
 
 
+def load_onnxruntime():
+    """onnxruntime を読み込み、動作の記録(テレメトリ)を切って返す。onnxruntime は、いつもここから読み込む。
+
+    1.31 からの版は、環境変数(__init__.py の NO_TELEMETRY)で止まっている。それより前の Windows 版は、Windows の
+    診断データの仕組みに記録を渡すので、ここで切る(読み込んだときの、版の番号などの 1 件だけは、切る前に出る)。"""
+    import onnxruntime as ort
+    disable = getattr(ort, "disable_telemetry_events", None)
+    if disable is not None:
+        disable()
+    return ort
+
+
 def gpu_provider() -> str | None:
     """入っている onnxruntime が持つ、GPU の実行先の名前(無ければ None)。"""
     try:
-        import onnxruntime as ort
-        available = ort.get_available_providers()
+        available = load_onnxruntime().get_available_providers()
     except Exception:
         return None
     return next((p for p in GPU_PROVIDERS if p in available), None)
@@ -655,7 +669,7 @@ class OnnxEmbedder(Embedder):
         self._started = True
 
     def _open_session(self, provider: str):
-        import onnxruntime as ort
+        ort = load_onnxruntime()
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
         if self._threads > 0:

@@ -333,7 +333,10 @@ understood. These thresholds are an initial decision gate, not a statistical
 claim.
 
 The retrieval tool keeps source content local: indexing and embedding run on
-the local machine and nothing is sent to an external service. An agent that
+the local machine and nothing is sent to an external service. Only setup
+(packages from PyPI) and `model download` (model files from Hugging Face)
+use the network, and only when you start them. The usage records that
+onnxruntime sends to its vendor by default are turned off. An agent that
 uses the tool is a separate matter. The passages it reads, like the files it
 opens, go to the model provider the agent host is configured with. Decide
 which provider may receive a private corpus before running agents on it.
@@ -393,6 +396,9 @@ game engines. It provides:
 - incremental index updates that reuse the embeddings of unchanged passages
   (the passages match a full rebuild; on a public codebase the vectors and the
   top-10 rankings matched too, though bit-exact vectors are not guaranteed);
+- hybrid search merges the two result lists by rank for code, and by
+  weighted score (at most two leading passages per file) when most of the
+  searched passages are documents;
 - a glossary that adds English terms to a Japanese-only question before
   searching (a built-in one for general terms and one per workspace);
 - passages without content (an include block, namespace braces, forward

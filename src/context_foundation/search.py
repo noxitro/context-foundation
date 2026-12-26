@@ -1,4 +1,4 @@
-"""検索: keyword(BM25)、semantic(手元の埋め込みの総当たり)、hybrid(2 つを RRF でまとめる)。
+"""検索: keyword(BM25)、semantic(手元の埋め込みの総当たり)、hybrid(2 つをまとめる。コードは順位で、文書は点で)。
 
 検索だけをする(回答は作らない)。返すのは、順位つきの passage(場所・スコープ・シグネチャ・本文)。
 reranker は後段に差し込める(Python から Searcher(reranker=関数) で渡したときだけ。設定ファイルからは読まない)。
@@ -19,7 +19,7 @@ from .config import MODES, Config, ConfigError, EmbeddingConfig, SearchConfig
 from .embed import Embedder, ModelUnavailable, make_embedder
 from .glossary import Glossary, GlossaryError, resolve_workspace_file
 from .indexer import query_signature, signature_diff
-from .ingest import IngestStats, _long_path, iter_source_files
+from .ingest import DOCUMENT_EXT, IngestStats, _long_path, iter_source_files
 from .store import IndexError_, IndexMissing, fetch_passages, load_vectors, open_readonly, read_meta
 from .textproc import MAX_QUERY_TOKENS, fts_query, query_tokens, query_tokens_cut
 
@@ -73,6 +73,52 @@ def rrf(rankings: list[list[int]], k: int, weights: list[float] | None = None) -
         for rank, cid in enumerate(ranking, 1):
             score[cid] = score.get(cid, 0.0) + w / (k + rank)
     return sorted(score.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+# 文書とみなす拡張子(文書が主の範囲かを決める)と、文書が主とみなす passage の割合
+_DOCUMENT_SUFFIXES = tuple(sorted(DOCUMENT_EXT | {".html", ".htm"}))
+DOCUMENT_SHARE = 0.5
+# 質問の語がこの割合より多く索引にあれば、文書は質問と同じ言語で書かれているとみなす(既定の対応表の英語の語を足さない)
+SAME_LANGUAGE_COVERAGE = 0.5
+# 点でまとめるときに、keyword・semantic それぞれから取る候補の数の下限(設定の candidates がこれより多ければ、そちら)
+SCORE_CANDIDATES = 100
+
+
+def fuse_scores(kw: list[tuple[int, float]], sem: list[tuple[int, float]], scores: np.ndarray,
+                semantic_weight: float) -> list[tuple[int, float]]:
+    """keyword と semantic の点を 0〜1 にそろえ、重みを付けて足す(点の加重平均)。(id, 点) を点の高い順に返す。
+
+    順位だけを見る RRF と違い、「1 位が飛び抜けて近い」「どれも同じくらい」の差が残る。semantic の点は、候補の
+    いちばん低い点を 0、いちばん高い点を 1 とする。keyword だけで見つかった passage にも、scores(id - 1 の順に並ぶ、
+    全部の passage の点)から実際の近さを入れる。keyword の点は、1 位の点で割る(当たらなかったものは 0)。"""
+    if not sem:
+        return list(kw)
+    low, high = sem[-1][1], sem[0][1]
+    span = (high - low) or 1.0
+    top_kw = max((s for _, s in kw), default=0.0) or 1.0
+    kw_score = dict(kw)
+    out = []
+    for cid in dict.fromkeys([c for c, _ in sem] + [c for c, _ in kw]):
+        s = float(scores[cid - 1])
+        near = (s - low) / span if np.isfinite(s) else 0.0      # 埋め込みの無い passage は -inf
+        out.append((cid, semantic_weight * near + (1.0 - semantic_weight) * kw_score.get(cid, 0.0) / top_kw))
+    return sorted(out, key=lambda kv: (-kv[1], kv[0]))
+
+
+def limit_per_file(db, ranked: list[tuple[int, float]], limit: int) -> list[tuple[int, float]]:
+    """同じファイルの passage は limit 個までを先に並べ、超えた分は後ろに回す(捨てない)。長いページが上位を
+    占めて、ほかのページが押し出されないようにする。"""
+    if limit <= 0 or not ranked:
+        return ranked
+    marks = ",".join("?" * len(ranked))
+    file_of = dict(db.execute(f"SELECT id, file_id FROM chunks WHERE id IN ({marks})", [c for c, _ in ranked]))
+    seen: dict[int, int] = {}
+    first, rest = [], []
+    for item in ranked:
+        fid = file_of.get(item[0])
+        seen[fid] = seen.get(fid, 0) + 1
+        (first if seen[fid] <= limit else rest).append(item)
+    return first + rest
 
 
 def keyword_coverage(db, tokens: list[str]) -> float:
@@ -150,6 +196,7 @@ class Searcher:
         self._embedder_error: str | None = None
         self._sig: tuple | None = None           # 読み込んだ索引ファイルの (更新日時, 大きさ)
         self._meta: dict = {}
+        self._documents: dict[str, tuple[int, int]] | None = None     # source の id → (文書の passage の数, 全体の数)
         self._vectors: np.ndarray | None = None
         self._unembedded: np.ndarray | None = None     # 埋め込みの無い passage(行がすべて 0)の位置。無ければ None
         self._reranker = reranker
@@ -179,7 +226,7 @@ class Searcher:
         if sig != self._sig:
             with closing(open_readonly(self.index_path)) as db:
                 self._meta = read_meta(db)
-            self._sig, self._vectors = sig, None
+            self._sig, self._vectors, self._documents = sig, None, None
 
     def meta(self) -> dict:
         self._refresh()
@@ -246,6 +293,27 @@ class Searcher:
         emb.embed_query("warm up")       # 最初の計算でだけ起きる用意も、済ませておく
         return True
 
+    def _mostly_documents(self, db, sources: list[str] | None) -> bool:
+        """探す範囲(sources。None なら索引の全部)の passage の半分より多くが、文書(Markdown・テキストなど)か。"""
+        if self._documents is None:
+            count: dict[str, list[int]] = {}
+            for sid, path, n in db.execute("SELECT source_id, path, chunks FROM files"):
+                c = count.setdefault(sid, [0, 0])
+                c[0] += n if path.lower().endswith(_DOCUMENT_SUFFIXES) else 0
+                c[1] += n
+            self._documents = {sid: (d, n) for sid, (d, n) in count.items()}
+        picked = [v for sid, v in self._documents.items() if not sources or sid in sources]
+        return sum(d for d, _ in picked) > DOCUMENT_SHARE * sum(n for _, n in picked)
+
+    def _document_query(self, query: str, sources: list[str] | None) -> tuple[bool, bool]:
+        """(点でまとめるか, 既定の対応表を当てるか)。文書が主の範囲で、質問の語のほとんどが索引にあるなら、文書は
+        質問と同じ言語なので、日本語 → 英語の既定の対応表は当てない(関係の無い英語の語が混ざり、順位が下がる)。"""
+        with closing(open_readonly(self.index_path)) as db:
+            documents = self._mostly_documents(db, sources)
+            same = documents and keyword_coverage(db, query_tokens(query)) > SAME_LANGUAGE_COVERAGE
+        fusion = self.search_cfg.fusion
+        return fusion == "score" or (fusion == "auto" and documents), not same
+
     def index_info(self) -> dict:
         m = self.meta()
         emb = m.get("embedding") or {}
@@ -271,9 +339,14 @@ class Searcher:
         return [(r[0], -r[1]) for r in db.execute(sql, args)]
 
     def _semantic(self, db, qvec: np.ndarray, limit: int, sources: list[str] | None) -> list[tuple[int, float]]:
+        return self._semantic_scores(db, qvec, limit, sources)[0]
+
+    def _semantic_scores(self, db, qvec: np.ndarray, limit: int,
+                         sources: list[str] | None) -> tuple[list[tuple[int, float]], np.ndarray]:
+        """(近い順の (id, 点) を limit 個まで, 全部の passage の点)。"""
         mat = self._load_vectors()
         if not len(mat):
-            return []
+            return [], np.zeros(0, dtype=np.float32)
         scores = mat @ qvec
         if self._unembedded is not None:
             scores[self._unembedded] = -np.inf
@@ -287,7 +360,7 @@ class Searcher:
         n = min(limit, len(scores))
         top = np.argpartition(-scores, n - 1)[:n]
         top = top[np.argsort(-scores[top], kind="stable")]
-        return [(int(i) + 1, float(scores[i])) for i in top if np.isfinite(scores[i])]
+        return [(int(i) + 1, float(scores[i])) for i in top if np.isfinite(scores[i])], scores
 
     def search(self, query: str, mode: str | None = None, top_k: int | None = None,
                source_ids: list[str] | None = None, check_stale: bool = True) -> SearchResponse:
@@ -326,7 +399,8 @@ class Searcher:
             raise UnknownSourceError(unknown, known)
 
         # 用語の対応表で、質問に語を足す(日本語だけの質問で、英語のコードと文書を引くため)
-        added = self._glossary.expand(query) if self._glossary else []
+        by_score, use_builtin = self._document_query(query, sources or None)
+        added = self._glossary.expand(query, builtin=use_builtin) if self._glossary else []
         q = query + " " + " ".join(added) if added else query
         if added:
             notes.append("added terms from the glossary: " + " ".join(added))
@@ -368,7 +442,8 @@ class Searcher:
                 effective = "keyword"
                 notes.append(f"mode {requested} is unavailable: {reason}. Fell back to keyword.")
 
-        n_cand = max(c.candidates, top_k)
+        by_score = by_score and effective == "hybrid"
+        n_cand = max(c.candidates, top_k, SCORE_CANDIDATES if by_score else 0)
         kw: list[tuple[int, float]] = []
         sem: list[tuple[int, float]] = []
         with closing(open_readonly(self.index_path)) as db:
@@ -383,7 +458,7 @@ class Searcher:
                 timings["keyword_ms"] = round((time.perf_counter() - t) * 1000, 1)
             if effective in ("semantic", "hybrid") and qvec is not None:
                 t = time.perf_counter()
-                sem = self._semantic(db, qvec, n_cand, sources or None)
+                sem, scores = self._semantic_scores(db, qvec, n_cand, sources or None)
                 timings["semantic_ms"] = round((time.perf_counter() - t) * 1000, 1)
 
             kw_rank = {cid: r for r, (cid, _) in enumerate(kw, 1)}
@@ -392,6 +467,9 @@ class Searcher:
                 ranked = kw
             elif effective == "semantic":
                 ranked = sem
+            elif by_score:
+                timings["keyword_weight"] = round(1.0 - c.semantic_weight, 3)
+                ranked = limit_per_file(db, fuse_scores(kw, sem, scores, c.semantic_weight), c.per_file)
             else:
                 w_kw = 1.0
                 if c.hybrid_weighting == "coverage":
