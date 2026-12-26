@@ -74,6 +74,16 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
+      # onnxruntime sends usage records by default. The tool turns that off.
+      # Compared with plain onnxruntime in a network namespace that has no
+      # network, so that this check itself sends nothing either.
+      - name: Check that onnxruntime sends no usage records
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: >-
+          sudo unshare --net
+          env "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" "$(which python)"
+          .github/scripts/check_no_telemetry.py
+
   lowest:
     name: Tests at the lowest declared versions (${{ matrix.os }}, Python 3.11)
     runs-on: ${{ matrix.os }}

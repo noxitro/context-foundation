@@ -3,6 +3,15 @@
 検索だけを提供する(回答の生成とコードの変更は、呼び出す側のエージェントに任せる)。
 ソースの中身は手元から出さない(埋め込みも手元で計算する)。
 """
+import os as _os
+
+# 使う部品が、動作の記録(モデルの名前・処理の時間・PC の部品の種類など)を外へ送るのを止める。どちらも、部品を
+# 読み込む前に決めておかないと効かないので、パッケージの頭に置く。利用者の環境変数より、こちらを優先する。
+# - onnxruntime: 1.31 から、既定で Microsoft へ直接送る。この変数があると、送る仕組みを始めない
+#   (それより前の Windows 版は、この変数を見ない。embed.py の load_onnxruntime で切る)
+# - huggingface_hub: モデルの取得のときに、入っているほかの部品の版などを付けて送る
+NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
+_os.environ.update(NO_TELEMETRY)
 
 __version__ = "0.8.18"
 

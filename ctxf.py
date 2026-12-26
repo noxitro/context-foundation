@@ -30,6 +30,11 @@ import subprocess
 import sys
 import time
 
+# 動作の記録を外へ送る部品を止める(中身と理由は src/context_foundation/__init__.py の NO_TELEMETRY。同じにする)。
+# パッケージを読まずに onnxruntime を確かめる子のプロセス(IMPORT_CHECK・GPU_CHECK)にも引き継ぐ
+NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
+os.environ.update(NO_TELEMETRY)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 PYPROJECT = os.path.join(HERE, "pyproject.toml")

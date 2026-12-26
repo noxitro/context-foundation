@@ -333,7 +333,10 @@ understood. These thresholds are an initial decision gate, not a statistical
 claim.
 
 The retrieval tool keeps source content local: indexing and embedding run on
-the local machine and nothing is sent to an external service. An agent that
+the local machine and nothing is sent to an external service. Only setup
+(packages from PyPI) and `model download` (model files from Hugging Face)
+use the network, and only when you start them. The usage records that
+onnxruntime sends to its vendor by default are turned off. An agent that
 uses the tool is a separate matter. The passages it reads, like the files it
 opens, go to the model provider the agent host is configured with. Decide
 which provider may receive a private corpus before running agents on it.
