@@ -393,6 +393,9 @@ game engines. It provides:
 - incremental index updates that reuse the embeddings of unchanged passages
   (the passages match a full rebuild; on a public codebase the vectors and the
   top-10 rankings matched too, though bit-exact vectors are not guaranteed);
+- hybrid search merges the two result lists by rank for code, and by
+  weighted score (at most two leading passages per file) when most of the
+  searched passages are documents;
 - a glossary that adds English terms to a Japanese-only question before
   searching (a built-in one for general terms and one per workspace);
 - passages without content (an include block, namespace braces, forward

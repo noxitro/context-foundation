@@ -83,18 +83,19 @@ def test_search_reports_the_added_terms_and_can_be_turned_off(tmp_path, corpus_c
 
 
 def test_japanese_document_corpus_keeps_its_keyword_weight(tmp_path):
-    """日本語の文書が主の索引: 足した英語の語が無くても、元の語で keyword の重みを決める。"""
+    """日本語の文書の索引を順位でまとめるとき: 足した語が索引に無くても、元の語で keyword の重みを決める。"""
     from context_foundation.indexer import build_index
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "design.md").write_text("# 排他制御の設計方針\n\n共有の資源は、排他制御で守る。\n", encoding="utf-8")
     cf = tmp_path / "ws" / ".cf"
     cf.mkdir(parents=True)
-    (cf / "config.toml").write_text(f"[[source]]\nid = 'docs'\nroot = '{docs}'\n", encoding="utf-8")
-    build_index(load_config(cf / "config.toml"), progress=False, log=lambda s: None)
-    on = Searcher.from_config(load_config(cf / "config.toml")).search("排他制御の設計方針", mode="hybrid")
-    (cf / "config.toml").write_text(f"[[source]]\nid = 'docs'\nroot = '{docs}'\n\n[search]\nbuiltin_glossary = false\n",
+    (cf / "config.toml").write_text(f"[[source]]\nid = 'docs'\nroot = '{docs}'\n\n[search]\nfusion = 'rank'\n",
                                     encoding="utf-8")
+    build_index(load_config(cf / "config.toml"), progress=False, log=lambda s: None)
+    (cf / "glossary.tsv").write_text("排他制御\tmutex lock\n", encoding="utf-8")
+    on = Searcher.from_config(load_config(cf / "config.toml")).search("排他制御の設計方針", mode="hybrid")
+    (cf / "glossary.tsv").unlink()
     off = Searcher.from_config(load_config(cf / "config.toml")).search("排他制御の設計方針", mode="hybrid")
     assert on.added_terms and on.timings["keyword_weight"] >= off.timings["keyword_weight"]
 
