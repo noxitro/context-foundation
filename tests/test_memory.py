@@ -27,6 +27,7 @@ from test_indexjob import wait_done
 ROOT = Path(__file__).resolve().parent.parent
 THREADS = ("OPENBLAS_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")
 GIVING_UP = "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n"
+CPUS = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
 
 # numpy に付いてくる OpenBLAS のスレッドの数(ほかの計算の部品を使う numpy なら None)
 COUNT = """
@@ -51,7 +52,7 @@ def run_python(code: str, **env) -> str:
     ({}, "1"),
     ({"OMP_NUM_THREADS": "3"}, "1"),                 # ほかの道具のための値には、左右されない
     ({"OPENBLAS_NUM_THREADS": "0"}, "1"),            # 数として使えない値は、決めていないのと同じ
-    ({"OPENBLAS_NUM_THREADS": "2"}, "2"),            # OpenBLAS の数を利用者が決めていれば、そのとおりにする
+    ({"OPENBLAS_NUM_THREADS": "2"}, str(min(2, CPUS))),      # OpenBLAS の数を利用者が決めていれば、そのとおりにする
 ])
 def test_numpy_is_loaded_with_one_thread_unless_the_user_chose(env, threads):
     assert run_python("import context_foundation" + COUNT, **env) in (threads, "None")

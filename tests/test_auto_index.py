@@ -30,6 +30,7 @@ from context_foundation import autoindex
 from context_foundation.config import load_config
 from context_foundation.indexer import BuildError, build_index
 from context_foundation.render import HARD_MAX_BYTES
+from context_foundation.sysinfo import process_start_id
 
 from conftest import CORPUS, write_config
 
@@ -545,6 +546,24 @@ def test_a_running_state_of_a_dead_process_reads_as_stopped(built):
     assert autoindex.read_state(cfg)["state"] == "stopped"
     (ws / ".cf" / autoindex.STATE_NAME).write_text("not json", encoding="utf-8")
     assert autoindex.read_state(cfg) is None                     # 壊れていても、例外にしない
+
+
+def test_a_running_state_whose_pid_now_belongs_to_another_process_reads_as_stopped(built, auto_on):
+    """走らせたときの起動の識別子を書いておき、消えた後に pid が使い回されても、「走っている」と見誤らない。"""
+    ws, cfg, corpus = built
+    state = ws / ".cf" / autoindex.STATE_NAME
+    autoindex.run(cfg)
+    wrote = json.loads(state.read_text(encoding="utf-8"))
+    assert wrote["pid"] == os.getpid() and wrote["start_id"] == process_start_id(os.getpid())
+    if wrote["start_id"] is None:
+        pytest.skip("この OS では、起動の識別子を読めない")
+    running = {"state": "running", "pid": os.getpid(), "started": autoindex._now()}
+    state.write_text(json.dumps({**running, "start_id": wrote["start_id"]}), encoding="utf-8")
+    assert autoindex.read_state(cfg)["state"] == "running"
+    (ws / ".cf" / autoindex.LOG_NAME).write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
+    state.write_text(json.dumps({**running, "start_id": "ほかのプロセス"}), encoding="utf-8")
+    now = autoindex.read_state(cfg)
+    assert (now["state"], now["cause"]) == ("stopped", "memory") and "start_id" not in now
 
 
 def _running_state(ws, started=None):

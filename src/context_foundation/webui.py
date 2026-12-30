@@ -445,6 +445,7 @@ def launch_detached(argv: list[str]) -> None:
     for name in [k for k in env if k.upper().startswith("CF_UI_")]:
         del env[name]                                 # この画面の合言葉・引き継ぎの印を、開いたエディターに渡さない
     for name, value in NUMPY_THREADS.items():         # この道具のための値。エディターの端末で動かす numpy を遅くしない
+        # (利用者が、ちょうど同じ値に決めていたときも外れる。見分けられない)
         if env.get(name) == value:
             del env[name]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
@@ -551,6 +552,7 @@ class UiState:
             raise ValueError("cfg か workspace が要ります")
         self.lock = threading.Lock()
         self.job_lock = threading.Lock()            # 索引づくりを、同時に 2 つ始めない
+        self.stopping: str | None = None            # この画面から止めた(止めている)索引づくりの id
         self.restart = threading.Event()            # 用意をやり直すので、入口に起こし直してもらう
         self.kind = os.environ.get(UI_KIND_ENV) or "custom"
         self.cfg: Config | None = None
@@ -792,6 +794,9 @@ class UiState:
         cfg = self.cfg
         au = read_state(cfg) if cfg is not None else None
         job = read_job(self.cf_dir)
+        if job and job["state"] == "stopped" and self.stopping and job.get("id") == self.stopping:
+            # 止める操作が、プロセスを止めてから結果を書くまでの間(stop_index)。途中で消えたのではない
+            job = {k: v for k, v in job.items() if k != "cause"} | {"state": "done"}
         if job and job.get("state") == "running":
             # この画面から始めた索引づくり(止められる)
             build = {"pid": job.get("pid"), "action": job.get("action"), "stoppable": True}
@@ -1214,9 +1219,13 @@ class UiState:
 
     def stop_index(self) -> dict:
         """この画面から始めた索引づくりを止める。{"stopped": bool}(走っていなければ false)。"""
-        from .indexjob import stop
+        from .indexjob import read_job, stop
         with self.job_lock:
-            return {"stopped": stop(self.cf_dir, self._building_index_path())}
+            self.stopping = (read_job(self.cf_dir) or {}).get("id")
+            done = stop(self.cf_dir, self._building_index_path())
+            if not done:
+                self.stopping = None
+            return {"stopped": done}
 
     # ---- 用意(setup)とモデル(画面のボタンから。0.7.5 から)
     def start_setup(self, body: object) -> dict:

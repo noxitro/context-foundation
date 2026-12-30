@@ -377,12 +377,11 @@ def read_state(cfg: Config) -> dict | None:
 
 
 def _read_state(cfg: Config) -> dict | None:
-    from .indexjob import _read, death_cause
-    from .sysinfo import pid_alive
+    from .indexjob import _alive, _read, death_cause
 
     enabled = bool(cfg.index.auto_update)
     raw = _read(state_path(cfg))
-    if raw and raw.get("state") == "running" and (not isinstance(raw.get("pid"), int) or pid_alive(raw["pid"]) is False):
+    if raw and raw.get("state") == "running" and not _alive(raw):
         # 走らせる側は「終わった」と書いてから消える。その間際に読むと、消えたほうだけを見て「止まった」と
         # 見誤るので、もう一度読む(indexjob._settled と同じ)
         raw = _read(state_path(cfg)) or raw
@@ -398,8 +397,7 @@ def _read_state(cfg: Config) -> dict | None:
             if isinstance(raw.get(k), str):
                 out[k] = raw[k]
     if out.get("state") == "running":
-        pid = out.get("pid")
-        if not isinstance(pid, int) or pid_alive(pid) is False:
+        if not _alive(raw):
             out["state"] = "stopped"
             cause = death_cause(cfg.cf_dir / LOG_NAME, _epoch(out.get("started")))
             if cause:
@@ -528,8 +526,10 @@ def run(cfg: Config) -> str:
             os.nice(10)                  # セッションの邪魔をしない(Windows は hook が低い優先度で始める)
         except (AttributeError, OSError):
             pass
+    from .sysinfo import process_start_id
     t0 = time.time()
-    state = {"state": "running", "pid": os.getpid(), "started": _now()}
+    # start_id: 消えた後に、pid が別のプロセスに使い回されても、「走っている」と見誤らない(indexjob._alive)
+    state = {"state": "running", "pid": os.getpid(), "start_id": process_start_id(os.getpid()), "started": _now()}
     result, message = "failed", ""
     try:
         _write_state(cfg, state)

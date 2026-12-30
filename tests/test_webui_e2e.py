@@ -67,6 +67,34 @@ def open_page(browser):
         ctx.close()
 
 
+@pytest.fixture
+def records(server):
+    """索引づくりと自動の更新の記録(様子とログ)が無い .cf。終わりにも消す(作業フォルダは、ほかのテストと共有する)。"""
+    cf = server.state.cf_dir
+
+    def clear():
+        for name in (indexjob.STATE_NAME, indexjob.LOG_NAME, autoindex.STATE_NAME, autoindex.LOG_NAME):
+            (cf / name).unlink(missing_ok=True)
+    clear()
+    yield cf
+    clear()
+
+
+@pytest.fixture
+def sleeper():
+    """索引づくりの代わりに走らせておく、何もしないプロセス。"""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    yield p
+    p.kill()
+    p.wait()
+
+
+def end(p):
+    """途中で消えた形にする。親が wait するまで、Linux では pid が残る(生きているように見える)。"""
+    p.kill()
+    p.wait()
+
+
 def search(page, q):
     page.fill("#q", q)
     page.press("#q", "Enter")
@@ -254,42 +282,74 @@ def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll
     ("en-US", "memory allocation of 340 bytes failed\n", False,
      "This PC ran out of memory", ["then stopped partway", "This PC ran out of memory", ".cf/context-index.log"]),
 ])
-def test_a_build_that_vanished_is_told_apart_from_one_the_user_stopped(open_page, server, locale, log, by_user, toast, row):
-    cf = server.state.cf_dir
-    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-    try:
-        (cf / indexjob.LOG_NAME).write_text(log, encoding="utf-8")
-        indexjob._write(indexjob.state_path(cf), {"id": "j", "action": "update", "pid": p.pid, "state": "running",
-                                                  "start_id": process_start_id(p.pid), "started": indexjob._now()})
-        page = open_page(server, locale=locale)
-        page.locator(".to-settings").click()
-        button = page.locator('#setv [data-act="idx-stop"]')
-        expect(button).to_be_enabled()
-        if by_user:
-            button.click()
-        else:
-            p.kill()
-        expect(page.locator("#prog-what")).to_contain_text(toast, timeout=15000)
-        for part in row:
-            expect(page.locator("#setv")).to_contain_text(part)
-        text = page.locator("#setv").text_content()
-        assert ("途中で止まりました" in text or "partway" in text) is not by_user
-        assert page.errors == []
-    finally:
-        p.kill()
-        p.wait()
+def test_a_build_that_vanished_is_told_apart_from_one_the_user_stopped(open_page, server, records, sleeper, locale, log,
+                                                                       by_user, toast, row):
+    (records / indexjob.LOG_NAME).write_text(log, encoding="utf-8")
+    indexjob._write(indexjob.state_path(records), {"id": "j", "action": "update", "pid": sleeper.pid, "state": "running",
+                                                   "start_id": process_start_id(sleeper.pid), "started": indexjob._now()})
+    page = open_page(server, locale=locale)
+    page.locator(".to-settings").click()
+    button = page.locator('#setv [data-act="idx-stop"]')
+    expect(button).to_be_enabled()
+    if by_user:
+        button.click()
+    else:
+        end(sleeper)
+    expect(page.locator("#prog-what")).to_contain_text(toast, timeout=15000)
+    for part in row:
+        expect(page.locator("#setv")).to_contain_text(part)
+    text = page.locator("#setv").text_content()
+    assert ("途中で止まりました" in text or "partway" in text) is not by_user
+    assert page.errors == []
 
 
-def test_an_automatic_update_that_vanished_says_why_in_settings(open_page, server):
-    cf = server.state.cf_dir
-    (cf / autoindex.LOG_NAME).write_text("OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n",
-                                         encoding="utf-8")
-    (cf / autoindex.STATE_NAME).write_text(json.dumps({"state": "running", "pid": dead_pid(), "started": autoindex._now()}),
-                                           encoding="utf-8")
+NO_MEMORY = "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n"
+AUTO_TOAST = "PC のメモリが足りず、自動の更新が途中で止まりました。前の索引のまま使えます"
+
+
+def auto_update(cf, pid, log=NO_MEMORY, **more):
+    (cf / autoindex.LOG_NAME).write_text(log, encoding="utf-8")
+    (cf / autoindex.STATE_NAME).write_text(json.dumps(
+        {"state": "running", "pid": pid, "start_id": process_start_id(pid), "started": autoindex._now(), **more}), encoding="utf-8")
+
+
+def expect_auto_row(page, *parts):
+    """自動の更新の行が、「詳しく」を開かなくても見えて、わけを出している。"""
+    row = page.locator("#set-auto")
+    expect(row).to_be_visible()
+    for part in parts:
+        expect(row).to_contain_text(part)
+    assert page.locator("#setv details.more #set-auto").count() == 0
+
+
+def test_an_automatic_update_that_vanished_says_why_in_settings(open_page, server, records):
+    auto_update(records, dead_pid())
     page = open_page(server)
     page.locator(".to-settings").click()
-    for part in ("途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log"):
-        expect(page.locator("#setv")).to_contain_text(part)
+    expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
+    expect(page.locator("#prog")).to_be_hidden()          # 画面を開く前に終わったもの。終わった知らせは出さない
+    # うまく終わった回の様子は、「詳しく」に畳む
+    auto_update(records, dead_pid(), state="done", result="skipped")
+    expect(page.locator("#setv details.more #set-auto")).to_have_count(1, timeout=15000)
+    expect(page.locator("#set-auto")).to_be_hidden()
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["走っているのを見てから", "見ないうちに"])
+def test_an_open_page_tells_that_the_automatic_update_vanished(open_page, server, records, sleeper, seen):
+    """設定の表示を開いたままのとき。始まってすぐに消えて、走っているところを一度も見ていなくても、知らせる。"""
+    if seen:
+        auto_update(records, sleeper.pid)
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    if seen:
+        expect(page.locator("#prog-what")).to_contain_text("索引が最新かを確かめています")
+        end(sleeper)
+    else:
+        expect(page.locator("#set-now")).to_contain_text("使えます")
+        auto_update(records, dead_pid())
+    expect(page.locator("#prog-what")).to_contain_text(AUTO_TOAST, timeout=15000)
+    expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
     assert page.errors == []
 
 

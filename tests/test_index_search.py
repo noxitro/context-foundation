@@ -15,8 +15,9 @@ from contextlib import closing
 
 import pytest
 
+from context_foundation import search as search_module
 from context_foundation.config import ConfigError, load_config
-from context_foundation.embed import HashEmbedder
+from context_foundation.embed import HashEmbedder, ModelNeedsMemory
 from context_foundation.indexer import build_index, embedding_text, strip_license_header
 from context_foundation.render import (FOOTER, FOOTER_NO_RELATED, HARD_MAX_BYTES, status_agent, status_human, to_agent,
                                       to_human, to_json)
@@ -194,6 +195,23 @@ def test_model_mismatch_falls_back(indexed_workspace, monkeypatch, tmp_path):
     s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
     resp = s.search("buffer pool", mode="semantic")
     assert resp.mode == "keyword" and "not available" in resp.notes[0]
+
+
+def test_a_lack_of_memory_is_not_reported_as_a_missing_model(indexed_workspace, monkeypatch):
+    """モデルはあるのに、PC のメモリが足りずに読めないとき。2 回目からも、同じわけを出す(読み直しはしない)。"""
+    loads: list[int] = []
+
+    def no_room(cfg):
+        loads.append(1)
+        raise ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)")
+    monkeypatch.setattr(search_module, "make_embedder", no_room)
+    s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
+    for _ in range(2):
+        resp = s.search("buffer pool", mode="hybrid")
+        assert resp.mode == "keyword" and resp.passages
+        assert "this PC has too little free memory to load the embedding model (" in resp.notes[0]
+        assert "bad allocation" in resp.notes[0] and "not available" not in resp.notes[0]
+    assert loads == [1]
 
 
 def test_no_index_raises(tmp_path):

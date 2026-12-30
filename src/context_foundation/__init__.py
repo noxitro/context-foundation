@@ -14,8 +14,9 @@ NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
 _os.environ.update(NO_TELEMETRY)
 
 # numpy の行列の計算(OpenBLAS)を 1 スレッドにする。OpenBLAS は、読み込んだだけで、スレッドの数だけ作業用のメモリを
-# 割り当てる(論理 CPU 32 の Windows と numpy 2.5.5 で約 750 MB。1 スレッドなら約 10 MB)。割り当てられないと、Python の
-# 例外にせずにプロセスを終わらせるので、PC のメモリの残りが少ないと、索引づくりがわけを残さずに消えていた。
+# 割り当てる(論理 CPU 32 の Windows と numpy 2.5.5 で約 750 MB。この配布物は 24 スレッドが上限。1 スレッドなら約 10 MB)。
+# 割り当てられないと、Python の例外にせずにプロセスを終わらせるので、PC のメモリの残りが少ないと、索引づくりがわけを
+# 残さずに消えていた。
 # 検索の点は、OpenBLAS を通らない einsum で計算する(search.py)ので、スレッドの数に左右されない。
 # numpy を読み込む前に決めないと効かない。決めるのは「既定」の数で、利用者が OPENBLAS_NUM_THREADS を決めていれば、
 # OpenBLAS がそちらを使う(OMP_NUM_THREADS よりは強いので、ほかの道具のための値には左右されない)

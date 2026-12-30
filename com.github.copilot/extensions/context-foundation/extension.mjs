@@ -27,17 +27,17 @@
 // 1.0.114 で確かめた)か、機能フラグ EXTENSIONS を有効にしたとき(1.0.112・1.0.113 で確かめた)だけ読み込まれる。
 // SDK は、ホストの版で名前が違う(lib.mjs の SDK_NAMES)ので、静的な import にせず、名前を順に試して読む。
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT,
   pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor,
-  autoIndexDir, autoIndexStep, autoStarted, autoStateOf, browserCommand, canOpenCanvas, canvasDeclineText,
+  autoIndexDir, autoIndexStep, autoStarted, browserCommand, canOpenCanvas, canvasDeclineText,
   canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
   searchCanvasDeclaration, searchFailureMessage, searchOpenedText, settingsCanvasDeclaration,
   settingsCanvasDeclineText, searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
-  pythonMissingMessage, noArgsText
+  pythonMissingMessage, noArgsText, readAutoIndex
 } from "./lib.mjs";
 
 const sdk = await loadSdk((name) => import(name));
@@ -98,14 +98,6 @@ function runText(args) {
 }
 
 const cannotStart = (r) => `python を起動できません(PATH に Python 3.11 以上が要ります): ${hideToken(r.error.message)}`;
-
-function readText(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-}
 
 // 利用者に見せる文は say で出す(タイムライン。lib.mjs の makeNotifier)。GitHub Copilot app は session.log の info と
 // warning を表示しない(error だけ出る)ので、アプリで動いているときに、読まれないと先へ進めない文は error で出す
@@ -329,18 +321,7 @@ async function watchAutoIndex() {
         if (started) anchor = Math.min(anchor ?? t0, t0);
       }
     }
-    const file = join(cf, "auto-index.json");
-    const logPath = join(cf, "auto-index.log");
-    let mtime = 0;
-    try {
-      mtime = statSync(file).mtimeMs;
-    } catch {
-      // まだ無い
-    }
-    const r = autoIndexStep(prev, {
-      st: autoStateOf(readText(file)), mtime, now, since: anchor ?? Infinity, alive: pidAlive,
-      log: prev.updating ? readText(logPath) : "", logPath,
-    });
+    const r = autoIndexStep(prev, { ...readAutoIndex(cf), now, since: anchor ?? Infinity, alive: pidAlive });
     for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
     prev = r.state;
     if (r.stop) return;

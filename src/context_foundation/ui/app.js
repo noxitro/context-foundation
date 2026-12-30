@@ -344,6 +344,9 @@
     const flipped = !!prev && !!prev.no_index !== !!st.no_index;
     // この画面から始めた索引づくりが、終わっている
     const mine = !!(S.jobId && st.job && st.job.id === S.jobId && st.job.state !== "running");
+    // 見に行く前に始まって終わったもの(自動の更新は、始まってすぐに消えることがある)
+    const autoEnded = !!prev && !was && !run && endMark(prev.auto_update) !== endMark(st.auto_update);
+    const jobEnded = !!prev && !was && !run && endMark(prev.job) !== endMark(st.job);
     // サーバーが入れ替わった(用意の前の画面 ⇄ 本来の画面)
     const swapped = !!prev && isBare(prev) !== isBare(st);
     if (flipped || swapped) {
@@ -364,6 +367,7 @@
       if (!was && run) announce(t("prog_" + run.kind));
       if (was && !run) finishRun(was, st, replaced);
       else if (!was && !run && mine) finishRun({ kind: "build", here: true }, st, replaced);   // 見に行く前に終わった
+      else if (autoEnded && autoFailed(st.auto_update)) finishRun({ kind: "update" }, st, replaced);
     }
     if (mine) S.jobId = "";
     renderBand();
@@ -376,8 +380,8 @@
     if (S.view === "settings") {
       // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
       if (first || replaced || flipped || swapped || mine || (was && !run) || !S.settings || S.settingsErr) loadSettings();
-      // ボタンを押せるか・止められるかが替わる。意味の検索の状態が替わる
-      else if (!was !== !run || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
+      // ボタンを押せるか・止められるかが替わる。前の回の終わり方が替わる。意味の検索の状態が替わる
+      else if (!was !== !run || autoEnded || jobEnded || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
       else renderSetNow();
     }
     schedulePoll();
@@ -418,6 +422,16 @@
 
   function isUpdating(st) {
     return !!runOf(st);
+  }
+
+  // 自動の更新・索引づくりの、前の回の印(始めた時刻と終わり方)
+  function endMark(x) {
+    return x ? [x.state, x.started, x.result].join(" ") : "";
+  }
+
+  // 自動の更新が、うまく終わらなかったか(途中で消えた・失敗した)
+  function autoFailed(au) {
+    return !!au && au.enabled !== false && (au.state === "stopped" || (au.state === "done" && au.result === "failed"));
   }
 
   // 埋め込みの読み込み中と、索引の書き直し中は、状態を 2 秒おきに読み直す。落ち着いている間は、画面が見えている
@@ -466,7 +480,8 @@
       return;
     }
     if (act.busy || (S.status && (act.index_stamp !== S.status.index_stamp
-      || (act.runtime === false) !== isBare(S.status)))) {
+      || (act.runtime === false) !== isBare(S.status)
+      || endMark(act.auto_update) !== endMark(S.status.auto_update) || endMark(act.job) !== endMark(S.status.job)))) {
       loadStatus(false);
       return;
     }
@@ -496,7 +511,7 @@
       // この画面から始めた索引づくり: 終わり方を、サーバーの記録から
       if (job.result === "ok") {
         text = t("doneBuilt");
-      } else if (job.state === "stopped" && S.sending !== "stop") {     // 途中で消えた(止める操作の途中なら、止めたもの)
+      } else if (job.state === "stopped") {       // 途中で消えた(利用者が止めたものは、state が done)
         kind = "warn";
         text = job.cause === "memory" ? t("doneJobMemory") : t("doneJobDied");
       } else if (job.result === "stopped") {
@@ -885,13 +900,15 @@
         idx.snapshot ? flagLine("warn", "info", t("setSnapshot")) : null,
       ]),
     );
-    // 前の索引づくりがうまく終わらなかったときは、畳まずに出す
+    // 前の索引づくりと自動の更新は、うまく終わらなかったときだけ、畳まずに出す
     const job = S.status ? S.status.job : null;
     const last = lastJobRow();
     const failed = !!(job && last && job.result !== "ok");
     if (last && failed) dl.append(last);
     const auto = ledRow("setAuto", autoNodes(liveAuto()));
     auto.lastChild.id = "set-auto";
+    const autoOpen = autoFailed(liveAuto());
+    if (autoOpen) dl.append(auto);
     s.append(dl, indexActs(d), moreBox("index", "setMore", [
       ledRow("setContents", [
         fill(el("p"), "setContentsLine", {
@@ -900,7 +917,7 @@
           size: el("span", "num", sizeText(idx.bytes)),
         }),
       ]),
-      auto,
+      autoOpen ? null : auto,
       ledRow("setVersion", [para(null, ver)]),
       ledRow("setPlace", [para("led-path", idx.path || "")]),
       ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),

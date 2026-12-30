@@ -1575,6 +1575,40 @@ def test_changing_folders_is_planned_first_and_refuses_while_something_runs(tmp_
         stop(server)
 
 
+def test_a_build_being_stopped_is_not_shown_as_one_that_vanished(corpus_copy, monkeypatch):
+    """止める操作は、プロセスを止めてから、止めたと書く。その間に読んだ画面にも、途中で消えたとは言わない。"""
+    from context_foundation import indexjob
+    from context_foundation.sysinfo import process_start_id
+    server = start_empty(corpus_copy)
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        cf = corpus_copy / ".cf"
+        cf.mkdir(exist_ok=True)
+        (cf / indexjob.LOG_NAME).write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
+        indexjob._write(indexjob.state_path(cf), {"id": "abc", "action": "create", "pid": p.pid, "state": "running",
+                                                  "start_id": process_start_id(p.pid), "started": indexjob._now()})
+        seen: list[dict] = []
+        write = indexjob._write
+
+        def slow(path, data):
+            p.wait()
+            seen.append(api(server, "/api/activity")[1]["job"])
+            write(path, data)
+        monkeypatch.setattr(indexjob, "_write", slow)
+        assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": True})
+        seen.append(api(server, "/api/activity")[1]["job"])
+        assert [(j["state"], j["result"], j.get("cause")) for j in seen] == [("done", "stopped", None)] * 2
+        # 止めたのとは別の、後から始めたものが消えたときは、そう出す
+        write(indexjob.state_path(cf), {"id": "def", "action": "create", "pid": p.pid, "state": "running",
+                                        "start_id": "x", "started": indexjob._now()})
+        job = api(server, "/api/activity")[1]["job"]
+        assert (job["state"], job["cause"]) == ("stopped", "memory")
+    finally:
+        p.kill()
+        p.wait()
+        stop(server)
+
+
 def test_an_index_is_built_from_the_page_and_then_its_folders_changed(corpus_copy):
     server = start_empty(corpus_copy)
     try:

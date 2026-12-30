@@ -648,9 +648,33 @@ def test_the_session_is_made_before_the_tokenizer_is_read(fake_runtime, monkeypa
     monkeypatch.setattr(embed.OnnxEmbedder, "_open_session", no_room)
     with pytest.raises(MemoryError, match="bad allocation"):
         embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
-    with pytest.raises(embed.ModelUnavailable, match="bad allocation"):
+    with pytest.raises(embed.ModelNeedsMemory, match=r"^PC のメモリが足りません\(.*bad allocation"):
         embed.make_embedder(EmbeddingConfig())
     assert read == [1]
+
+
+def test_a_tokenizer_that_would_not_fit_is_not_read(fake_runtime, monkeypatch):
+    """量子化したモデルでは、セッションより tokenizer のほうが多く使う。読む前に、要る分を取れるかを確かめて止まる。"""
+    monkeypatch.setattr(embed, "TOKENIZER_LOAD_FACTOR", 1 << 60)
+    monkeypatch.setattr(embed, "TOKENIZER_LOAD_LIMIT", 1 << 61)          # どの PC でも取れない大きさ
+    monkeypatch.setattr(_FakeTokenizer, "from_file", staticmethod(lambda path: pytest.fail("tokenizer を読んだ")))
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER), _Session(CPU_PROVIDER)]
+    with pytest.raises(MemoryError, match="Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+    with pytest.raises(embed.ModelNeedsMemory, match="Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig())
+
+
+def test_the_room_for_the_tokenizer_has_an_upper_limit(fake_runtime, monkeypatch):
+    """大きな tokenizer.json で、要るより多くを求めて止まらない。"""
+    asked: list[int] = []
+    monkeypatch.setattr(embed.np, "empty", lambda size, dtype: asked.append(size))
+    path = embed.model_files(fake_runtime.spec)[1]
+    for size in (1000, 17_082_730, 25_301_672):                          # 後の 2 つは、既定の候補の 2 つの大きさ
+        with open(path, "wb") as f:
+            f.truncate(size)
+        embed.load_tokenizer(path, 16)
+    assert asked == [17_000, 290_406_410, 288 << 20]
 
 
 def test_waiting_for_memory_is_shown_on_the_cpu_too(fake_runtime, waits):
@@ -679,5 +703,5 @@ def test_a_lack_of_memory_at_the_start_neither_moves_to_the_cpu_nor_gives_up_emb
         embed.make_embedder(EmbeddingConfig(), for_index=True)
 
     fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER, short=1)]    # 検索では、前と同じ(keyword だけで答える)
-    with pytest.raises(embed.ModelUnavailable, match="MemoryError: Unable to allocate"):
+    with pytest.raises(embed.ModelNeedsMemory, match="MemoryError: Unable to allocate"):
         embed.make_embedder(EmbeddingConfig())

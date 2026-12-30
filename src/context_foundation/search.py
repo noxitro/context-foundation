@@ -16,7 +16,7 @@ import numpy as np
 
 from . import command_hint
 from .config import MODES, Config, ConfigError, EmbeddingConfig, SearchConfig
-from .embed import Embedder, ModelUnavailable, make_embedder
+from .embed import Embedder, ModelNeedsMemory, ModelUnavailable, make_embedder
 from .glossary import Glossary, GlossaryError, resolve_workspace_file
 from .indexer import query_signature, signature_diff
 from .ingest import DOCUMENT_EXT, IngestStats, _long_path, iter_source_files
@@ -193,7 +193,7 @@ class Searcher:
         self.search_cfg = search_cfg or SearchConfig()
         self.embedding_cfg = embedding_cfg or EmbeddingConfig()
         self._embedder = embedder
-        self._embedder_error: str | None = None
+        self._embedder_error: tuple[type[ModelUnavailable], str] | None = None     # 前に読めなかったわけ
         self._sig: tuple | None = None           # 読み込んだ索引ファイルの (更新日時, 大きさ)
         self._meta: dict = {}
         self._documents: dict[str, tuple[int, int]] | None = None     # source の id → (文書の passage の数, 全体の数)
@@ -265,11 +265,12 @@ class Searcher:
     def _get_embedder(self) -> Embedder:
         if self._embedder is None:
             if self._embedder_error:
-                raise ModelUnavailable(self._embedder_error)
+                kind, why = self._embedder_error
+                raise kind(why)
             try:
                 self._embedder = make_embedder(self.embedding_cfg)
             except ModelUnavailable as e:
-                self._embedder_error = str(e)
+                self._embedder_error = type(e), str(e)
                 raise
         return self._embedder
 
@@ -439,7 +440,9 @@ class Searcher:
                         qvec = emb.embed_query(q)
                         timings["embed_ms"] = round((time.perf_counter() - t) * 1000, 1)
                 except ModelUnavailable as e:
-                    reason = "the embedding model is not available locally (" + str(e).splitlines()[0] + ")"
+                    what = ("this PC has too little free memory to load the embedding model"
+                            if isinstance(e, ModelNeedsMemory) else "the embedding model is not available locally")
+                    reason = f"{what} ({str(e).splitlines()[0]})"
             if reason:
                 effective = "keyword"
                 notes.append(f"mode {requested} is unavailable: {reason}. Fell back to keyword.")

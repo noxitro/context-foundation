@@ -195,7 +195,9 @@ lists, in one column, the index (status, when it was built, file and
 passage counts), the folders that are searched, the embedding model
 (whether it is usable, which model, what computes the index) and the setup
 on this PC. Details such as the last automatic update, where things are
-kept and versions open under each section's "詳しく" (Details). In the
+kept and versions open under each section's "詳しく" (Details); an
+automatic update that failed or stopped partway is shown without opening
+them. In the
 GitHub Copilot app the canvas "コード検索の設定" opens the same view. While the index is
 being rewritten (the automatic update at session start, or a build started
 from the page), both views show a progress bar under the header: what

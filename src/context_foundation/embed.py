@@ -28,6 +28,10 @@ class ModelUnavailable(Exception):
     """モデルが手元に無い・読めない。文面は利用者に見せる。"""
 
 
+class ModelNeedsMemory(ModelUnavailable):
+    """モデルは手元にあるが、PC のメモリが足りずに読めない。"""
+
+
 class EmbedRunError(RuntimeError):
     """埋め込みの計算(モデルの実行)が誤りになった。文面は、わけを 1 行にしたもの(利用者に見せる)。"""
 
@@ -589,6 +593,9 @@ def check_model(spec: ModelSpec) -> tuple[int, list[str]]:
     except ModelUnavailable:
         raise
     except Exception as e:
+        if as_memory_error(e, CPU_PROVIDER) is not None:         # ファイルのせいにしない(取り直しても直らない)
+            raise ModelNeedsMemory(f"PC のメモリが足りず、モデルを確かめられませんでした({_why(e)})。"
+                                   "ほかのプログラムを閉じてから、もう一度試してください") from None
         raise ModelUnavailable(f"モデルを読み込めませんでした({_why(e)})。ファイルが壊れているか、"
                                "ONNX の形ではないようです") from None
     if spec.dim and dim != spec.dim:     # 索引のベクトルの長さが合わなくなるので、--yes でも覚えない
@@ -653,6 +660,11 @@ def gpu_provider() -> str | None:
     return next((p for p in GPU_PROVIDERS if p in available), None)
 
 
+# tokenizer.json を読むのに要るメモリの見積もり(ファイルの大きさの倍数と、上限)。既定の候補の 2 つで測った
+# (docs/design.md の「メモリが足りないとき」)
+TOKENIZER_LOAD_FACTOR, TOKENIZER_LOAD_LIMIT = 17, 288 << 20
+
+
 def load_tokenizer(path: Path, max_length: int):
     """tokenizer.json を読み、max_length トークンで切って、埋め草を足さない形で返す。返すものは、encode・
     encode_batch・token_to_id を持つ。
@@ -662,6 +674,9 @@ def load_tokenizer(path: Path, max_length: int):
     0.x(上限より前に用意した仮想環境や、依存を下限にした CI)では、前と同じ形で使う"""
     import tokenizers
 
+    # tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。読むのに要る分を先に 1 度だけ
+    # 確保して(すぐ放す)、足りなければ、ここで MemoryError にする
+    np.empty(min(TOKENIZER_LOAD_FACTOR * path.stat().st_size, TOKENIZER_LOAD_LIMIT), np.uint8)
     tok = tokenizers.Tokenizer.from_file(str(path))
     if hasattr(tok, "compile"):          # 1.0 から
         tok.truncation = tokenizers.Truncation(max_length=max_length)
@@ -690,8 +705,8 @@ class OnnxEmbedder(Embedder):
         self._gpu_full = False             # 待っても GPU で割り当てられないので、GPU の誤りとして扱う(_embed が決める)
         self.session = self._open_session(provider)
         self.provider = provider
-        # tokenizer は、セッションの後に読む。tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。
-        # セッションのほうが多く使い、足りなければ例外になるので、先に作れば、わけを知らせて止まれる
+        # tokenizer は、セッションの後に読む。既定のモデルでは、セッションを作る間がいちばん多くメモリを使い、足りなければ
+        # 例外になる。先に作れば、足りないときに、わけを知らせて止まれる(tokenizers は、例外にせずに終わる。load_tokenizer)
         tok = load_tokenizer(tok_path, spec.max_tokens)
         self.pad_id = next((tok.token_to_id(t) for t in ("<pad>", "[PAD]", "<|pad|>") if tok.token_to_id(t) is not None), 0)
         self.tok = tok
@@ -982,8 +997,10 @@ def make_embedder(cfg: EmbeddingConfig, for_index: bool = False, log=None) -> Em
     except ModelUnavailable:
         raise
     except Exception as e:   # onnxruntime が入っていない・モデルが壊れている など
-        short = as_memory_error(e, CPU_PROVIDER) if for_index else None
-        if short is not None:
+        short = as_memory_error(e, CPU_PROVIDER)
+        if short is not None and for_index:
             raise MemoryError(str(short)) from e
-        raise ModelUnavailable("埋め込みモデルを読み込めません("
-                               + (str(e) if isinstance(e, EmbedRunError) else f"{type(e).__name__}: {e}") + ")") from e
+        why = str(e) if isinstance(e, EmbedRunError) else f"{type(e).__name__}: {e}"
+        if short is not None:
+            raise ModelNeedsMemory(f"PC のメモリが足りません({why})") from e
+        raise ModelUnavailable(f"埋め込みモデルを読み込めません({why})") from e

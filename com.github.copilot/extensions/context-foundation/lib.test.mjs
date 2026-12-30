@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, escapeMarkdown, findConfig, fullPath, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
-  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder, stablePathKey,
+  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, readAutoIndex, repairCommand, sessionFolder,
+  stablePathKey,
   SDK_NAMES, workspaceOf,
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, parseReady,
@@ -876,9 +877,60 @@ test("autoIndexStep: 止まった・手動の索引づくりと重なった・�
   assert.equal(gone.stop, true);
   // メモリが足りずにプロセスごと終わったときは、ログの終わりから、そう出す
   for (const line of ["OpenBLAS error: Memory allocation still failed after 10 retries, giving up.",
-    "memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable"]) {
+    "memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable",
+    "terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc"]) {
     const r = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false, log: `x\n${line}\n` });
     assert.match(r.notes[0].text, /索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました/);
+  }
+});
+
+test("autoIndexStep: 書き直しを始める前に消えた更新も、わけを添えて出す", () => {
+  // numpy を読むところで消えると、phase(書き直しの印)を書く前なので、走っていたことだけが残る
+  const cf = mkdtempSync(join(tmpdir(), "cf-auto-"));
+  try {
+    const put = (st, log) => {
+      writeFileSync(join(cf, "auto-index.json"), JSON.stringify(st));
+      writeFileSync(join(cf, "auto-index.log"), log);
+    };
+    const look = (prev, over) => step(prev, { ...readAutoIndex(cf), ...over });
+    const at = (ms) => new Date(ms).toISOString();
+    const gaveUp = "[10:00:00] 自動の差分更新を始めます: x\nOpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n";
+    const why = "context-foundation: 索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました(前の索引のままです)。" +
+      `次のセッションの始めに、もう一度確かめます。ログ: ${join(cf, "auto-index.log")}`;
+    put({ state: "running", pid: 5, started: at(T - 1000) }, gaveUp);
+    // 走っているところを見てから消えた
+    const seen = look({}, {});
+    assert.deepEqual([seen.notes, seen.stop], [[], false]);
+    assert.deepEqual(texts(look(seen.state, { alive: () => false })), [[why, "warning"]]);
+    // 見回りの前に消えた。待ちの起点(この例では 4 秒前)より後に始まっているので、このセッションのもの
+    const gone = look({}, { alive: () => false });
+    assert.deepEqual([texts(gone), gone.stop], [[[why, "warning"]], true]);
+    // 前のセッションの更新が消えた跡は、出さない。hook がまだ動いていない(起点が無い)間も、出さない
+    assert.deepEqual(look({}, { alive: () => false, since: Infinity }).notes, []);
+    put({ state: "running", pid: 5, started: at(T - 4000 - AUTO_FRESH_MS - 1) }, gaveUp);
+    const old = look({}, { alive: () => false });
+    assert.deepEqual([old.notes, old.stop], [[], false]);
+  } finally {
+    rmSync(cf, { recursive: true, force: true });
+  }
+});
+
+test("readAutoIndex: ログは、走っていると書いてある間だけ読む。まだ無い・書きかけなら st は null", () => {
+  const cf = mkdtempSync(join(tmpdir(), "cf-auto-"));
+  try {
+    const logPath = join(cf, "auto-index.log");
+    assert.deepEqual(readAutoIndex(cf), { st: null, mtime: 0, log: "", logPath });
+    writeFileSync(logPath, "x\n");
+    writeFileSync(join(cf, "auto-index.json"), '{"state":"done"}');
+    const done = readAutoIndex(cf);
+    assert.deepEqual([done.st, done.log], [{ state: "done" }, ""]);
+    assert.ok(done.mtime > 0);
+    writeFileSync(join(cf, "auto-index.json"), '{"state":"running","pid":5}');
+    assert.equal(readAutoIndex(cf).log, "x\n");
+    writeFileSync(join(cf, "auto-index.json"), '{"state":');
+    assert.deepEqual([readAutoIndex(cf).st, readAutoIndex(cf).log], [null, ""]);
+  } finally {
+    rmSync(cf, { recursive: true, force: true });
   }
 });
 
