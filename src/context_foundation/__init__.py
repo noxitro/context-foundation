@@ -20,7 +20,7 @@ if _os.name == "nt":
     import msvcrt as _msvcrt
     _msvcrt.SetErrorMode(_msvcrt.SetErrorMode(_msvcrt.SEM_NOGPFAULTERRORBOX) | _msvcrt.SEM_NOGPFAULTERRORBOX)
 
-__version__ = "0.8.18"
+__version__ = "0.8.19"
 
 # 索引の形式の版。検索で読む表の形や語の分け方を変えたら上げる(古い索引は作り直しを求める)。
 # 索引づくりのときだけ読む表(file_chunking: 分割の使い回しの控え)を足すだけなら上げない。その表の無い
