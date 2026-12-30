@@ -115,6 +115,22 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     assert not (REPO / "skills").exists()
 
 
+def run_node(*args):
+    """node を流す。終わらなければ、止めて、もう一度だけ流す: node には、まれに、プロセスの終わりで固まって終わらない
+    不具合がある(nodejs/node#54918)。ふだんは 1 秒ほどで終わるものが、Windows の CI で 2 回、時間切れになった
+    (構文を見るだけの --check でも、60 秒で終わらなかった)。"""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node が無い")
+    for last in (False, True):
+        try:
+            return subprocess.run([node, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  timeout=60)
+        except subprocess.TimeoutExpired:
+            if last:
+                raise
+
+
 def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests():
     # 検索の画面を開くスラッシュコマンド /context-find(モデルを呼ばない拡張)。Agent Plugins 1.0 では
     # com.github.copilot/extensions/ の下に置くと読まれる(cxxref で確かめた形)
@@ -170,14 +186,10 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     plugin = json.loads((REPO / "plugin.json").read_text(encoding="utf-8"))
     assert "/context-find" in plugin["description"]
     assert "/context-index" not in plugin["description"]
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node が無い")
-    r = subprocess.run([node, "--check", str(folder / "extension.mjs")], capture_output=True, text=True, timeout=60)
+    r = run_node("--check", str(folder / "extension.mjs"))
     assert r.returncode == 0, r.stderr
     # SDK に依らない部分(プラグインの場所・作業フォルダ・進み具合・失敗の文)の単体テスト
-    r = subprocess.run([node, "--test", str(folder / "lib.test.mjs")], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=120)
+    r = run_node("--test", str(folder / "lib.test.mjs"))
     assert r.returncode == 0, r.stdout + r.stderr
 
 

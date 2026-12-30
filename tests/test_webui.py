@@ -219,11 +219,18 @@ def test_status_reports_the_index_and_what_can_be_used(ui, indexed_workspace):
     assert "auto_update" in st and "auto_update_text" in st
 
 
+def wait_counted(state):
+    """索引の古さを裏で数え終えるまで待つ。数えている間は索引を開いているので、テストが索引の名前を変えたり
+    消したりすると、Windows では断られる(WinError 32。製品の索引づくりは、置き換えられるまでくり返す)。"""
+    if state.fresh_thread is not None:
+        state.fresh_thread.join(60)
+        assert not state.fresh_thread.is_alive()
+
+
 def _fresh_now(state, busy=False):
     """数え終えるまで待って、索引の古さを返す。"""
     first = state.freshness(busy)
-    if state.fresh_thread is not None:
-        state.fresh_thread.join(60)
+    wait_counted(state)
     return first, state.freshness(busy)
 
 
@@ -971,6 +978,7 @@ def test_a_broken_index_is_503_with_json_and_a_vanished_one_goes_back_to_no_inde
         assert not _mentions_path(r, tmp_path), r
         # 索引のファイルが消えた(消した・名前を変えた)ら、索引がまだ無い形に戻る(0.8.1 から。0.8.0 までは 503 の
         # ままで、画面からは直せなかった)。検索は、索引がまだ無いときの断り方になる
+        wait_counted(ui.state)
         os.replace(cfg.index_path, cfg.index_path.with_name("moved.db"))
         status, r = api(ui, "/api/status")
         assert status == 200 and r["no_index"] is True and r["config"] is None
@@ -1410,6 +1418,15 @@ def wait_idle(ui, seconds=120):
     raise AssertionError("索引づくりが終わりません")
 
 
+def wait_built(ui):
+    """索引づくりが終わるまで待ち、できたことを確かめて、その様子を返す。できていなければ、ログの終わりも出す
+    (プロセスが途中で消えると、様子は「止まった」だけで、わけはログにしか残らない)。"""
+    from context_foundation import indexjob
+    job = wait_idle(ui)["job"]
+    assert job["result"] == "ok", (job, indexjob._log_tail(ui.state.cf_dir / indexjob.LOG_NAME))
+    return job
+
+
 def test_the_server_can_be_restarted_on_the_same_port_right_after_a_request(tmp_path):
     """用意のあとの起こし直し: 前のサーバーが応えた直後でも、同じ番号で待ち受けられる。
 
@@ -1565,8 +1582,8 @@ def test_an_index_is_built_from_the_page_and_then_its_folders_changed(corpus_cop
         assert status == 400 and body["error"]["code"] == "bad_folder"
         status, body = post_json(server, "/api/index", {"action": "create", "folders": ["app", "engine"]})
         assert status == 200 and body["started"] is True and body["job"]["action"] == "create"
-        act = wait_idle(server)
-        assert act["job"]["state"] == "done" and act["job"]["result"] == "ok" and act["job"]["code"] == 0, act["job"]
+        job = wait_built(server)
+        assert job["state"] == "done" and job["code"] == 0, job
         # できた索引を、そのまま使い始める(開き直さなくてよい)
         st = api(server, "/api/status")[1]
         assert st["no_index"] is False and [s["id"] for s in st["index"]["sources"]] == ["app", "engine"]
@@ -1580,8 +1597,7 @@ def test_an_index_is_built_from_the_page_and_then_its_folders_changed(corpus_cop
         status, body = post_json(server, "/api/index", {"action": "folders", "folders": ["app", "docs"]})
         assert status == 200 and body["started"] is True
         assert [s["id"] for s in body["plan"]["remove"]] == ["engine"] and body["plan"]["add"] == [{"id": "docs", "root": "docs"}]
-        act = wait_idle(server)
-        assert act["job"]["result"] == "ok", act["job"]
+        wait_built(server)
         d = api(server, "/api/settings")[1]
         assert [s["id"] for s in d["sources"]] == ["app", "docs"]
         assert [(i["path"], i["checked"]) for i in d["folders"]["items"]] == [("app", True), ("docs", True), ("engine", False)]
@@ -1589,7 +1605,7 @@ def test_an_index_is_built_from_the_page_and_then_its_folders_changed(corpus_cop
         for action in ("update", "rebuild"):
             status, body = post_json(server, "/api/index", {"action": action})
             assert status == 200 and body["started"] is True, action
-            assert wait_idle(server)["job"]["result"] == "ok"
+            wait_built(server)
     finally:
         stop(server)
 
@@ -1824,6 +1840,7 @@ def test_an_index_that_holds_its_own_settings_and_cannot_be_read_is_not_sent_to_
     assert e.value.status == 409 and e.value.code == "index_unreadable" and started == []
     assert "index.db" in e.value.message
     # 名前を変えると、索引がまだ無い形に戻る(サーバーは、そのまま)
+    wait_counted(state)
     index.rename(index.with_name("index.db.broken"))
     st = state.status()
     assert st["no_index"] is True and st["config"] is None
@@ -1858,6 +1875,7 @@ def test_a_missing_index_under_a_settings_file_stays_rebuildable(tmp_path, monke
     # CF_CONFIG で設定を指しているときは、索引のファイルが消えても、索引がまだ無い形に戻らない(画面から作る
     # コマンドは --workspace で、CF_CONFIG と同時には使えない)
     aside = Path(cfg.index_path).with_name("aside.db")
+    wait_counted(state)                         # start_index も、数えるスレッドを始める
     os.replace(cfg.index_path, aside)
     monkeypatch.setenv("CF_CONFIG", str(config))
     assert state.release() is False and state.cfg is not None
