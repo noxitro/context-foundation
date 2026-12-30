@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-# numpy の行列の計算(OpenBLAS)は、読み込んだだけで、スレッドの数だけ作業用のメモリを割り当てる(32 スレッドの PC では、
-# 1 つのプロセスが 793 MB。1 スレッドなら 18 MB)。テストは子のプロセスをいくつも起こすので、PC のメモリの残りが少ないと、
-# 割り当てられずに途中で消えていた。テストの索引は小さいので、1 スレッドで足りる(numpy を読み込む前に決める。子にも渡る)
-os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+# numpy の行列の計算(OpenBLAS)は、読み込んだだけで、スレッドの数だけ作業用のメモリを割り当てる(32 スレッドの PC で
+# 約 750 MB)。製品のパッケージは 1 スレッドに決めているが(NUMPY_THREADS)、テストのファイルが先に numpy を読み込むと
+# 間に合わないので、ここでも同じ変数で決める
+os.environ.setdefault("OPENBLAS_DEFAULT_NUM_THREADS", "1")
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -133,12 +134,37 @@ def _settled(raw: dict, read) -> tuple[dict, bool]:
     return raw, True
 
 
+# 部品が、メモリを割り当てられずにプロセスごと終わるときに書く行(OpenBLAS・Rust の部品・C++ の部品)と、Python の
+# MemoryError。OpenBLAS は、いくつものスレッドが同時に同じ行を書く(行がつながることも、最後の行が途中で切れることも
+# ある)ので、行の途中でも見つける。ほかは行の頭だけを見る(ファイルの名前や、注意の行に入った MemoryError を拾わない)
+_OUT_OF_MEMORY = re.compile(r"OpenBLAS error: Memory allocation|^(?:memory allocation of \d+ bytes failed"
+                            r"|terminate called after throwing an instance of 'std::bad_alloc'"
+                            r"|[\w.]*MemoryError(?::|\s*$))", re.MULTILINE)
+CAUSE_TAIL_BYTES = 4096
+
+
+def death_cause(log: Path, since: float | None) -> str | None:
+    """終わり方を書かずにプロセスが消えたわけを、ログの終わりから読む。メモリが足りなかったなら "memory"、分からなければ
+    None。since(仕事が始まった時刻の秒)より前に書かれたままのログは、前の回のものなので使わない。autoindex.py も使う。"""
+    try:
+        if since is None or os.stat(log).st_mtime < since - 1:
+            return None
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - CAUSE_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    return "memory" if _OUT_OF_MEMORY.search(tail) else None
+
+
 def read_job(cf_dir: Path) -> dict | None:
     """画面から始めた索引づくりの様子。まだ一度も始めていなければ None。例外は出さない。
 
     {id, state: "running" | "done" | "stopped", action, pid, started, finished?, seconds?,
-     result?: "ok" | "failed" | "stopped", code?, message?, progress?}
-    running なのにプロセスがいなければ、stopped(結果も stopped)にして返す。"""
+     result?: "ok" | "failed" | "stopped", code?, message?, cause?: "memory", progress?}
+    running なのにプロセスがいなければ、state も result も stopped にして返す(途中で消えた。わけが分かれば cause を
+    付ける)。利用者が止めたもの(stop)は、state が done で result が stopped。"""
     try:
         raw = _read_raw(Path(cf_dir))
         if raw is None or raw.get("state") not in ("running", "done"):
@@ -147,10 +173,13 @@ def read_job(cf_dir: Path) -> dict | None:
         out = {k: raw[k] for k in ("id", "state", "action", "pid", "started", "finished", "seconds", "result", "code",
                                    "message") if raw.get(k) is not None}
         if out["state"] == "running":
+            from .autoindex import _epoch, read_progress
             if stopped:
                 out["state"], out["result"] = "stopped", "stopped"
+                cause = death_cause(Path(cf_dir) / LOG_NAME, _epoch(out.get("started")))
+                if cause:
+                    out["cause"] = cause
             else:
-                from .autoindex import _epoch, read_progress
                 progress = read_progress(Path(cf_dir) / LOG_NAME, _epoch(out.get("started")))
                 if progress:
                     out["progress"] = progress

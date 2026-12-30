@@ -335,6 +335,12 @@ python -I "<プラグインのフォルダ>\ctxf.py" where
   3 回まで自分でする(ログに「注意: メモリが足りないので」の行が出る)。
   0.8.18 までは、Python の誤り(`MemoryError: Unable to allocate …`)が
   そのまま出て、終了コード 1 で止まった。することは同じ
+- 索引づくりが、わけを出さずに途中で消える(`OpenBLAS error: Memory
+  allocation still failed …` の行だけが残る): numpy が読み込みだけで取る
+  メモリ(論理 CPU が 32 の PC で約 750 MB)が足りない。0.8.21 で約 10 MB に
+  減らしたので、更新する。環境変数 `OPENBLAS_NUM_THREADS` を自分で決めている
+  PC では、外すか `1` にする。0.8.21 からは、途中で消えたときに、画面と
+  `status` に、わけとログの場所が出る
 - 用意(setup)が pip で失敗する: 長いパス(`CF_HOME` を短いフォルダに)、
   プロキシ(`HTTPS_PROXY`)
 

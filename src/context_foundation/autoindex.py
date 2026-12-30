@@ -367,7 +367,8 @@ def _write_state(cfg: Config, state: dict) -> None:
 
 def read_state(cfg: Config) -> dict | None:
     """status に出す、自動の更新の様子。設定で切ってあれば enabled が偽。一度も走っていなければ None
-    (切ってあるときを除く)。走っている途中で止められたものは state を stopped にする。例外は出さない
+    (切ってあるときを除く)。走っている途中で消えたものは state を stopped にし、わけが分かれば cause を付ける
+    ("memory": メモリが足りなかった。indexjob.death_cause)。例外は出さない
     (status を止めない)。"""
     try:
         return _read_state(cfg)
@@ -376,7 +377,7 @@ def read_state(cfg: Config) -> dict | None:
 
 
 def _read_state(cfg: Config) -> dict | None:
-    from .indexjob import _read
+    from .indexjob import _read, death_cause
     from .sysinfo import pid_alive
 
     enabled = bool(cfg.index.auto_update)
@@ -400,6 +401,9 @@ def _read_state(cfg: Config) -> dict | None:
         pid = out.get("pid")
         if not isinstance(pid, int) or pid_alive(pid) is False:
             out["state"] = "stopped"
+            cause = death_cause(cfg.cf_dir / LOG_NAME, _epoch(out.get("started")))
+            if cause:
+                out["cause"] = cause
         else:
             progress = read_progress(cfg.cf_dir / LOG_NAME, _epoch(out.get("started")))
             if progress:

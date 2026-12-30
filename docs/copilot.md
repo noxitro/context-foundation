@@ -509,7 +509,10 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --workspace "<作業�
   木ごと止めても、索引ができあがることを確かめました【実測。Windows】
 - 様子は `.cf/context-index.json`(始めた時刻・pid・終わり方)、出力は
   `.cf/context-index.log` に書きます。画面は、これを読んで、進み具合の
-  欄と「前回の索引づくり」の行に出します
+  欄と「前回の索引づくり」の行に出します。止めたものと、途中で消えたもの
+  (メモリ不足、PC の再起動、強制終了など)は、別の文にします。メモリが
+  足りずに消えたときは、ログの終わりから分かるので、そう出します(0.8.21
+  から)
 - 索引がまだ無い作業フォルダでは、拡張はサーバーを
   `ctxf.py ui --workspace <作業フォルダ>` で起こします(`/context-find` と
   2 つの canvas のどれからでも)。ページは「索引を作る」の面から始まり、
@@ -716,8 +719,9 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --config "<作業フ�
 "<取得したフォルダ>\ctxf.py" --run index --config "<作業フォルダ>" --quiet`
 です。
 
-終了コードは、0 が成功、1 が索引を置き換えられなかった(上のとおり)、2 が
-設定の誤り・source のルートが無い・入るファイルが無い・別の索引作成が実行中・
+終了コードは、0 が成功、1 が索引を置き換えられなかった(上のとおり)か、
+メモリが足りずにプログラムごと終わった(`OpenBLAS error: Memory allocation`
+の行が出る)、2 が設定の誤り・source のルートが無い・入るファイルが無い・別の索引作成が実行中・
 保存用索引の保護・モデルを読めない(埋め込みのある索引を keyword だけで
 置き換えないため)・モデルを取得できなかった(`--download`)、3 が
 `.cf` が見つからない(`--config` を
@@ -950,7 +954,7 @@ MCP の形で気を付けること:
   1.0.114 は、知らせを受けると、次にモデルを呼ぶときに一覧を取り直す。
   そのため、セッションの途中で索引を作ると(検索の画面や `ctxf index`)、
   次の依頼から検索の道具が出る【実測。0.7 までの `/context-index` で】。プロセス(サーバーは約 60 MB)は、索引の
-  無い作業フォルダでも起動したまま。重いもの(numpy・onnxruntime・モデル)は、
+  無い作業フォルダでも起動したまま。重いもの(onnxruntime・モデル)は、
   検索を呼ばれるまで読まない
 - 8,192 バイトを超える質問は、誤りとして断る
 - `status` の道具は、source ごとに、どのフォルダかを出す(`sources: engine
@@ -1179,6 +1183,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" where
 | `index` が終了コード 1 で止まる | 文面の `index.db.new` | 索引を開いているセッションを閉じてから、もう一度 `index` |
 | `index` が終了コード 5 で止まる(「埋め込みの計算が途中で止まりました」) | 文面の括弧の中(誤りのわけ) | もう一度 `index`(計算した分は残っていて、続きから計算する)。GPU で続けて止まるなら、設定の `[embedding]` に `device = "cpu"` と書いて CPU で計算する |
 | `index` が終了コード 5 で止まる(「メモリが足りないので、索引づくりを止めました」) | タスク マネージャーの「パフォーマンス」→「メモリ」の「コミット済み」(左の数字が右の上限に近い) | ほかのプログラムを閉じてから、もう一度 `index`(計算した分は残っていて、続きから計算する) |
+| `OpenBLAS error: Memory allocation still failed …` と出て止まる。画面に「PC のメモリが足りず、…途中で止まりました」と出る | 環境変数 `OPENBLAS_NUM_THREADS`。同じ「コミット済み」 | 0.8.20 までは、更新する(numpy が読み込みだけで取るメモリを、0.8.21 で減らした)。`OPENBLAS_NUM_THREADS` を自分で決めているなら、外すか `1` にする。ほかのプログラムを閉じてから、もう一度 `index` |
 | 日本語が文字化けする(シェルの `ctxf.py search`) | PowerShell の出力の文字コード | `[Console]::OutputEncoding = [Text.Encoding]::UTF8` を 1 回動かす |
 
 `status`(`--format human` で人が読む形)は、索引の作成日時、source ごとの
@@ -1814,7 +1819,7 @@ Haiku 5.5、合成のコーパス、毎回空の設定フォルダ)。
   "name": "context-foundation",
   "source": { "source": "github", "repo": "noxitro/context-foundation" },
   "description": "Find code and design docs by meaning and keywords, locally.",
-  "version": "0.8.20"
+  "version": "0.8.21"
 }
 ```
 

@@ -288,6 +288,7 @@ def main() -> int:
     (args.out / "logs").mkdir(exist_ok=True)
     write_run(args, cfg, hints, serena)
 
+    env = {k: v for k, v in os.environ.items() if k not in ar.NUMPY_THREADS}   # この道具のための値は、比べる相手に渡さない
     for case in cases:
         for trial in range(1, args.trials + 1):
             if (args.run_id, case["case_id"], args.method, trial) in done:
@@ -296,7 +297,7 @@ def main() -> int:
             t0 = time.time()
             status = "completed"
             try:
-                p = subprocess.run(cmd, cwd=str(cfg.workspace), input=ar.build_prompt(case["question"], roots),
+                p = subprocess.run(cmd, cwd=str(cfg.workspace), input=ar.build_prompt(case["question"], roots), env=env,
                                    capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=args.time_limit)
                 raw = p.stdout

@@ -6,15 +6,21 @@ Playwright が無い環境では、集めない(tests/conftest.py)。Chromium �
 """
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
 
 import pytest
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
+from context_foundation import autoindex, indexjob
 from context_foundation.config import find_config, load_config
+from context_foundation.sysinfo import process_start_id
 
+from test_auto_index import dead_pid
 from test_webui import start, start_empty, stop
 
 pytestmark = pytest.mark.e2e
@@ -237,6 +243,53 @@ def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll
     expect(page.locator("#setv")).to_be_visible()
     overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
     assert overflow <= 0
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("locale, log, by_user, toast, row", [
+    ("ja-JP", "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n", False,
+     "PC のメモリが足りず、索引づくりが途中で止まりました", ["に始めて、途中で止まりました", "PC のメモリが足りず", ".cf/context-index.log"]),
+    ("ja-JP", "", False, "索引づくりが途中で止まりました", ["に始めて、途中で止まりました", "わけの記録はありません", ".cf/context-index.log"]),
+    ("ja-JP", "", True, "索引づくりを止めました", ["に止めました"]),
+    ("en-US", "memory allocation of 340 bytes failed\n", False,
+     "This PC ran out of memory", ["then stopped partway", "This PC ran out of memory", ".cf/context-index.log"]),
+])
+def test_a_build_that_vanished_is_told_apart_from_one_the_user_stopped(open_page, server, locale, log, by_user, toast, row):
+    cf = server.state.cf_dir
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        (cf / indexjob.LOG_NAME).write_text(log, encoding="utf-8")
+        indexjob._write(indexjob.state_path(cf), {"id": "j", "action": "update", "pid": p.pid, "state": "running",
+                                                  "start_id": process_start_id(p.pid), "started": indexjob._now()})
+        page = open_page(server, locale=locale)
+        page.locator(".to-settings").click()
+        button = page.locator('#setv [data-act="idx-stop"]')
+        expect(button).to_be_enabled()
+        if by_user:
+            button.click()
+        else:
+            p.kill()
+        expect(page.locator("#prog-what")).to_contain_text(toast, timeout=15000)
+        for part in row:
+            expect(page.locator("#setv")).to_contain_text(part)
+        text = page.locator("#setv").text_content()
+        assert ("途中で止まりました" in text or "partway" in text) is not by_user
+        assert page.errors == []
+    finally:
+        p.kill()
+        p.wait()
+
+
+def test_an_automatic_update_that_vanished_says_why_in_settings(open_page, server):
+    cf = server.state.cf_dir
+    (cf / autoindex.LOG_NAME).write_text("OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n",
+                                         encoding="utf-8")
+    (cf / autoindex.STATE_NAME).write_text(json.dumps({"state": "running", "pid": dead_pid(), "started": autoindex._now()}),
+                                           encoding="utf-8")
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    for part in ("途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log"):
+        expect(page.locator("#setv")).to_contain_text(part)
     assert page.errors == []
 
 

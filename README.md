@@ -214,10 +214,12 @@ has buttons for it. "更新する" (Update) rereads only the files that changed,
 "すべて作り直す" (Rebuild everything) asks once before it starts, and
 "フォルダを変える" (Change folders) lets you tick the folders, review what
 will be added and removed, and then update. A build started here can be
-stopped with "止める" (Stop); the previous index stays usable. The page also
-opens in a workspace that has no index yet and starts on "索引を作る" (Build
-the index) with the top-level folders ticked. The build runs in its own
-process, so it continues if you close the page or quit Copilot. If the page
+stopped with "止める" (Stop); the previous index stays usable. If a build
+ends partway on its own, for example because the PC ran out of memory, the
+settings view says so and names the log file. The page also opens in a
+workspace that has no index yet and starts on "索引を作る" (Build the index)
+with the top-level folders ticked. The build runs in its own process, so it
+continues if you close the page or quit Copilot. If the page
 says it cannot read the index, delete or rename the index file (`index.db`
 in the `.cf` folder): the page goes back to "索引を作る" within a few
 seconds and you can build it again from there (since 0.8.1).

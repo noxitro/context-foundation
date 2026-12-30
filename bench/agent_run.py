@@ -45,6 +45,7 @@ BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
 sys.path.insert(0, str(REPO / "src"))
 
+from context_foundation import NUMPY_THREADS  # noqa: E402
 from context_foundation.config import find_config, load_config  # noqa: E402
 from context_foundation.evalkit.data import load_cases, read_jsonl  # noqa: E402
 from context_foundation.sysinfo import host_info  # noqa: E402
@@ -403,7 +404,7 @@ def run_one(args, exe: str, case: dict, trial: int, mapper: Mapper, roots: list[
     env = dict(os.environ, COPILOT_HOME=str(home), **extra_env)
     for v in ("COPILOT_PROVIDER_TYPE", "COPILOT_PROVIDER_BASE_URL", "COPILOT_PROVIDER_API_KEY",
               "COPILOT_PROVIDER_API_KEY_COMMAND", "COPILOT_MODEL", "COPILOT_ALLOW_ALL", "CF_CONFIG",
-              "COPILOT_CUSTOM_INSTRUCTIONS_DIRS"):
+              "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", *NUMPY_THREADS):   # 最後のものは、この道具のための値(比べる相手に渡さない)
         env.pop(v, None)
     if args.provider == "copilot":
         env.pop("COPILOT_PROVIDERS_CONFIG", None)

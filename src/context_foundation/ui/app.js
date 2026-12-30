@@ -496,7 +496,10 @@
       // この画面から始めた索引づくり: 終わり方を、サーバーの記録から
       if (job.result === "ok") {
         text = t("doneBuilt");
-      } else if (job.result === "stopped" || job.state === "stopped") {
+      } else if (job.state === "stopped" && S.sending !== "stop") {     // 途中で消えた(止める操作の途中なら、止めたもの)
+        kind = "warn";
+        text = job.cause === "memory" ? t("doneJobMemory") : t("doneJobDied");
+      } else if (job.result === "stopped") {
         kind = "warn";
         text = t("doneJobStopped");
       } else {
@@ -521,7 +524,7 @@
         text = detail || t("doneBusy");
       } else if (result === "stopped") {
         kind = "warn";
-        text = t("doneStopped");
+        text = au.cause === "memory" ? t("doneStoppedMemory") : t("doneStopped");
       } else {
         kind = "warn";
         text = t("doneFailed") + (detail ? ": " + detail : "");
@@ -856,7 +859,8 @@
       when: el("span", "num", formatTime(au.finished || au.started)),
       result: hasText(key) ? t(key) : String(result || t("unknown")),
     }));
-    if (LANG === "ja" && au.message) out.push(el("p", "led-sub", au.message));
+    if (result === "stopped") out.push(...diedNodes(au, ".cf/auto-index.log"));
+    else if (LANG === "ja" && au.message) out.push(el("p", "led-sub", au.message));
     return out;
   }
 
@@ -941,19 +945,26 @@
     return p;
   }
 
-  // 前の索引づくり(この画面から始めたもの)の終わり方
+  // 途中で消えたもの(state が stopped)のわけと、ログの場所
+  function diedNodes(job, log) {
+    return [para("led-sub", job.cause === "memory" ? t("diedMemory") : t("diedUnknown")), para("led-path", log)];
+  }
+
+  // 前の索引づくり(この画面から始めたもの)の終わり方。利用者が止めたものは、state が done で result が stopped
   function lastJobRow() {
     const job = S.status ? S.status.job : null;
     if (!job || job.state === "running") return null;
     const when = el("span", "num", formatTime(job.finished || job.started));
     const failed = job.result !== "ok";
-    const stopped = job.result === "stopped" || job.state === "stopped";
+    const died = job.state === "stopped";
+    const stopped = died || job.result === "stopped";
     const line = el("p");
     if (!failed) fill(line, "jobOk", { when, sec: job.seconds !== undefined && job.seconds !== null ? job.seconds : "?" });
-    else fill(line, stopped ? "jobStopped" : "jobFailed", { when });
+    else fill(line, died ? "jobDied" : (stopped ? "jobStopped" : "jobFailed"), { when });
     const nodes = [failed ? flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent) : line];
     // わけ(ログの終わりの行)。日本語のことが多いが、英語の画面にも出す(出さないと、手がかりが何も無い)
     if (failed && !stopped && job.message) nodes.push(logLine(job.message));
+    if (died) nodes.push(...diedNodes(job, ".cf/context-index.log"));
     return ledRow("setLastJob", nodes);
   }
 
@@ -1675,7 +1686,7 @@
     if (!job || job.state === "running" || job.result === "ok") return null;
     const stopped = job.result === "stopped" || job.state === "stopped";
     const when = el("span", "num", formatTime(job.finished || job.started));
-    const line = fill(el("p"), stopped ? "jobStopped" : "jobFailed", { when });
+    const line = fill(el("p"), stopped ? "jobDied" : "jobFailed", { when });       // 用意には、止める操作が無い
     const nodes = [flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent)];
     if (!stopped && job.message) nodes.push(logLine(job.message));
     nodes.push(para("led-path", su.log || ""));

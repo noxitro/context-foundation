@@ -872,8 +872,14 @@ test("autoIndexStep: 止まった・手動の索引づくりと重なった・�
   const seen = step({}, { st: { state: "running", pid: 5, phase: "updating", reason: "r" } }).state;
   const gone = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false });
   assert.equal(gone.notes[0].level, "warning");
-  assert.match(gone.notes[0].text, /終わる前に止まりました/);
+  assert.match(gone.notes[0].text, /索引の自動の更新が、終わる前に止まりました/);
   assert.equal(gone.stop, true);
+  // メモリが足りずにプロセスごと終わったときは、ログの終わりから、そう出す
+  for (const line of ["OpenBLAS error: Memory allocation still failed after 10 retries, giving up.",
+    "memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable"]) {
+    const r = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false, log: `x\n${line}\n` });
+    assert.match(r.notes[0].text, /索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました/);
+  }
 });
 
 test("autoIndexStep: 古い様子は出さず、更新が現れなければ黙ってやめる", () => {

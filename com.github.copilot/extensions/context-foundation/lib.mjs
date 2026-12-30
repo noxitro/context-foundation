@@ -274,6 +274,10 @@ const endPeriod = (s) => {
   return !t || /[。.]$/.test(t) ? t : `${t}。`;
 };
 
+// 部品がメモリを割り当てられずに、プロセスごと終わるときに書く行(indexjob.py の death_cause と同じもののうち、
+// Python の誤りにならずに終わる 2 つ)
+const OUT_OF_MEMORY = /OpenBLAS error: Memory allocation|^memory allocation of \d+ bytes failed/m;
+
 // 1 回分の見回り。prev は前に返した state(初めは {})。input は
 //   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), now,
 //     since: 待ちの起点(autoAnchor。まだ無ければ Infinity: 打ち切らず、走っている更新だけを拾う),
@@ -292,7 +296,8 @@ export function autoIndexStep(prev, input) {
     if (live === false) {
       if (!seen) return wait();          // 前に止まった更新の跡。このセッションのものではない
       notes.push({
-        text: "context-foundation: 索引の自動の更新が、終わる前に止まりました(前の索引のままです)。" +
+        text: `context-foundation: 索引の自動の更新が、${OUT_OF_MEMORY.test(log) ? "PC のメモリが足りず、" : ""}` +
+          "終わる前に止まりました(前の索引のままです)。" +
           `次のセッションの始めに、もう一度確かめます。ログ: ${logPath}`,
         level: "warning",
       });

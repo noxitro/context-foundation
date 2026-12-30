@@ -34,6 +34,10 @@ import time
 # パッケージを読まずに onnxruntime を確かめる子のプロセス(IMPORT_CHECK・GPU_CHECK)にも引き継ぐ
 NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
 os.environ.update(NO_TELEMETRY)
+# numpy が読み込みだけで取るメモリを減らす(わけは、同じファイルの NUMPY_THREADS。同じにする)
+NUMPY_THREADS = {"OPENBLAS_DEFAULT_NUM_THREADS": "1"}
+for _name, _value in NUMPY_THREADS.items():
+    os.environ.setdefault(_name, _value)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
@@ -1218,9 +1222,16 @@ def install_requirements(deps, gpu):
     return [ORT_GPU + d[len(ORT_CPU):] if re.match(ORT_CPU + r"(?![A-Za-z0-9_.-])", d) else d for d in deps]
 
 
+def _check_env():
+    """パッケージを読めるかを確かめる子に渡す環境変数。numpy は、利用者がスレッドの数を決めていても 1 スレッドで読む:
+    メモリが足りずに読めないのを「パッケージが壊れている」と取り違えて、仮想環境を作り直さない(setup.bat も同じ)。"""
+    return dict(os.environ, OPENBLAS_NUM_THREADS="1")
+
+
 def _healthy(py, check):
     try:
-        return subprocess.call([py, "-I", "-c", check], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+        return subprocess.call([py, "-I", "-c", check], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=_check_env()) == 0
     except OSError:
         return False
 
@@ -1229,7 +1240,7 @@ def _import_error(py):
     """仮想環境の python で依存を読んだときの誤りの 1 行(読めれば空)。"""
     try:
         p = subprocess.run([py, "-I", "-X", "utf8", "-c", IMPORT_CHECK], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.PIPE, timeout=120)
+                           stderr=subprocess.PIPE, timeout=120, env=_check_env())
     except (OSError, subprocess.SubprocessError) as e:
         return str(e)
     if p.returncode == 0:

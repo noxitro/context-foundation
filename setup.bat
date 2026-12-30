@@ -84,6 +84,8 @@ goto :done
 ".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check -e ".[dev]" || exit /b 1
 exit /b 0
 :importable
+rem numpy を 1 スレッドで読む(メモリが足りないのを、壊れていると取り違えて作り直さない。ctxf.py の _check_env と同じ)
+set "OPENBLAS_NUM_THREADS=1"
 ".venv\Scripts\python.exe" -I -c "import numpy, onnxruntime, tokenizers, tree_sitter, jsonschema" >nul 2>&1
 exit /b
 :failed

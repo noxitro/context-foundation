@@ -682,9 +682,6 @@ class OnnxEmbedder(Embedder):
         self.spec, self.name, self.revision, self.batch_size = spec, spec.name, spec.revision, max(1, batch_size)
         self.onnx_file = onnx_path.name
         self.onnx_bytes = onnx_path.stat().st_size     # 同じ名前のまま中身を差し替えたモデルを見分ける(差分更新)
-        tok = load_tokenizer(tok_path, spec.max_tokens)
-        self.pad_id = next((tok.token_to_id(t) for t in ("<pad>", "[PAD]", "<|pad|>") if tok.token_to_id(t) is not None), 0)
-        self.tok = tok
         self._onnx_path, self._threads = str(onnx_path), threads
         self.cpu_batch_size, self.log = max(0, cpu_batch_size), log
         self.gpu_reopens = 0               # GPU のセッションを作り直した回数
@@ -693,6 +690,11 @@ class OnnxEmbedder(Embedder):
         self._gpu_full = False             # 待っても GPU で割り当てられないので、GPU の誤りとして扱う(_embed が決める)
         self.session = self._open_session(provider)
         self.provider = provider
+        # tokenizer は、セッションの後に読む。tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。
+        # セッションのほうが多く使い、足りなければ例外になるので、先に作れば、わけを知らせて止まれる
+        tok = load_tokenizer(tok_path, spec.max_tokens)
+        self.pad_id = next((tok.token_to_id(t) for t in ("<pad>", "[PAD]", "<|pad|>") if tok.token_to_id(t) is not None), 0)
+        self.tok = tok
         self.input_names = [i.name for i in self.session.get_inputs()]
         outs = [o.name for o in self.session.get_outputs()]
         self.output_name = "last_hidden_state" if "last_hidden_state" in outs else outs[0]

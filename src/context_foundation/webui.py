@@ -81,9 +81,12 @@ GET /api/status → 200
                   | {"pid": N, "action": "...", "stoppable": true, "progress": {...}}   この画面から始めたもの
     "busy": bool,                                                索引を書き直しているものがあるか
     "job": null | {"id", "state": "running" | "done" | "stopped", "action", "pid", "started", "finished",
-                   "seconds", "result": "ok" | "failed" | "stopped", "code", "message"},
+                   "seconds", "result": "ok" | "failed" | "stopped", "code", "message", "cause": "memory"},
                                                                  この画面から始めた、いちばん新しい索引づくり
-                                                                 (indexjob.read_job。message はログの終わりの行)
+                                                                 (indexjob.read_job。message はログの終わりの行)。
+                                                                 result が stopped のとき、state が done なら利用者が
+                                                                 止めたもの、stopped なら途中で消えたもの(cause は、
+                                                                 分かったときだけ付く、消えたわけ)
     "no_index": bool,                                            索引がまだ無い(0.7.4 から)
     "index_stamp": "<大きさ>-<更新の時刻>",                       索引のファイルが替わったかを見る印
     "freshness": null | {"state": "checking"}                    索引の古さ(0.8.7 から。索引がまだ無ければ null)。
@@ -263,7 +266,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__
+from . import NUMPY_THREADS, __version__
 from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, Config
 
 UI_DIR = Path(__file__).parent / "ui"
@@ -441,6 +444,9 @@ def launch_detached(argv: list[str]) -> None:
     env.pop("ELECTRON_RUN_AS_NODE", None)             # 残っていると、Code.exe が画面を出さずに node として動く
     for name in [k for k in env if k.upper().startswith("CF_UI_")]:
         del env[name]                                 # この画面の合言葉・引き継ぎの印を、開いたエディターに渡さない
+    for name, value in NUMPY_THREADS.items():         # この道具のための値。エディターの端末で動かす numpy を遅くしない
+        if env.get(name) == value:
+            del env[name]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "close_fds": True, "env": env, "shell": False}
     if os.name == "nt":

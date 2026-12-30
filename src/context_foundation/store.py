@@ -21,8 +21,10 @@ import urllib.parse
 import zlib
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:      # numpy は、ベクトルを読み書きするときだけ読む(設定や索引の情報を読むだけなら要らない)
+    import numpy as np
 
 from . import INDEX_SCHEMA_VERSION, command_hint
 from .config import NO_INDEX_ADVICE
@@ -123,6 +125,7 @@ class IndexWriter:
 
     def add_vectors(self, first_id: int, vectors: np.ndarray, dtype: str) -> None:
         """id が first_id から連続する passage のベクトルを足す(id の順に呼ぶ)。"""
+        import numpy as np
         for s in range(0, len(vectors), VECTOR_BLOCK):
             part = np.ascontiguousarray(vectors[s:s + VECTOR_BLOCK].astype(dtype))
             self.db.execute("INSERT INTO vectors(block, first_id, count, data) VALUES(?,?,?,?)",
@@ -194,6 +197,7 @@ def load_meta(path: Path) -> dict:
 
 def load_vectors(db: sqlite3.Connection, dim: int, dtype: str) -> np.ndarray:
     """全 passage のベクトルを、id の順(行 i が id i+1)の float32 の行列にする。無ければ 0 行。"""
+    import numpy as np
     rows = db.execute("SELECT first_id, count, data FROM vectors ORDER BY block").fetchall()
     if not rows:
         return np.zeros((0, dim), dtype=np.float32)

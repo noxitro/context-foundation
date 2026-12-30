@@ -633,6 +633,26 @@ def test_an_error_in_the_first_run_is_a_gpu_that_cannot_start(fake_runtime, monk
         embed.make_embedder(EmbeddingConfig(device="gpu"), for_index=True)
 
 
+def test_the_session_is_made_before_the_tokenizer_is_read(fake_runtime, monkeypatch):
+    """tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。足りなければ例外になるセッションを
+    先に作り、足りないときは tokenizer を読まずに止まる(索引づくりは MemoryError、検索は keyword だけで答える)。"""
+    read: list[int] = []
+    real = embed.load_tokenizer
+    monkeypatch.setattr(embed, "load_tokenizer", lambda path, limit: read.append(len(fake_runtime.asked)) or real(path, limit))
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    embed.OnnxEmbedder(fake_runtime.spec)
+    assert read == [1]                                            # セッションを 1 つ作った後
+
+    def no_room(self, provider):
+        raise RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Exception during initialization: bad allocation")
+    monkeypatch.setattr(embed.OnnxEmbedder, "_open_session", no_room)
+    with pytest.raises(MemoryError, match="bad allocation"):
+        embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+    with pytest.raises(embed.ModelUnavailable, match="bad allocation"):
+        embed.make_embedder(EmbeddingConfig())
+    assert read == [1]
+
+
 def test_waiting_for_memory_is_shown_on_the_cpu_too(fake_runtime, waits):
     notes: list[str] = []
     fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER)]

@@ -948,11 +948,24 @@ def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):
     assert text.index("-m venv --clear .venv") < text.index("call :install || goto :failed")
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     body = text.split("\n:importable\n", 1)[1].split("\n:", 1)[0]
-    assert f'".venv\\Scripts\\python.exe" -I -c "{ctxf.IMPORT_CHECK}"' in body
+    run = body.index(f'".venv\\Scripts\\python.exe" -I -c "{ctxf.IMPORT_CHECK}"')
+    assert body.index('set "OPENBLAS_NUM_THREADS=1"') < run       # メモリ不足を、壊れていると取り違えない(下のテスト)
     at = text.index("call :install || goto :failed")
     for step in ("call :importable || (", "-m venv --clear .venv", "call :install || goto :failed",
                  "call :importable || (", "goto :failed", "--run wizard setup || goto :failed"):
         at = text.index(step, at + 1)                 # この順に並ぶ(見つからなければ ValueError)
+
+
+def test_the_check_of_the_packages_loads_numpy_with_one_thread(monkeypatch, tmp_path):
+    """numpy は、スレッドの数だけメモリを取り、取れないとプロセスごと終わる。利用者が大きな数を決めていても、確かめる
+    ときは 1 にする(「パッケージが壊れている」と取り違えて、仮想環境を作り直さない)。"""
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "24")
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    show = "import os, sys; sys.exit(0 if os.environ['OPENBLAS_NUM_THREADS'] == '1' else 'many')"
+    assert ctxf._healthy(sys.executable, show)
+    monkeypatch.setattr(ctxf, "IMPORT_CHECK", show)
+    assert ctxf._import_error(sys.executable) == ""
+    assert os.environ["OPENBLAS_NUM_THREADS"] == "24"             # 決めるのは、確かめる子だけ
 
 
 def test_setup_bat_switches_the_console_to_utf8_before_any_japanese_text():
