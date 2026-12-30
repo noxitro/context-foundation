@@ -335,10 +335,11 @@ claim.
 The retrieval tool keeps source content local: indexing and embedding run on
 the local machine and nothing is sent to an external service. Only setup
 (packages from PyPI) and `model download` (model files from Hugging Face)
-use the network, and only when you start them. The usage records that
-onnxruntime sends to its vendor by default are turned off. An agent that
-uses the tool is a separate matter. The passages it reads, like the files it
-opens, go to the model provider the agent host is configured with. Decide
+use the network, and only when you start them. The tool turns off the usage
+records that onnxruntime sends to its vendor by default, and Windows Error
+Reporting for its own processes. An agent that uses the tool is a separate
+matter. The passages it reads, like the files it opens, go to the model
+provider the agent host is configured with. Decide
 which provider may receive a private corpus before running agents on it.
 When a source root lies outside the workspace folder, its absolute path
 (which may contain your user name) appears in the `roots:` line of every

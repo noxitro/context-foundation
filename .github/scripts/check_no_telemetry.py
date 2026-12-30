@@ -1,8 +1,9 @@
 """Check that this tool keeps onnxruntime from sending usage records.
 
-Run it where there is no network (CI uses `unshare -n`). onnxruntime (1.31 and
-later) creates a folder with a device id and a cache of records when it starts
-its sender, and skips all of it when ORT_DISABLE_TELEMETRY is set.
+Run it where there is no network (CI uses `unshare -n`). onnxruntime (1.29 and
+later; on Windows, 1.31 and later) creates a folder with a device id and a
+cache of records when it starts its sender, and skips all of it when
+ORT_DISABLE_TELEMETRY is set.
 
 1. control: plain `import onnxruntime` must leave that folder. If it does not,
    this check could not notice a sender, so it fails and needs a look.

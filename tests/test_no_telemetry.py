@@ -1,4 +1,5 @@
-"""使う部品(onnxruntime・huggingface_hub)が、動作の記録を外へ送らないようにしていること。
+"""使う部品(onnxruntime・huggingface_hub)が、動作の記録を外へ送らないようにしていること。異常終了したときの、
+Windows のエラー報告も動かさない。
 
 ここでは送信を起こさない: 切っていない状態との比べ(送る仕組みが始まることの確認)は、ネットワークの無い所で
 CI が行う(.github/scripts/check_no_telemetry.py)。"""
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import context_foundation
-from context_foundation import embed
+from context_foundation import embed, webui
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / ".github" / "scripts"))
@@ -45,6 +46,21 @@ def test_huggingface_hub_sees_the_setting():
     assert out.stdout.strip() == "True", out.stderr
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows のエラー報告は Windows だけ")
+def test_a_crash_does_not_start_windows_error_reporting(monkeypatch):
+    """報告に付くメモリの写しには、読んでいたファイルの一部が入ることがある。パッケージを読み込むと、エラー報告を
+    動かさない設定(2)が足され、前からの設定(ここでは 1)は残る。画面から開くエディターには引き継がない。"""
+    code = ("import ctypes; k = ctypes.windll.kernel32; k.SetErrorMode(1); before = k.GetErrorMode(); "
+            "import context_foundation; print(before, k.GetErrorMode())")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")]))
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True)
+    assert out.stdout.split() == ["1", "3"], out.stderr
+    seen = {}
+    monkeypatch.setattr(webui.subprocess, "Popen", lambda argv, **kw: seen.update(kw))
+    webui.launch_detached(["editor.exe"])
+    assert seen["creationflags"] & subprocess.CREATE_DEFAULT_ERROR_MODE
+
+
 def test_onnxruntime_is_only_loaded_where_it_is_turned_off(monkeypatch):
     calls = []
     fake = SimpleNamespace(disable_telemetry_events=lambda: calls.append(1), get_available_providers=lambda: [])
@@ -58,7 +74,8 @@ def test_onnxruntime_is_only_loaded_where_it_is_turned_off(monkeypatch):
 
 
 def test_loading_onnxruntime_starts_no_sender(tmp_path):
-    """onnxruntime(1.31 から)は、送る仕組みを始めると、PC を見分ける番号と、送る前の記録の置き場を作る。"""
+    """onnxruntime(1.29 から。Windows 版は 1.31 から)は、送る仕組みを始めると、PC を見分ける番号と、送る前の記録の
+    置き場を作る。"""
     pytest.importorskip("onnxruntime")
     out = subprocess.run([sys.executable, "-c", "from context_foundation.embed import load_onnxruntime as f; f()"],
                          cwd=ROOT, env=clean_env(tmp_path), capture_output=True, text=True)

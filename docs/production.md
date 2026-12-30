@@ -282,18 +282,19 @@ exclude = ['**/Tests/**', '**/Test/**', '**/Mocks/**', '**/Samples/**', '**/Benc
   外部に送ることはない。外へつなぐのは、利用者が始めた 2 つだけ: setup
   (PyPI からパッケージを取得する)と、`model download`(Hugging Face から
   モデルのファイルを取得する)
-- 使う部品の、動作の記録(テレメトリ)は切ってある(0.8.18 から)。
-  onnxruntime は 1.31 から、モデルの名前や処理の時間などを、既定で
+- 使う部品の、動作の記録(テレメトリ)は、この道具から切れるものを切って
+  ある(0.8.18 から)。onnxruntime は、Linux と macOS では 1.29 から、
+  Windows では 1.31 から、モデルの名前や処理の時間などを、既定で
   Microsoft へ直接送る【公式】
-  (<https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md>)。
+  (<https://github.com/microsoft/onnxruntime/blob/v1.29.0/docs/Privacy.md>、
+  <https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md>)。
   この道具は、環境変数 `ORT_DISABLE_TELEMETRY` で止める。利用者の
   環境変数で戻すことはできない
-- 残るもの: Windows で onnxruntime 1.30 以前を使うとき(GPU 用の
-  `onnxruntime-directml` は 1.24.4 が最新)は、読み込みのときの記録が 1 件、
-  Windows の診断データの仕組みに渡る。中身は onnxruntime の版の番号などで、
-  質問と文書は入らない【公式のソース】。外へ送るかは、Windows の
-  「診断とフィードバック」の設定による。1 件も残したくなければ、CPU 用に
-  する(`ctxf.py setup --cpu`。新しく入れると 1.31 以降が入る)
+- Windows では、この道具が異常終了しても、Windows のエラー報告を動かさない
+  設定にしてある(0.8.18 から)。報告に付くメモリの写しに、読んでいた
+  ファイルの一部が入ることがあるため。使っているのは `SetErrorMode` の
+  `SEM_NOGPFAULTERRORBOX`【公式】
+  (<https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-seterrormode>)
 - エージェントが読んだもの(質問、検索が返した passage、開いたファイル)は、
   エージェントが使うモデルの提供元に送られる。これは、この道具を使わない
   ときも同じ。非公開のコードで使う前に、どの提供元になら送ってよいかを

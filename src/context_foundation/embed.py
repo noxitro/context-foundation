@@ -605,8 +605,9 @@ GPU_HOWTO = ("GPU で計算するには、仮想環境の onnxruntime を、GPU 
 def load_onnxruntime():
     """onnxruntime を読み込み、動作の記録(テレメトリ)を切って返す。onnxruntime は、いつもここから読み込む。
 
-    1.31 からの版は、環境変数(__init__.py の NO_TELEMETRY)で止まっている。それより前の Windows 版は、Windows の
-    診断データの仕組みに記録を渡すので、ここで切る(読み込んだときの、版の番号などの 1 件だけは、切る前に出る)。"""
+    Microsoft へ直接送る版(1.29 から。Windows 版は 1.31 から)は、環境変数(__init__.py の NO_TELEMETRY)で止まって
+    いる。それより前の Windows 版は、Windows の診断データの仕組みに記録を渡すので、ここで切る(読み込んだときの、版の
+    番号などの 1 件だけは、切る前に出る)。"""
     import onnxruntime as ort
     disable = getattr(ort, "disable_telemetry_events", None)
     if disable is not None:

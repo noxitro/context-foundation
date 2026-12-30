@@ -442,7 +442,8 @@ def launch_detached(argv: list[str]) -> None:
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "close_fds": True, "env": env, "shell": False}
     if os.name == "nt":
-        kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        kw["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+                               | subprocess.CREATE_DEFAULT_ERROR_MODE)     # エラー報告の設定(__init__.py)を渡さない
     else:
         kw["start_new_session"] = True
     subprocess.Popen(argv, **kw)
