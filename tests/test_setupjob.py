@@ -149,6 +149,15 @@ def test_info_reports_the_state_and_read_job_never_raises(fake):
     assert gone["state"] == "stopped" and gone["result"] == "stopped"
 
 
+def test_a_setup_record_that_is_being_replaced_is_read_again(fake, being_replaced):
+    # 1 度であきらめると、失敗した用意が「始めていない」と読まれ、画面は、用意ができたと出す
+    from context_foundation.indexjob import _write
+    fake.mkdir()
+    _write(setupjob.state_path(), {"state": "done", "id": "a", "result": "failed", "code": 1})
+    refused = being_replaced(setupjob.STATE_NAME, 3)
+    assert setupjob.read_job()["result"] == "failed" and len(refused) == 3
+
+
 def test_without_a_launcher_there_is_nothing_to_report(monkeypatch, tmp_path):
     monkeypatch.setenv("CF_LAUNCHER", str(tmp_path / "missing.py"))
     monkeypatch.setattr(setupjob, "_launcher", None)

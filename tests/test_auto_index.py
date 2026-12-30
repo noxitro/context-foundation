@@ -553,6 +553,14 @@ def _running_state(ws, started=None):
         json.dumps({"state": "running", "pid": os.getpid(), "started": started or autoindex._now()}), encoding="utf-8")
 
 
+def test_a_state_that_is_being_replaced_is_read_again(built, being_replaced):
+    # 1 度であきらめると、走っている更新が「一度も走っていない」と読まれる
+    ws, cfg, corpus = built
+    _running_state(ws)
+    refused = being_replaced(autoindex.STATE_NAME, 3)
+    assert autoindex.read_state(cfg)["state"] == "running" and len(refused) == 3
+
+
 def _log_more(log, text):
     with open(log, "a", encoding="utf-8") as f:
         f.write(text)

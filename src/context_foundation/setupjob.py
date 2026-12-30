@@ -30,7 +30,7 @@ import traceback
 from pathlib import Path
 
 from .indexjob import (PKG_PARENT, JobError, _await_start, _before_start, _claim, _exit_code, _log_tail, _neutral_cwd,
-                       _now, _other_running, _settled, _spawn_detached, _write, _write_final)
+                       _now, _other_running, _read, _settled, _spawn_detached, _write, _write_final)
 
 STATE_NAME = "context-setup.json"
 LOG_NAME = "context-setup.log"            # 0.7 までの拡張の /context-setup と同じ名前
@@ -114,16 +114,8 @@ def info(kind: str = "runtime") -> dict | None:
         return None
 
 
-def _read_state(path: Path) -> dict | None:
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, dict) else None
-
-
 def _read_raw() -> dict | None:
-    return _read_state(state_path())
+    return _read(state_path())
 
 
 def read_progress(log: Path | None = None) -> dict:
@@ -279,7 +271,7 @@ def take_request() -> dict | None:
 def _launch(state: Path, job_id: str, entry: str, flags_json: str) -> int:
     """取り次ぎ: 走らせる側を切り離して起こし、すぐ終わる。出力は context-setup.log(書き直す)。
     ほかの用意(別の画面から始めたもの)が走っていれば、起こさない(そのログを書き直さない)。"""
-    if _other_running(_read_state(state), job_id):
+    if _other_running(_read(state), job_id):
         return 0
     argv = [sys.executable, "-I", "-X", "utf8", "-c", BOOT, PKG_PARENT, "run", str(state), job_id, entry, flags_json]
     return _spawn_detached(argv, state.parent / LOG_NAME)
@@ -289,7 +281,7 @@ def _run(state: Path, job_id: str, entry: str, flags_json: str) -> int:
     """走らせる側: 始めたと書き、`ctxf.py setup` を流し、結果を書く。モデルの有無は確かめない(--no-model。
     画面は、起こし直した後に、設定の表示で自分で見る)。"""
     from .sysinfo import process_start_id
-    read = lambda: _read_state(state)                      # noqa: E731
+    read = lambda: _read(state)                            # noqa: E731
     flags = [f for f in json.loads(flags_json) if f in FLAGS][:1]
     gpu = None if not flags else flags[0] == "--gpu"
     started, t0 = _now(), time.monotonic()
