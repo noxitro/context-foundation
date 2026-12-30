@@ -296,6 +296,36 @@ def test_a_job_that_gave_way_to_one_that_already_finished_reports_busy_at_once(t
         indexjob._await_start(lambda: finished, "mine", 20, "older")
     assert time.monotonic() - t0 < 1
     assert indexjob._await_start(lambda: {"id": "mine", "state": "running"}, "mine", 20, "older") is True
-    # 読めなかった(置き換えの最中)ときは、読み直してから決める
-    answers = [None, None, before]
-    assert indexjob._before_start(lambda: answers.pop(0), "mine") == "older"
+
+
+def test_a_record_that_is_being_replaced_is_read_again_instead_of_reading_as_no_job(tmp_path, monkeypatch,
+                                                                                    being_replaced):
+    """Windows では、書く側が様子のファイルを置き換えている間は、開けない(PermissionError)。1 度であきらめると、
+    走っている仕事が「無い」と読まれて、画面は終わったとみなし、もう 1 つ始めることもできてしまう。"""
+    import math
+    import os
+
+    import pytest
+    cf = tmp_path / ".cf"
+    cf.mkdir()
+    running = {"id": "first", "action": "update", "pid": os.getpid(), "start_id": process_start_id(os.getpid()),
+               "started": indexjob._now(), "state": "running"}
+    indexjob._write(indexjob.state_path(cf), running)
+    refused = being_replaced(indexjob.STATE_NAME, 3)
+    assert indexjob.read_job(cf)["state"] == "running" and len(refused) == 3
+    refused = being_replaced(indexjob.STATE_NAME, 3)
+    with pytest.raises(indexjob.JobBusy):
+        indexjob._before_start(lambda: indexjob._read_raw(cf), "second")
+    assert len(refused) == 3
+    # 開けないままなら、あきらめる(画面の問い合わせを、待たせ続けない)
+    being_replaced(indexjob.STATE_NAME, math.inf)
+    monkeypatch.setattr(indexjob, "READ_RETRY_SECONDS", 0.2)
+    t0 = time.monotonic()
+    assert indexjob.read_job(cf) is None
+    assert 0.2 <= time.monotonic() - t0 < 2
+    # 無いときと、壊れているときは、待たない(様子は、画面が何度も読む)
+    being_replaced(indexjob.STATE_NAME, 0)
+    monkeypatch.setattr(indexjob.time, "sleep", lambda s: pytest.fail("待たずに None を返す"))
+    assert indexjob.read_job(tmp_path) is None
+    indexjob.state_path(cf).write_text("{ not json", encoding="utf-8")
+    assert indexjob.read_job(cf) is None

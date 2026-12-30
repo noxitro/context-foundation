@@ -53,6 +53,7 @@ def _now() -> str:
 
 
 WRITE_RETRY_SECONDS = 5.0       # 様子のファイルを置き換えられないとき(読む側が開いている)、試し直す時間
+READ_RETRY_SECONDS = 1.0        # 様子のファイルを開けないとき(書く側が置き換えている)、試し直す時間
 
 
 def _replace(tmp: Path, path: Path) -> None:
@@ -77,12 +78,25 @@ def _write(path: Path, state: dict) -> None:
     _replace(tmp, path)
 
 
+def _read(path: Path) -> dict | None:
+    """様子を読む。ファイルが無い・中身の形が違うときは、すぐ None。Windows では、書く側がちょうど置き換えている間は
+    開けない(PermissionError)ので、少しの間 試し直す。1 度であきらめると、走っている仕事や、いま終わった仕事が
+    「無い」と読まれる(0.8.19 まで、まれに起きていた)。setupjob.py と autoindex.py も使う。"""
+    deadline = time.monotonic() + READ_RETRY_SECONDS
+    while True:
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            return raw if isinstance(raw, dict) else None
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.01)
+        except (OSError, ValueError):
+            return None
+
+
 def _read_raw(cf_dir: Path) -> dict | None:
-    try:
-        raw = json.loads(state_path(cf_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, dict) else None
+    return _read(state_path(cf_dir))
 
 
 def _alive(raw: dict) -> bool:
@@ -174,25 +188,13 @@ def _log_tail(log: Path, lines: int = 3) -> str:
 
 
 BUSY_TEXT = "ほかの画面から始めたものが、もう走っています"
-READ_RETRIES = 3                # 様子のファイルを読めなかった(置き換えの最中)とき、読み直す回数
 CLAIM_SETTLE_SECONDS = 0.05     # 「始めた」と書いてから、ほかの仕事が同時に書いていないかを見るまでの間
-
-
-def _read_steady(read) -> dict | None:
-    """様子を読む。読めなければ、少し待って読み直す(Windows では、置き換えの最中に読めないことがある)。"""
-    for attempt in range(READ_RETRIES):
-        raw = read()
-        if raw is not None:
-            return raw
-        if attempt + 1 < READ_RETRIES:
-            time.sleep(0.02)
-    return None
 
 
 def _before_start(read, job_id: str) -> str | None:
     """始める前の様子を見る。ほかの仕事が走っていれば JobBusy(子を起こさない)。そうでなければ、そこに書かれて
     いた仕事の id(_await_start に渡す。無ければ None)。setupjob.py も使う。"""
-    raw = _read_steady(read)
+    raw = read()
     if _other_running(raw, job_id):
         raise JobBusy(BUSY_TEXT)
     return (raw or {}).get("id")
@@ -221,11 +223,11 @@ def _claim(state: Path, read, job_id: str, running: dict) -> bool:
     ほうの様子が残るので、少し待って読み直し、残っているのが自分でなければ身を引く(残ったほうだけが、仕事を
     する。そうしないと、先に書いたほうが索引のロックを取り、様子に残ったほうが、ロックで「失敗」と書く)。
     setupjob.py も使う。"""
-    if _other_running(_read_steady(read), job_id):
+    if _other_running(read(), job_id):
         return False
     _write(state, running)
     time.sleep(CLAIM_SETTLE_SECONDS)
-    return not _other_running(_read_steady(read), job_id)
+    return not _other_running(read(), job_id)
 
 
 def start(cf_dir: Path, action: str, commands: list[list[str]], *, wait_seconds: float = START_WAIT_SECONDS) -> dict:

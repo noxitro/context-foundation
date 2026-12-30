@@ -376,22 +376,15 @@ def read_state(cfg: Config) -> dict | None:
 
 
 def _read_state(cfg: Config) -> dict | None:
+    from .indexjob import _read
     from .sysinfo import pid_alive
 
     enabled = bool(cfg.index.auto_update)
-
-    def read():
-        try:
-            raw = json.loads(state_path(cfg).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return raw if isinstance(raw, dict) else None
-
-    raw = read()
+    raw = _read(state_path(cfg))
     if raw and raw.get("state") == "running" and (not isinstance(raw.get("pid"), int) or pid_alive(raw["pid"]) is False):
         # 走らせる側は「終わった」と書いてから消える。その間際に読むと、消えたほうだけを見て「止まった」と
         # 見誤るので、もう一度読む(indexjob._settled と同じ)
-        raw = read() or raw
+        raw = _read(state_path(cfg)) or raw
     if raw is None:
         return None if enabled else {"enabled": False}
     out = {"enabled": enabled}

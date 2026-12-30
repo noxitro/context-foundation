@@ -71,6 +71,27 @@ def outside_any_workspace(tmp_path):
                     "作業フォルダの外を指すと確かめられます")
 
 
+@pytest.fixture
+def being_replaced(monkeypatch):
+    """being_replaced(名前, 回数): その名前のファイルを、はじめの何回か、読めなくする(Windows で、別のプロセスが
+    ちょうど置き換えているときと同じ PermissionError)。読めなくした回を数えるリストを返す。"""
+    real = Path.read_text
+
+    def arm(name: str, times: float) -> list:
+        refused: list = []
+
+        def read_text(self, *a, **kw):
+            if self.name == name and len(refused) < times:
+                refused.append(name)
+                raise PermissionError(13, "being replaced")
+            return real(self, *a, **kw)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        return refused
+
+    return arm
+
+
 @pytest.fixture(scope="session")
 def indexed_workspace(tmp_path_factory) -> Path:
     """フィクスチャのコーパスの索引を作った作業フォルダ(テスト全体で 1 回だけ作る)。"""
