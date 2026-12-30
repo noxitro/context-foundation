@@ -3,8 +3,24 @@
 検索だけを提供する(回答の生成とコードの変更は、呼び出す側のエージェントに任せる)。
 ソースの中身は手元から出さない(埋め込みも手元で計算する)。
 """
+import os as _os
 
-__version__ = "0.8.16"
+# 使う部品が、動作の記録(モデルの名前・処理の時間・PC の部品の種類など)を外へ送るのを止める。どちらも、部品を
+# 読み込む前に決めておかないと効かないので、パッケージの頭に置く。利用者の環境変数より、こちらを優先する。
+# - onnxruntime: 1.29 から(Windows 版は 1.31 から)、既定で Microsoft へ直接送る。この変数があると、送る仕組みを
+#   始めない(それより前の Windows 版は、この変数を見ない。embed.py の load_onnxruntime で切る)
+# - huggingface_hub: モデルの取得のときに、入っているほかの部品の版などを付けて送る
+NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
+_os.environ.update(NO_TELEMETRY)
+
+# Windows: この道具が異常終了しても、Windows のエラー報告を動かさない(報告に付くメモリの写しに、読んでいたファイルの
+# 一部が入ることがあるため)。いまの設定に 1 つ足すだけで、ほかは変えない。子のプロセスに引き継がれるので、索引づくりと
+# 検索の全部に効く(画面から開くエディターには引き継がない。webui.py の launch_detached)
+if _os.name == "nt":
+    import msvcrt as _msvcrt
+    _msvcrt.SetErrorMode(_msvcrt.SetErrorMode(_msvcrt.SEM_NOGPFAULTERRORBOX) | _msvcrt.SEM_NOGPFAULTERRORBOX)
+
+__version__ = "0.8.19"
 
 # 索引の形式の版。検索で読む表の形や語の分け方を変えたら上げる(古い索引は作り直しを求める)。
 # 索引づくりのときだけ読む表(file_chunking: 分割の使い回しの控え)を足すだけなら上げない。その表の無い

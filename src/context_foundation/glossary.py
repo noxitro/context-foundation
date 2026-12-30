@@ -113,15 +113,15 @@ class Glossary:
             g.sources.append("builtin")
         return g
 
-    def expand(self, query: str) -> list[str]:
-        """質問に足す語(重なりを除く・当たった順)。当たらなければ空。"""
+    def expand(self, query: str, *, builtin: bool = True) -> list[str]:
+        """質問に足す語(重なりを除く・当たった順)。当たらなければ空。builtin=False なら、既定の対応表は当てない。"""
         query = normalize(query)
         lower = query.lower()
         taken: list[tuple[int, int]] = []
         found: list[tuple[int, list[str]]] = []
         n = len(self.entries)
-        if self.builtin_from >= 0 and len(english_words(query)) >= BUILTIN_MAX_ASCII_WORDS:
-            n = self.builtin_from                     # 英語の語が足りている質問には、既定の対応表を当てない
+        if self.builtin_from >= 0 and (not builtin or len(english_words(query)) >= BUILTIN_MAX_ASCII_WORDS):
+            n = self.builtin_from                     # 英語の語が足りている質問にも、既定の対応表を当てない
         # 長い語を先に当てる(同じ長さなら、作業フォルダの対応表を先に)。ただし見つかった順に並べ直す
         order = sorted(range(n), key=lambda i: (-len(self.entries[i][0]), i))
         for i in order:

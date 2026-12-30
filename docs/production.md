@@ -280,7 +280,22 @@ exclude = ['**/Tests/**', '**/Test/**', '**/Mocks/**', '**/Samples/**', '**/Benc
 ## 8. データと安全
 
 - 索引づくりと埋め込みは、この PC の中で行う。この道具がソースの中身を
-  外部に送ることはない。モデルの取得で送るのは、ファイルの名前だけ
+  外部に送ることはない。外へつなぐのは、利用者が始めた 2 つだけ: setup
+  (PyPI からパッケージを取得する)と、`model download`(Hugging Face から
+  モデルのファイルを取得する)
+- 使う部品の、動作の記録(テレメトリ)は、この道具から切れるものを切って
+  ある(0.8.18 から)。onnxruntime は、Linux と macOS では 1.29 から、
+  Windows では 1.31 から、モデルの名前や処理の時間などを、既定で
+  Microsoft へ直接送る【公式】
+  (<https://github.com/microsoft/onnxruntime/blob/v1.29.0/docs/Privacy.md>、
+  <https://github.com/microsoft/onnxruntime/blob/v1.32.0/docs/Privacy.md>)。
+  この道具は、環境変数 `ORT_DISABLE_TELEMETRY` で止める。利用者の
+  環境変数で戻すことはできない
+- Windows では、この道具が異常終了しても、Windows のエラー報告を動かさない
+  設定にしてある(0.8.18 から)。報告に付くメモリの写しに、読んでいた
+  ファイルの一部が入ることがあるため。使っているのは `SetErrorMode` の
+  `SEM_NOGPFAULTERRORBOX`【公式】
+  (<https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-seterrormode>)
 - エージェントが読んだもの(質問、検索が返した passage、開いたファイル)は、
   エージェントが使うモデルの提供元に送られる。これは、この道具を使わない
   ときも同じ。非公開のコードで使う前に、どの提供元になら送ってよいかを
@@ -314,11 +329,11 @@ python -I "<プラグインのフォルダ>\ctxf.py" where
   しません。この PC に置いたモデルのフォルダを、検索の画面の「設定」で入れるか、
   入手先とライセンスを確かめて `ctxf.py model download` で取得します)
 - 索引づくりが「メモリが足りないので、索引づくりを止めました」で止まる
-  (終了コード 5。0.8.16 から): PC 全体のメモリの割り当てが足りない。重い
+  (終了コード 5。0.8.19 から): PC 全体のメモリの割り当てが足りない。重い
   プログラムを閉じて、もう一度流す。計算した分は残っているので、続きから
   作る。止まる前に、少し待ってのやり直しと、束を小さくしてのやり直しを
   3 回まで自分でする(ログに「注意: メモリが足りないので」の行が出る)。
-  0.8.15 までは、Python の誤り(`MemoryError: Unable to allocate …`)が
+  0.8.18 までは、Python の誤り(`MemoryError: Unable to allocate …`)が
   そのまま出て、終了コード 1 で止まった。することは同じ
 - 用意(setup)が pip で失敗する: 長いパス(`CF_HOME` を短いフォルダに)、
   プロキシ(`HTTPS_PROXY`)
