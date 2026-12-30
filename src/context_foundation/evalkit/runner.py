@@ -60,6 +60,8 @@ def run_metadata(run_id: str, searcher, methods: list[str], top_k: int, corpus_r
         "candidate_methods": candidates,
         "methods": {m: {"kind": "retrieval_only", "top_k": top_k, "candidates": search_cfg.candidates,
                         "rrf_k": search_cfg.rrf_k, "hybrid_weighting": search_cfg.hybrid_weighting,
+                        "fusion": search_cfg.fusion, "semantic_weight": search_cfg.semantic_weight,
+                        "per_file": search_cfg.per_file,
                         "bm25_weights": {"body": search_cfg.weight_body, "symbols": search_cfg.weight_symbols,
                                          "path": search_cfg.weight_path},
                         "reranker": _callable_name(getattr(searcher, "_reranker", None)),
