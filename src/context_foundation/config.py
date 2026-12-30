@@ -24,6 +24,7 @@ INDEX_FILE_NAME = "index.db"
 
 SOURCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODES = ("hybrid", "keyword", "semantic")
+FUSIONS = ("auto", "rank", "score")
 
 
 # 索引が無いときに、エージェントへの文の終わりに付ける。索引は利用者が自分で作ると決めたときだけのもので、無い作業
@@ -94,6 +95,10 @@ class SearchConfig:
     candidates: int = 50               # keyword・semantic それぞれから取る候補の数
     rrf_k: int = 60
     hybrid_weighting: str = "coverage"  # coverage: 質問の語が索引にある割合で keyword の重みを決める / equal
+    # hybrid のまとめ方。rank: 順位でまとめる(RRF)/ score: 点でまとめる / auto: 文書が主の範囲を探すときだけ score
+    fusion: str = "auto"
+    semantic_weight: float = 0.7       # score でまとめるときの、意味検索の点の重み(残りが keyword)
+    per_file: int = 2                  # score でまとめるとき、上位に続けて出す、同じファイルの passage の数(0 なら制限なし)
     weight_body: float = 1.0           # BM25 の列ごとの重み
     weight_symbols: float = 4.0
     weight_path: float = 2.0
@@ -425,12 +430,15 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
         raise ConfigError("[embedding] pooling は cls か mean です")
 
     t = data.get("search", {})
-    _check_keys(t, {"mode", "top_k", "candidates", "rrf_k", "hybrid_weighting", "weight_body", "weight_symbols",
+    _check_keys(t, {"mode", "top_k", "candidates", "rrf_k", "hybrid_weighting", "fusion", "semantic_weight",
+                    "per_file", "weight_body", "weight_symbols",
                     "weight_path", "glossary", "builtin_glossary", "preload", "max_output_bytes", "related"}, "search")
     cfg.search = SearchConfig(
         mode=_take(t, "mode", str, "hybrid"), top_k=_take(t, "top_k", int, 8),
         candidates=_take(t, "candidates", int, 50), rrf_k=_take(t, "rrf_k", int, 60),
         hybrid_weighting=_take(t, "hybrid_weighting", str, "coverage"),
+        fusion=_take(t, "fusion", str, "auto"), semantic_weight=_take(t, "semantic_weight", float, 0.7),
+        per_file=_take(t, "per_file", int, 2),
         weight_body=_take(t, "weight_body", float, 1.0), weight_symbols=_take(t, "weight_symbols", float, 4.0),
         weight_path=_take(t, "weight_path", float, 2.0),
         max_output_bytes=_take(t, "max_output_bytes", int, 12_000),
@@ -440,6 +448,12 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
         raise ConfigError("[search] related は 0 以上です")
     if cfg.search.hybrid_weighting not in ("coverage", "equal"):
         raise ConfigError("[search] hybrid_weighting は coverage か equal です")
+    if cfg.search.fusion not in FUSIONS:
+        raise ConfigError(f"[search] fusion は {' / '.join(FUSIONS)} のどれかです")
+    if not 0.0 <= cfg.search.semantic_weight <= 1.0:
+        raise ConfigError("[search] semantic_weight は 0 から 1 です")
+    if cfg.search.per_file < 0:
+        raise ConfigError("[search] per_file は 0 以上です")
     if cfg.search.mode not in MODES:
         raise ConfigError(f"[search] mode は {' / '.join(MODES)} のどれかです")
     return cfg
