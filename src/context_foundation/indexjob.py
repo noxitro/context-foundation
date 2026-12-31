@@ -147,6 +147,7 @@ _SHORT_OF_MEMORY = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] )?注意: メモリが足
                               r"|\[E:onnxruntime:.*(?:bad allocation|bad_alloc|Failed to allocate memory)")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CAUSE_TAIL_BYTES = 4096
+CLOCK_SLACK_SECONDS = 10         # 時計が戻っても、この長さまでなら、この回のログとみなす(WSL では、数秒おきに戻ることがある)
 
 
 def _says_out_of_memory(text: str) -> bool:
@@ -163,7 +164,7 @@ def death_cause(log: Path, since: float | None) -> str | None:
     """終わり方を書かずにプロセスが消えたわけを、ログの終わりから読む。メモリが足りなかったなら "memory"、分からなければ
     None。since(仕事が始まった時刻の秒)より前に書かれたままのログは、前の回のものなので使わない。autoindex.py も使う。"""
     try:
-        if since is None or os.stat(log).st_mtime < since - 1:
+        if since is None or os.stat(log).st_mtime < since - CLOCK_SLACK_SECONDS:
             return None
         with open(log, "rb") as f:
             f.seek(0, os.SEEK_END)

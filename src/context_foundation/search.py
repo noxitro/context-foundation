@@ -349,7 +349,7 @@ class Searcher:
         if not len(mat):
             return [], np.zeros(0, dtype=np.float32)
         # mat @ qvec と同じ計算。@ は OpenBLAS を通り、初めの 1 回に作業用のメモリ(32 MB)を取り、取れないとプロセスごと
-        # 終わる。einsum は何も取らず、1 スレッドの @ より速い(40 万 × 768 で 50 ms と 54 ms。24 スレッドの @ は 28 ms)
+        # 終わる。einsum は何も取らず、速さは、1 スレッドの @ と同じくらい(24.5 万 × 384 で 9〜15 ms。24 スレッドの @ は 8〜9 ms)
         scores = np.einsum("ij,j->i", mat, qvec)
         if self._unembedded is not None:
             scores[self._unembedded] = -np.inf

@@ -215,15 +215,17 @@ const until = async (ok) => {
   for (const end = clock() + 20000; !ok() && clock() < end;) await new Promise((done) => timer(done, 5));
 };
 const at = (ago) => new Date(Date.now() - ago * 1000).toISOString();
-const event = (type, ago, data) => fake.events.push({ type, timestamp: at(ago), data });
-const updateDied = (ago) => {                                    // hook が動いて始めた更新が、すぐに消えた
-  event("hook.start", ago, { hookType: "sessionStart" });
-  writeFileSync(join(ws, ".cf", "auto-index.json"), JSON.stringify({ state: "running", pid: Number(pid), started: at(ago) }));
-};
+const event = (type, timestamp, data = {}) => fake.events.push({ type, timestamp, data });
+const hookRan = (time) => event("hook.start", time, { hookType: "sessionStart" });
+const updateDied = (time) => writeFileSync(join(ws, ".cf", "auto-index.json"),               // 始まって、すぐに消えた更新
+  JSON.stringify({ state: "running", pid: Number(pid), started: time }));
 globalThis.fake = { reads: 0, said: [], events: [] };
-event("session.start", 7200, { context: { cwd: ws } });
-if (scene !== "now") updateDied(3600);
-if (scene === "resumed") event("session.resume", 0, {});
+event("session.start", at(7200), { context: { cwd: ws } });
+if (scene !== "now") {
+  hookRan(at(3600));
+  updateDied(at(3600));
+}
+if (scene === "resumed" || scene === "late") event("session.resume", at(0));
 const began = Date.now();
 await import(url);
 const out = {};
@@ -231,12 +233,16 @@ if (scene === "resumed") {
   await until(() => polls > 10);
   Object.assign(out, { polls, reads: fake.reads, seconds: (Date.now() - began) / 1000, early: fake.said.length });
 }
+if (scene === "late") await until(() => polls > 2);                // 前の更新の様子に気づいた後まで
 if (scene === "reloaded") {
   await until(() => fake.reads > 0);
   await new Promise((done) => timer(done, 300));
 } else {
+  const time = at(0), read = fake.reads;
   polls = 0;
-  updateDied(0);
+  updateDied(time);
+  if (scene === "late") await until(() => fake.reads > read);      // hook の出来事が、更新の様子より後に届く
+  hookRan(time);
   await until(() => fake.said.length > 0);
   out.waited = polls;
 }
@@ -246,8 +252,8 @@ process.stdout.write(JSON.stringify({ ...out, said: fake.said }), () => process.
 
 def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_to(tmp_path):
     """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない。再開して、依頼を送らずに置いた
-    セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく(本物の
-    extension.mjs を、偽の SDK で動かす)。"""
+    セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく。hook の
+    出来事が遅れて届いたときは、30 秒おきの読み直しで気づく(本物の extension.mjs を、偽の SDK で動かす)。"""
     from test_auto_index import dead_pid
     plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
     shutil.copytree(REPO / name, plugin / name)
@@ -260,7 +266,7 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
     out = {}
-    for scene in ("reloaded", "now", "resumed"):
+    for scene in ("reloaded", "now", "resumed", "late"):
         ws = tmp_path / scene
         (ws / ".cf").mkdir(parents=True)
         (ws / ".cf" / "index.db").write_bytes(b"")
@@ -271,10 +277,10 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
         assert r.returncode == 0, r
         out[scene] = json.loads(r.stdout)
     assert out["reloaded"]["said"] == []
-    for scene in ("now", "resumed"):
+    for scene, polls in (("now", 2), ("resumed", 2), ("late", 17)):
         (said,) = out[scene]["said"]
         assert said.startswith("[warning] ") and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in said
-        assert out[scene]["waited"] <= 2, out
+        assert out[scene]["waited"] <= polls, out
     # 作業フォルダが分かるまでに 1 回、前の様子に気づいて 1 回、あとは 30 秒おき
     idle = out["resumed"]
     assert idle["polls"] > 10 and idle["early"] == 0 and 0 < idle["reads"] <= 2 + idle["seconds"] // 30, out

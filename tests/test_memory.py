@@ -185,6 +185,7 @@ def test_a_log_of_an_earlier_run_or_no_log_tells_nothing(tmp_path):
     os.utime(log, (time.time() - 60,) * 2)
     assert indexjob.death_cause(log, time.time() - 30) is None
     assert indexjob.death_cause(log, time.time() - 90) == "memory"
+    assert indexjob.death_cause(log, time.time() - 52) == "memory"                   # 始めた後に、時計が 8 秒戻った
     assert indexjob.death_cause(log, None) is None                                   # 始めた時刻を読めない
 
 

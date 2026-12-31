@@ -1571,6 +1571,7 @@ def test_changing_folders_is_planned_first_and_refuses_while_something_runs(tmp_
         act = api(server, "/api/activity")[1]
         assert act["busy"] is False and act["job"]["state"] == "stopped"
         assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": False})
+        assert api(server, "/api/activity")[1]["job"]["state"] == "stopped"       # 止めるものが無かった。止めたとは言わない
     finally:
         stop(server)
 
