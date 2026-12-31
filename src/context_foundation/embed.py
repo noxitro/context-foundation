@@ -877,9 +877,10 @@ class OnnxEmbedder(Embedder):
             idx = order[done:done + self.batch_size]
             short = None
             try:
-                if failures:
-                    # やり直す前に、小さな割り当てが通るかを確かめる。文を分ける tokenizers は、例外にせずにプロセスを
-                    # 終わらせるので(load_tokenizer)、足りないままやり直すと、わけを残さずに消える
+                if failures or not memory_waits:
+                    # 小さな割り当てが通るかを、先に確かめる。文を分ける tokenizers は、例外にせずにプロセスを終わらせる
+                    # ので(load_tokenizer)、足りないまま進むと、わけを残さずに消える。索引づくりは、やり直すときだけ
+                    # (いつも確かめると、通るはずのものまで止まる)。質問は、keyword で答えられるので、いつも確かめる
                     [bytearray(32 << 10) for _ in range(64)]
                 out[idx] = self._run([texts[i] for i in idx])
             except MemoryError as e:

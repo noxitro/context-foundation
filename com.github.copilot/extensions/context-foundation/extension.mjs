@@ -285,6 +285,9 @@ function pidAlive(pid) {
 // 偽の SDK で拡張を動かすスモークテストは、コマンドが終われば終わる)
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
 
+// auto-index.json が、どの回の更新の様子か(無ければ "")
+const autoRun = (st) => (st ? `${st.pid} ${st.started}` : "");
+
 // セッションの始めの自動の更新(hook が切り離して始める ctxf.py auto-index)を見て、書き直しの始まり・進み具合・
 // 終わりを画面に出す(0.5.2 から。lib.mjs の autoIndexStep)。タイムラインに出す(アプリは info と warning を
 // 出さないので、アプリでは見えない。アプリでは、検索の画面の進み具合の欄が同じことを出す)。
@@ -297,7 +300,7 @@ async function watchAutoIndex() {
   const born = Date.now();
   let cf = "";
   let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
-  let started = false;
+  let old = "";           // 拡張が更新を始める前からある様子。始めた更新が書き直すまでは、前の回のものなので、見ない
   let readAt = 0;         // 出来事を読んだ時刻と、そのときの auto-index.json の更新時刻
   let readMtime = 0;
   let prev = {};
@@ -322,15 +325,17 @@ async function watchAutoIndex() {
         cf = autoIndexDir(cwd);
         if (!cf) return;               // 索引が無い作業フォルダでは、hook も何も始めない
         const t0 = Date.now();
+        const before = autoRun(readAutoIndex(cf).st);
         sessionDir = cwd;                // python を探すとき、作業フォルダの下のものを使わない(コマンドより先に動く)
         const r = await runText([ctxfPath(), "auto-index-start", cwd]);
-        started = !r.error && autoStarted(r.out);
-        // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)。拡張だけが読み直された
-        // ときは、待つ長さより古い hook の時刻が残っている。それを使うと、始めた更新が現れる前に、見回りをやめてしまう
-        if (started) anchor = now - (anchor ?? 0) > AUTO_WAIT_MS ? t0 : Math.min(anchor, t0);
+        // 始めたなら、その時刻から待ち、始める前の様子は見ない。拡張だけが読み直されると、hook の時刻と、前の回の結果が残って
+        // いる。それを使うと、始めた更新が現れる前に見回りをやめたり、前の回の結果を、いまのこととして出したりする
+        if (!r.error && autoStarted(r.out)) [anchor, old] = [t0, before];
       }
     }
-    const r = autoIndexStep(prev, { ...readAutoIndex(cf), now, since: anchor ?? Infinity, born, alive: pidAlive });
+    const auto = readAutoIndex(cf);
+    if (old && autoRun(auto.st) === old) auto.st = null;
+    const r = autoIndexStep(prev, { ...auto, now, since: anchor ?? Infinity, born, alive: pidAlive });
     for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
     prev = r.state;
     if (r.stop) return;

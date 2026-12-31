@@ -6,6 +6,7 @@ from argparse import Namespace
 
 import pytest
 
+from context_foundation.embed import HashEmbedder
 from context_foundation.evalkit.data import check_cases, check_results, load_cases, read_jsonl
 from context_foundation.evalkit.metrics import acceptable, aggregate, percentile, score_result
 from context_foundation.evalkit.runner import main as eval_main
@@ -311,6 +312,24 @@ def test_eval_marks_the_methods_chosen_before_the_run(indexed_workspace, tmp_pat
     rows = [json.loads(line) for line in (out / "results.jsonl").read_text(encoding="utf-8").splitlines()]
     assert all(r["returned_bytes"] > 0 for r in rows)
     assert "| hybrid | fixture-run | ○ |" in (out / "summary.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("room", [0, 7])
+def test_eval_stops_when_memory_runs_out(indexed_workspace, tmp_path, monkeypatch, capsys, room):
+    """メモリが足りないと、検索は keyword で答える。その結果を、ほかの手法の成績に混ぜない(空打ちでも、途中の質問でも)。"""
+    real, asked = HashEmbedder.embed_query, []
+
+    def embed_query(self, text):
+        asked.append(text)
+        if len(asked) > room:
+            raise MemoryError("Unable to allocate 9 GiB")
+        return real(self, text)
+    monkeypatch.setattr(HashEmbedder, "embed_query", embed_query)
+    out = tmp_path / "eval"
+    assert eval_main(eval_args(indexed_workspace, out)) == 1
+    err = capsys.readouterr().err
+    assert "PC のメモリが足りないので、評価を止めました" in err and "Unable to allocate 9 GiB" in err
+    assert len(asked) == room + 1 and list(out.iterdir()) == []
 
 
 def test_eval_rejects_invalid_cases(indexed_workspace, tmp_path, capsys):

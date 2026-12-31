@@ -1403,7 +1403,8 @@
     const dl = el("dl", "led");
     if (st && !st.no_index) {
       const state = st.embedding.state;
-      const why = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
+      const why = st.embedding.cause === "memory" ? modesWhy(st)
+        : state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
       const line = el("p", "led-strong");
       line.append(stateDot(state === "ready" ? "ok" : state === "loading" ? "wait" : "off"),
         el("span", null, t("emb_" + state)));
@@ -1980,6 +1981,16 @@
     return hasText("modeName_" + m) ? t("modeName_" + m) : String(m);
   }
 
+  // 使えない方法と、そのわけの文。どれも使えるときは ""。サーバーの文(reason)は、日本語だけ
+  function modesWhy(st) {
+    const off = MODES.filter((m) => !st.modes.includes(m));
+    if (!off.length) return "";
+    const { state, cause, reason } = st.embedding;
+    const key = state === "loading" ? "modeWhyLoading" : cause === "memory" ? "modeWhyMemory" : "modeWhyUnavailable";
+    const text = t(key, { modes: off.map(modeName).join(t("listSep")) });
+    return state === "unavailable" && LANG === "ja" && reason ? text + "。" + reason : text;
+  }
+
   function renderModes() {
     const box = $("mode");
     const st = S.status;
@@ -2004,19 +2015,10 @@
     box.title = t("modeTip_" + S.mode);
     box.disabled = !!S.dead;
     const why = $("mode-why");
-    const off = MODES.filter((m) => !usable.includes(m));
-    if (st && off.length) {
-      box.setAttribute("aria-describedby", "mode-why");
-      why.hidden = false;
-      const state = st.embedding.state;
-      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.map(modeName).join(t("listSep")) });
-      if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
-      why.textContent = text;
-    } else {
-      box.removeAttribute("aria-describedby");
-      why.hidden = true;
-      why.textContent = "";
-    }
+    why.textContent = st ? modesWhy(st) : "";
+    why.hidden = !why.textContent;
+    if (why.hidden) box.removeAttribute("aria-describedby");
+    else box.setAttribute("aria-describedby", "mode-why");
   }
 
   // focusAfter: 結果の中のボタン(「〜で引く」)から選んだとき。押したボタンは描き直しで消えるので、結果に移す
@@ -2407,7 +2409,8 @@
     }
     if (reason) {
       const from = (r.fallback && r.fallback.from) || (S.status && S.status.default_mode) || "hybrid";
-      const key = { loading: "fbLoading", memory: "fbMemory" }[reason] || "fbUnavailable";
+      const key = { loading: "fbLoading", memory: "fbMemory" }[reason] ||
+        (S.status && S.status.embedding.cause === "memory" ? "fbNoMemory" : "fbUnavailable");
       box.append(note("warn", "info", t(key, { from: modeName(from) })));
     }
     if (Array.isArray(r.added_terms) && r.added_terms.length) {

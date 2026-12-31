@@ -95,12 +95,22 @@ def run_metadata(run_id: str, searcher, methods: list[str], top_k: int, corpus_r
 
 def run_retrieval(cases: dict[str, dict], searcher, methods: list[str], run_id: str, top_k: int,
                   log=lambda s: None, max_output_bytes: int = 12_000) -> list[dict]:
+    from ..search import NO_MEMORY
+
+    def run(question: str, m: str, **kw):
+        """質問を方法 m で引く。メモリが足りずに keyword で答えたら、MemoryError(m の成績に、keyword の結果を混ぜない)。"""
+        resp = searcher.search(question, mode=m, **kw)
+        for note in resp.notes:
+            if NO_MEMORY in note:
+                raise MemoryError(note)
+        return resp
+
     rows: list[dict] = []
     for m in methods:      # 空打ち: モデルとベクトルの読み込みを、時間の計測の外に出す
-        searcher.search("warm up", mode=m, top_k=1, check_stale=False)
+        run("warm up", m, top_k=1, check_stale=False)
     for i, (cid, case) in enumerate(cases.items(), 1):
         for m in methods:
-            resp = searcher.search(case["question"], mode=m, top_k=top_k)
+            resp = run(case["question"], m, top_k=top_k)
             row = {
                 "run_id": run_id, "case_id": cid, "method": m, "trial": 1, "status": "completed",
                 "retrieved_evidence": [
@@ -173,9 +183,14 @@ def main(args) -> int:
             print(f"注意: 索引に埋め込みが無いので、{', '.join(skipped)} は回しません(keyword だけ)", file=sys.stderr)
             methods = [m for m in methods if m in available]
         print(f"検索だけの手法を回します: {', '.join(methods)}({len(cases)} 件)", file=sys.stderr)
-        own_rows = run_retrieval(cases, searcher, methods, run_id, args.top_k,
-                                 log=lambda s: print(s, file=sys.stderr) if sys.stderr.isatty() else None,
-                                 max_output_bytes=cfg.search.max_output_bytes)
+        try:
+            own_rows = run_retrieval(cases, searcher, methods, run_id, args.top_k,
+                                     log=lambda s: print(s, file=sys.stderr) if sys.stderr.isatty() else None,
+                                     max_output_bytes=cfg.search.max_output_bytes)
+        except MemoryError as e:
+            sys.stderr.write("PC のメモリが足りないので、評価を止めました。ほかのプログラムを閉じてから、もう一度流してください"
+                             f"({' '.join(str(e).split()) or 'MemoryError'})\n")
+            return 1
         runs.append(run_metadata(run_id, searcher, methods, args.top_k, args.corpus_revision, cfg.search,
                                  candidates))
         _write_jsonl(out / "results.jsonl", own_rows)

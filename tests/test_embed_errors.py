@@ -298,6 +298,17 @@ def test_a_retry_first_checks_that_small_allocations_go_through(waits, monkeypat
     assert session.sizes == [1] and len(asked) == 3 and waits == [2, 10, 30]
 
 
+def test_a_question_first_checks_that_small_allocations_go_through(waits, monkeypatch):
+    """質問は、やり直さずに keyword で答える。文を分けるところで、プロセスごと消えないように、いつも先に確かめる。"""
+    session = _Tight(CPU_PROVIDER)
+    emb = _embedder(session, [])
+    assert emb.embed_query("a").shape == (4,) and session.sizes == [1]
+    monkeypatch.setattr(embed, "bytearray", lambda size: bytes(1 << 60), raising=False)
+    with pytest.raises(MemoryError):
+        emb.embed_query("a")
+    assert session.sizes == [1] and waits == []
+
+
 def test_a_question_does_not_wait_for_memory(waits):
     emb = _embedder(_Tight(CPU_PROVIDER, short=1), [])
     with pytest.raises(MemoryError):                              # 検索を何十秒も待たせない

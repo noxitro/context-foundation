@@ -17,6 +17,7 @@ import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
+import context_foundation.search as search_module
 from context_foundation import autoindex, embed, indexjob
 from context_foundation.config import find_config, load_config
 from context_foundation.sysinfo import process_start_id
@@ -435,6 +436,7 @@ def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, m
     ("en-US", "This PC is low on memory, so this used Keyword instead of Meaning")])
 def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypatch, locale, text):
     page = open_page(server, locale=locale)
+    expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))     # 状態を読むまでは、方法を選べない
     page.locator("#mode").select_option("semantic")
 
     def no_room(self, q):
@@ -448,6 +450,29 @@ def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypa
     search(page, "buffer pool")
     expect(page.locator("#notes")).not_to_contain_text(text)
     assert page.errors == []
+
+
+@pytest.mark.parametrize("locale, why, told", [
+    ("ja-JP", "PC のメモリが足りず、「組み合わせ・意味」を使えません。ほかのプログラムを閉じてから、検索の画面を起動し直してください",
+     "PC のメモリが足りないため、「組み合わせ」ではなく「語の一致」で引きました"),
+    ("en-US", "Not available because this PC is low on memory: Combined, Meaning. Close other programs, then restart the search page",
+     "This PC is low on memory, so this used Keyword instead of Combined")])
+def test_a_model_that_did_not_fit_in_memory_is_not_blamed_on_the_index(open_page, indexed_workspace, monkeypatch, locale, why,
+                                                                       told):
+    def no_room(cfg):
+        raise embed.ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)")
+    monkeypatch.setattr(search_module, "make_embedder", no_room)
+    ui = start(load_config(find_config(None, start=indexed_workspace)))
+    try:
+        page = open_page(ui, locale=locale)
+        expect(page.locator("#mode-why")).to_contain_text(why)
+        search(page, "save game slot")
+        expect(page.locator("#notes")).to_contain_text(told)
+        page.locator(".to-settings").click()
+        expect(page.locator("#setv .led-sub", has_text=why)).to_be_visible()
+        assert page.errors == []
+    finally:
+        stop(ui)
 
 
 def test_the_english_page_has_its_own_words(open_page, server):

@@ -72,7 +72,8 @@ GET /api/status → 200
     "default_mode": "hybrid",                 設定の既定の方法(今 使えるとは限らない)
     "top_k": {"default": 20, "max": 50},
     "max_query_bytes": 8192,
-    "embedding": {"state": "ready" | "loading" | "unavailable", "reason": "<日本語の短い文>" | null},
+    "embedding": {"state": "ready" | "loading" | "unavailable", "reason": "<日本語の短い文>" | null,
+                  "cause": "memory"},                            cause は、メモリが足りずに使えないときだけ付く
     "auto_update": null | {"enabled": bool, "state": "running" | "stopped" | ..., "result": ..., "started": ...,
                           "finished": ..., "progress": {...}},   autoindex.read_state のまま
     "auto_update_text": "<日本語の 1〜2 行>" | null,             auto_update を人が読む形にしたもの
@@ -564,6 +565,7 @@ class UiState:
         self.searcher = None                        # 埋め込みを読み込めたら、読み込んだ Searcher に替える
         self.embedding = "unavailable"
         self.embedding_reason: str | None = None
+        self.embedding_cause: str | None = None     # メモリが足りずに使えないときだけ "memory"(_set_embedding)
         self._editor_arg = editor
         self.editor = None
         self.launch = launch
@@ -729,9 +731,6 @@ class UiState:
         from .embed import ModelNeedsMemory, ModelUnavailable
         from .search import Searcher
         cfg = self.cfg
-        # メモリが足りなかったときに足す文(読み込めなかったことを、サーバーが終わるまで覚えているので)
-        restart = ("。ほかのプログラムを閉じてから、検索の画面を起動し直してください"
-                   "(Copilot から開いた画面は、新しいセッションで開き直します)")
         try:
             s = Searcher.from_config(cfg, workspace=cfg.workspace)
             emb_meta = s.meta().get("embedding")
@@ -741,18 +740,22 @@ class UiState:
             try:
                 emb = s._get_embedder()
             except ModelUnavailable as e:
-                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0]
-                                    + (restart if isinstance(e, ModelNeedsMemory) else ""))
+                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0],
+                                    "memory" if isinstance(e, ModelNeedsMemory) else None)
                 return
             mismatch = s._embedding_mismatch(emb, emb_meta)
             if mismatch:
                 self._set_embedding("unavailable", "索引の埋め込みと、今の設定のモデルが合いません(索引を作り直すと直ります)")
                 return
-            s._load_vectors()
-            emb.embed_query("warm up")
+            try:
+                s._load_vectors()
+                emb.embed_query("warm up")
+            except MemoryError:
+                pass    # モデルは読めた。足りない間は、検索のたびに keyword で答え、メモリが空けば戻る(Searcher.search)
         except Exception as e:      # 誤りで裏のスレッドを黙って終わらせない(状態に、わけを残す)
-            self._set_embedding("unavailable", f"埋め込みを読み込めませんでした: {type(e).__name__}: "
-                                + (str(e).splitlines() or [""])[0] + (restart if isinstance(e, MemoryError) else ""))
+            why = (str(e).splitlines() or [""])[0]
+            self._set_embedding("unavailable", f"埋め込みを読み込めませんでした: {type(e).__name__}" + (f": {why}" if why else ""),
+                                "memory" if isinstance(e, MemoryError) else None)
             return
         with self.lock:
             if self.cfg is not cfg:     # 読み込んでいる間に、設定が替わった(替わった設定で、読み込み直している)
@@ -760,9 +763,9 @@ class UiState:
             self.searcher = s
             self.embedding, self.embedding_reason = "ready", None
 
-    def _set_embedding(self, state: str, reason: str | None) -> None:
+    def _set_embedding(self, state: str, reason: str | None, cause: str | None = None) -> None:
         with self.lock:
-            self.embedding, self.embedding_reason = state, reason
+            self.embedding, self.embedding_reason, self.embedding_cause = state, reason, cause
 
     # ---- API の中身
     def retry_warm_up_if_index_changed(self) -> bool:
@@ -899,6 +902,7 @@ class UiState:
             st = self.searcher.status(fallback=False)       # 画面は fallback_files を出さない(全走査を省く)
             info = self.searcher.index_info()
             embedding, reason = self.embedding, self.embedding_reason
+            cause = self.embedding_cause if embedding == "unavailable" else None
             stats = st.get("stats") or {}
             if not isinstance(stats, dict) or not isinstance(st.get("sources", []), list):
                 raise ValueError("索引の meta の stats・sources の形が違います")
@@ -923,7 +927,7 @@ class UiState:
             "default_mode": self.cfg.search.mode,
             "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K},
             "max_query_bytes": _max_query_bytes(),
-            "embedding": {"state": embedding, "reason": reason},
+            "embedding": {"state": embedding, "reason": reason, **({"cause": cause} if cause else {})},
             "auto_update": act["auto_update"],
             "auto_update_text": act["auto_update_text"],
             "editor": {"available": bool(self.editor), "name": "VS Code" if self.editor else None},

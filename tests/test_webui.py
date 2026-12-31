@@ -1237,21 +1237,44 @@ def test_a_search_that_ran_out_of_memory_says_so_and_the_next_one_comes_back(ind
         stop(ui)
 
 
-def test_the_page_says_what_to_do_when_the_model_did_not_fit_in_memory(indexed_workspace, monkeypatch):
-    """読み込めなかったことは、サーバーが終わるまで覚えている。メモリが足りなかったときだけ、起動し直すことを書く。"""
+@pytest.mark.parametrize("where", ["vectors", "question"])
+def test_memory_that_ran_out_while_the_page_opened_is_not_remembered(indexed_workspace, monkeypatch, where):
+    """画面を開いたときの読み込みで、モデルを読めた後に足りなくなっても、使えないことにしない。空けば、次の検索から戻る。"""
+    import context_foundation.search as search_module
+    ui = start(load_config(indexed_workspace / ".cf" / "config.toml"), warm=False)
+
+    def no_room(*args):
+        raise MemoryError("Unable to allocate 9 GiB")
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(*((search_module, "load_vectors") if where == "vectors" else (HashEmbedder, "embed_query")), no_room)
+            ui.state.start_warm_up().join(60)
+            for _ in range(2):
+                status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+                assert status == 200 and r["mode"] == "keyword" and r["passages"]
+                assert r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "memory"}
+        _, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert r["mode"] == "semantic" and r["fallback"] is None
+    finally:
+        stop(ui)
+
+
+def test_the_status_tells_when_the_model_did_not_fit_in_memory(indexed_workspace, monkeypatch):
+    """モデルを読めなかったことは、サーバーが終わるまで覚えている。メモリが足りなかったときは、画面が、することを出せるように、
+    わけの種類を付ける。"""
     import context_foundation.search as search_module
     from context_foundation.embed import ModelNeedsMemory, ModelUnavailable
     state = UiState(load_config(indexed_workspace / ".cf" / "config.toml"), editor=None)
-    for error, restart in ((ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)"), True),
-                           (MemoryError("Unable to allocate 9 GiB"), True), (MemoryError(), True),
-                           (ModelUnavailable("モデルが見つかりません"), False), (RuntimeError("壊れています"), False)):
+    for error, cause in ((ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)"), "memory"),
+                         (MemoryError("Unable to allocate 9 GiB"), "memory"), (MemoryError(), "memory"),
+                         (ModelUnavailable("モデルが見つかりません"), None), (RuntimeError("壊れています"), None)):
         def fail(cfg, error=error):
             raise error
         monkeypatch.setattr(search_module, "make_embedder", fail)
-        state.searcher = None
-        state._warm_up()
-        assert state.embedding == "unavailable" and (str(error).splitlines() or [""])[0] in state.embedding_reason
-        assert ("検索の画面を起動し直してください" in state.embedding_reason) is restart, state.embedding_reason
+        state.start_warm_up().join(60)
+        emb = state.status()["embedding"]
+        assert emb["state"] == "unavailable" and emb.get("cause") == cause, emb
+        assert (str(error) or "MemoryError") in emb["reason"] and not emb["reason"].endswith(": "), emb
 
 
 def test_a_request_line_that_cannot_be_split_is_400(ui, monkeypatch, capsys):
