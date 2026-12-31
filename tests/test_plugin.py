@@ -233,7 +233,7 @@ if (scene === "resumed") {
   await until(() => polls > 10);
   Object.assign(out, { polls, reads: fake.reads, seconds: (Date.now() - began) / 1000, early: fake.said.length });
 }
-if (scene === "late") await until(() => polls > 2);                // 前の更新の様子に気づいた後まで
+if (scene === "late" || scene === "restarted") await until(() => polls > 2);       // 前の更新の様子に気づいた後まで
 if (scene === "reloaded") {
   await until(() => fake.reads > 0);
   await new Promise((done) => timer(done, 300));
@@ -242,7 +242,7 @@ if (scene === "reloaded") {
   polls = 0;
   updateDied(time);
   if (scene === "late") await until(() => fake.reads > read);      // hook の出来事が、更新の様子より後に届く
-  hookRan(time);
+  if (scene !== "restarted") hookRan(time);
   await until(() => fake.said.length > 0);
   out.waited = polls;
 }
@@ -253,7 +253,8 @@ process.stdout.write(JSON.stringify({ ...out, said: fake.said }), () => process.
 def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_to(tmp_path):
     """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない。再開して、依頼を送らずに置いた
     セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく。hook の
-    出来事が遅れて届いたときは、30 秒おきの読み直しで気づく(本物の extension.mjs を、偽の SDK で動かす)。"""
+    出来事が遅れて届いたときは、30 秒おきの読み直しで気づく。読み直された拡張が自分で始めた更新は、前の hook の時刻が残って
+    いても追う(本物の extension.mjs を、偽の SDK で動かす)。"""
     from test_auto_index import dead_pid
     plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
     shutil.copytree(REPO / name, plugin / name)
@@ -266,18 +267,23 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
     out = {}
-    for scene in ("reloaded", "now", "resumed", "late"):
+    for scene in ("reloaded", "now", "resumed", "late", "restarted"):
         ws = tmp_path / scene
         (ws / ".cf").mkdir(parents=True)
         (ws / ".cf" / "index.db").write_bytes(b"")
         (ws / ".cf" / "auto-index.log").write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
-        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)
+        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)。restarted だけは、始めたと
+        # 答える入口を置く
+        path = str(ws)
+        if scene == "restarted":
+            path = str(Path(sys.executable).parent)
+            (plugin / "ctxf.py").write_text("import json; print(json.dumps({'started': 1}))\n", encoding="utf-8")
         r = run_node("--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri(), str(ws),
-                     str(dead_pid()), scene, cwd=tmp_path, env={**env, "PATH": str(ws)})
+                     str(dead_pid()), scene, cwd=tmp_path, env={**env, "PATH": path})
         assert r.returncode == 0, r
         out[scene] = json.loads(r.stdout)
     assert out["reloaded"]["said"] == []
-    for scene, polls in (("now", 2), ("resumed", 2), ("late", 17)):
+    for scene, polls in (("now", 2), ("resumed", 2), ("late", 17), ("restarted", 2)):
         (said,) = out[scene]["said"]
         assert said.startswith("[warning] ") and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in said
         assert out[scene]["waited"] <= polls, out

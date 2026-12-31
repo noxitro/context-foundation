@@ -133,6 +133,9 @@ ENDS = [                                              # ログの終わりと、
     ("terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc\n", "memory"),
     ("Traceback (most recent call last):\nnumpy._core._exceptions._ArrayMemoryError: Unable to allocate 9 GiB\n", "memory"),
     ("Traceback (most recent call last):\nMemoryError\n", "memory"),
+    # 自動の更新が、終わり方を書くときにも足りなかった(cli.py の cmd_auto_index の文)
+    ("[12:34:56] 取り込み中\n自動の差分更新を始められませんでした: MemoryError: \n", "memory"),
+    ("自動の差分更新を始められませんでした: PermissionError: MemoryError.cs\n", None),
     # 何も書かずに終わったとき: 最後の行が、足りなくて待つ知らせか、onnxruntime が割り当てに失敗した記録
     (WAITING, "memory"),
     ("[12:34:56] " + WAITING + "\n", "memory"),                                      # 自動の更新のログは、頭に時刻が付く
@@ -179,13 +182,13 @@ def test_the_note_before_waiting_for_memory_is_one_of_those_ends(tmp_path, monke
 
 
 def test_a_log_of_an_earlier_run_or_no_log_tells_nothing(tmp_path):
-    log = tmp_path / "a.log"
-    assert indexjob.death_cause(log, time.time()) is None
+    log, now = tmp_path / "a.log", time.time()
+    assert indexjob.death_cause(log, now) is None
     log.write_text(GIVING_UP, encoding="utf-8")
-    os.utime(log, (time.time() - 60,) * 2)
-    assert indexjob.death_cause(log, time.time() - 30) is None
-    assert indexjob.death_cause(log, time.time() - 90) == "memory"
-    assert indexjob.death_cause(log, time.time() - 52) == "memory"                   # 始めた後に、時計が 8 秒戻った
+    os.utime(log, (now - 60,) * 2)
+    assert indexjob.death_cause(log, now - 30) is None
+    assert indexjob.death_cause(log, now - 90) == "memory"
+    assert indexjob.death_cause(log, now - 52) == "memory"                           # 始めた後に、時計が 8 秒戻った
     assert indexjob.death_cause(log, None) is None                                   # 始めた時刻を読めない
 
 

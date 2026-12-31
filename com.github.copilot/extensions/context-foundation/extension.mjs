@@ -325,8 +325,9 @@ async function watchAutoIndex() {
         sessionDir = cwd;                // python を探すとき、作業フォルダの下のものを使わない(コマンドより先に動く)
         const r = await runText([ctxfPath(), "auto-index-start", cwd]);
         started = !r.error && autoStarted(r.out);
-        // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)
-        if (started) anchor = Math.min(anchor ?? t0, t0);
+        // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)。拡張だけが読み直された
+        // ときは、待つ長さより古い hook の時刻が残っている。それを使うと、始めた更新が現れる前に、見回りをやめてしまう
+        if (started) anchor = now - (anchor ?? 0) > AUTO_WAIT_MS ? t0 : Math.min(anchor, t0);
       }
     }
     const r = autoIndexStep(prev, { ...readAutoIndex(cf), now, since: anchor ?? Infinity, born, alive: pidAlive });

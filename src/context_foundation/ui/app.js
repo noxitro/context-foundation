@@ -2398,7 +2398,8 @@
     }
     if (!r) return;
     // 意味の検索が使えない(unavailable)ことは、方法の下(mode-why)に出ている。代わりに keyword で引いた知らせは、
-    // 初めて代わったときの結果にだけ出す(読み込み中(loading)は、待てば使えるので、毎回出す)
+    // 初めて代わったときの結果にだけ出す(読み込み中(loading)と、途中でメモリが足りなくなったとき(memory)は、次の検索では
+    // 使えるかもしれないので、毎回出す)
     let reason = degradedReason();
     if (reason === "unavailable") {
       if (!S.toldUnavailable) S.toldUnavailable = r;
@@ -2406,7 +2407,8 @@
     }
     if (reason) {
       const from = (r.fallback && r.fallback.from) || (S.status && S.status.default_mode) || "hybrid";
-      box.append(note("warn", "info", t(reason === "loading" ? "fbLoading" : "fbUnavailable", { from: modeName(from) })));
+      const key = { loading: "fbLoading", memory: "fbMemory" }[reason] || "fbUnavailable";
+      box.append(note("warn", "info", t(key, { from: modeName(from) })));
     }
     if (Array.isArray(r.added_terms) && r.added_terms.length) {
       box.append(note("info", "info", t("addedTerms", { terms: r.added_terms.join(", ") })));

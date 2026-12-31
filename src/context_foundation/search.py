@@ -82,6 +82,8 @@ DOCUMENT_SHARE = 0.5
 SAME_LANGUAGE_COVERAGE = 0.5
 # 点でまとめるときに、keyword・semantic それぞれから取る候補の数の下限(設定の candidates がこれより多ければ、そちら)
 SCORE_CANDIDATES = 100
+# メモリが足りずに keyword で答えたときの、note のわけの頭(画面のサーバーも、これで見分ける)
+NO_MEMORY = "this PC has too little free memory"
 
 
 def fuse_scores(kw: list[tuple[int, float]], sem: list[tuple[int, float]], scores: np.ndarray,
@@ -256,10 +258,11 @@ class Searcher:
         if self._vectors is None:
             emb = self._meta["embedding"]
             with closing(open_readonly(self.index_path)) as db:
-                self._vectors = load_vectors(db, emb["dim"], emb.get("vector_dtype", "float16"))
+                vectors = load_vectors(db, emb["dim"], emb.get("vector_dtype", "float16"))
             # 中身が無いので埋め込まなかった passage(indexer.has_content)は、意味検索の結果に入れない
-            unembedded = ~self._vectors.any(axis=1)
+            unembedded = ~vectors.any(axis=1)
             self._unembedded = unembedded if unembedded.any() else None
+            self._vectors = vectors      # 最後に入れる(途中でメモリが足りなくなっても、半端なものを次の検索で使わない)
         return self._vectors
 
     def _get_embedder(self) -> Embedder:
@@ -374,17 +377,28 @@ class Searcher:
         top_k = max(1, min(int(top_k or self.search_cfg.top_k), 50))
         # 質問を埋め込んでいる間に索引が作り直されると、前の索引のベクトルの id で、新しい索引の passage を
         # 引いてしまう(作り直すと id が振り直される)。開いた索引が違えば、読み込み直してやり直す
-        # (3 回目は確かめずに進める。続けて作り直されることは、まず無い)
-        for attempt in range(3):
-            resp = self._search_once(t0, query, requested, top_k, source_ids, check_stale, verify=attempt < 2)
+        # (3 回目は確かめずに進める。続けて作り直されることは、まず無い)。
+        # モデルは読めても、索引のベクトルを読むとき・質問を計算するとき・点を並べるときに、PC のメモリが足りなくなることが
+        # ある。1 度だけ、keyword で答え直す(4 回目は、そのための分)。覚えておかないので、メモリが空けば、次の検索から戻る
+        no_memory = ""
+        for attempt in range(4):
+            try:
+                resp = self._search_once(t0, query, requested, top_k, source_ids, check_stale, verify=attempt < 2,
+                                         no_memory=no_memory)
+            except MemoryError as e:
+                if requested == "keyword" or no_memory:
+                    raise
+                no_memory = (str(e).splitlines() or [""])[0] or type(e).__name__        # 文の無いこともある
+                continue
             if resp is not None:
                 return resp
             self._sig = None
         raise AssertionError("unreachable")
 
     def _search_once(self, t0: float, query: str, requested: str, top_k: int, source_ids: list[str] | None,
-                     check_stale: bool, verify: bool) -> SearchResponse | None:
-        """1 回の検索。verify で、開いた索引が読み込んだものと違うと分かったら None(呼び出し側がやり直す)。"""
+                     check_stale: bool, verify: bool, no_memory: str = "") -> SearchResponse | None:
+        """1 回の検索。verify で、開いた索引が読み込んだものと違うと分かったら None(呼び出し側がやり直す)。
+        no_memory は、前の回にメモリが足りなくなったわけ。あれば、意味の検索をせずに keyword で答える。"""
         c = self.search_cfg
         self._refresh()
         meta = self._meta
@@ -426,6 +440,8 @@ class Searcher:
             reason = None
             if not emb_meta:
                 reason = "the index has no embeddings (built keyword-only)"
+            elif no_memory:
+                reason = f"{NO_MEMORY} for it right now ({no_memory})"
             else:
                 t = time.perf_counter()
                 loaded_before = self._embedder is not None and self._vectors is not None
@@ -440,7 +456,7 @@ class Searcher:
                         qvec = emb.embed_query(q)
                         timings["embed_ms"] = round((time.perf_counter() - t) * 1000, 1)
                 except ModelUnavailable as e:
-                    what = ("this PC has too little free memory to load the embedding model"
+                    what = (f"{NO_MEMORY} to load the embedding model"
                             if isinstance(e, ModelNeedsMemory) else "the embedding model is not available locally")
                     reason = f"{what} ({str(e).splitlines()[0]})"
             if reason:

@@ -165,9 +165,10 @@ GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(
     "index": {"created_at": ..., "files": N, "chunks": N, ...},
     "roots": {"<source>": "<絶対パス>"},     結果に出た source のルート
     "embedding": "ready" | "loading" | "unavailable",
-    "fallback": null | {"from": "hybrid", "to": "keyword", "reason": "loading" | "unavailable"},
+    "fallback": null | {"from": "hybrid", "to": "keyword", "reason": "loading" | "unavailable" | "memory"},
                                              埋め込みが使えず keyword に切り替えたとき(loading は、少し待って
-                                             検索し直せば意味検索も使える)
+                                             検索し直せば意味検索も使える。memory は、この検索の途中で PC のメモリが
+                                             足りなくなったとき。空けば、次の検索から戻る)
     "passages": [{
         "rank": 1, "source": "engine", "source_id": "engine", "path": "Render/BufferPool.cpp",
         "start_line": 10, "end_line": 42, "kind": "function", "part": null,
@@ -725,9 +726,12 @@ class UiState:
         return th
 
     def _warm_up(self) -> None:
-        from .embed import ModelUnavailable
+        from .embed import ModelNeedsMemory, ModelUnavailable
         from .search import Searcher
         cfg = self.cfg
+        # メモリが足りなかったときに足す文(読み込めなかったことを、サーバーが終わるまで覚えているので)
+        restart = ("。ほかのプログラムを閉じてから、検索の画面を起動し直してください"
+                   "(Copilot から開いた画面は、新しいセッションで開き直します)")
         try:
             s = Searcher.from_config(cfg, workspace=cfg.workspace)
             emb_meta = s.meta().get("embedding")
@@ -737,7 +741,8 @@ class UiState:
             try:
                 emb = s._get_embedder()
             except ModelUnavailable as e:
-                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0])
+                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0]
+                                    + (restart if isinstance(e, ModelNeedsMemory) else ""))
                 return
             mismatch = s._embedding_mismatch(emb, emb_meta)
             if mismatch:
@@ -747,7 +752,7 @@ class UiState:
             emb.embed_query("warm up")
         except Exception as e:      # 誤りで裏のスレッドを黙って終わらせない(状態に、わけを残す)
             self._set_embedding("unavailable", f"埋め込みを読み込めませんでした: {type(e).__name__}: "
-                                + (str(e).splitlines() or [""])[0])
+                                + (str(e).splitlines() or [""])[0] + (restart if isinstance(e, MemoryError) else ""))
             return
         with self.lock:
             if self.cfg is not cfg:     # 読み込んでいる間に、設定が替わった(替わった設定で、読み込み直している)
@@ -1338,7 +1343,7 @@ class UiState:
                     "notes": notes, "default_changed": bool(before and after != before)}
 
     def search(self, params: dict[str, list[str]]) -> dict:
-        from .search import UnknownSourceError
+        from .search import NO_MEMORY, UnknownSourceError
         self.adopt()
         if self.cfg is None:
             raise ApiError(409, "no_index_yet", "索引がまだありません。設定の表示で作れます")
@@ -1386,7 +1391,8 @@ class UiState:
                                  "a few seconds for meaning-based results." if embedding == "loading" else
                               "Meaning-based search is not available here; searched by keyword only.")
         elif resp.mode != resp.requested_mode:
-            fallback = {"from": resp.requested_mode, "to": resp.mode, "reason": "unavailable"}
+            short = any(NO_MEMORY in n for n in resp.notes)
+            fallback = {"from": resp.requested_mode, "to": resp.mode, "reason": "memory" if short else "unavailable"}
         out = resp.to_dict()
         for p in out["passages"]:
             p["source"] = p["source_id"]

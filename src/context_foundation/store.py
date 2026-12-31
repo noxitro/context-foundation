@@ -196,15 +196,15 @@ def load_meta(path: Path) -> dict:
 
 
 def load_vectors(db: sqlite3.Connection, dim: int, dtype: str) -> np.ndarray:
-    """全 passage のベクトルを、id の順(行 i が id i+1)の float32 の行列にする。無ければ 0 行。"""
+    """全 passage のベクトルを、id の順(行 i が id i+1)の float32 の行列にする。無ければ 0 行。
+    かたまりを 1 つずつ読む(全部を先に読むと、保存の形の分だけ、使うメモリの頂点が上がる)。"""
     import numpy as np
-    rows = db.execute("SELECT first_id, count, data FROM vectors ORDER BY block").fetchall()
-    if not rows:
+    total = db.execute("SELECT sum(count) FROM vectors").fetchone()[0]
+    if not total:
         return np.zeros((0, dim), dtype=np.float32)
-    total = sum(r[1] for r in rows)
     out = np.empty((total, dim), dtype=np.float32)
     pos = 0
-    for first_id, count, data in rows:
+    for first_id, count, data in db.execute("SELECT first_id, count, data FROM vectors ORDER BY block"):
         if first_id != pos + 1:
             raise IndexError_(f"索引のベクトルの並びが壊れています。`{command_hint('index')}` で作り直してください")
         out[pos:pos + count] = np.frombuffer(data, dtype=dtype).reshape(count, dim)

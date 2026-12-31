@@ -1,7 +1,7 @@
 // lib.mjs の単体テスト(node --test。tests/test_plugin.py から流す)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -906,6 +906,10 @@ test("autoIndexStep: 書き直しを始める前に消えた更新も、わけ�
     // 見回りの前に消えた。待ちの起点(この例では 4 秒前)より後に始まっているので、このセッションのもの
     const gone = look({}, { alive: () => false });
     assert.deepEqual([texts(gone), gone.stop], [[[why, "warning"]], true]);
+    // 手で流した更新は、ログを書き直さない。前の回のログのわけを、いま消えた更新のわけにしない
+    const before = new Date(Date.now() - AUTO_WAIT_MS - 5000);
+    utimesSync(join(cf, "auto-index.log"), before, before);
+    assert.deepEqual(texts(look({}, { alive: () => false })), [[why.replace("PC のメモリが足りず、", ""), "warning"]]);
     // 前のセッションの更新が消えた跡は、出さない。hook がまだ動いていない(起点が無い)間も、出さない
     assert.deepEqual(look({}, { alive: () => false, since: Infinity }).notes, []);
     put({ state: "running", pid: 5, started: at(T - 4000 - AUTO_FRESH_MS - 1) }, gaveUp);
@@ -920,14 +924,15 @@ test("readAutoIndex: ログは、走っていると書いてある間だけ読�
   const cf = mkdtempSync(join(tmpdir(), "cf-auto-"));
   try {
     const logPath = join(cf, "auto-index.log");
-    assert.deepEqual(readAutoIndex(cf), { st: null, mtime: 0, log: "", logPath });
+    assert.deepEqual(readAutoIndex(cf), { st: null, mtime: 0, log: "", logMtime: 0, logPath });
     writeFileSync(logPath, "x\n");
     writeFileSync(join(cf, "auto-index.json"), '{"state":"done"}');
     const done = readAutoIndex(cf);
     assert.deepEqual([done.st, done.log], [{ state: "done" }, ""]);
     assert.ok(done.mtime > 0);
     writeFileSync(join(cf, "auto-index.json"), '{"state":"running","pid":5}');
-    assert.equal(readAutoIndex(cf).log, "x\n");
+    const running = readAutoIndex(cf);
+    assert.deepEqual([running.log, running.logMtime > 0], ["x\n", true]);
     writeFileSync(join(cf, "auto-index.json"), '{"state":');
     assert.deepEqual([readAutoIndex(cf).st, readAutoIndex(cf).log], [null, ""]);
   } finally {

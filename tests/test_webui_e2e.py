@@ -430,6 +430,26 @@ def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, m
     assert "ONNX" not in page.locator("#setv .led-flag", has_text=text).text_content()
 
 
+@pytest.mark.parametrize("locale, text", [
+    ("ja-JP", "PC のメモリが足りないため、「意味」ではなく「語の一致」で引きました"),
+    ("en-US", "This PC is low on memory, so this used Keyword instead of Meaning")])
+def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypatch, locale, text):
+    page = open_page(server, locale=locale)
+    page.locator("#mode").select_option("semantic")
+
+    def no_room(self, q):
+        raise MemoryError
+    with monkeypatch.context() as m:
+        m.setattr(embed.HashEmbedder, "embed_query", no_room)
+        for q in ("save game slot", "job scheduler worker thread"):
+            search(page, q)
+            expect(page).to_have_url(re.compile("#q=" + q.split()[0]))
+            expect(page.locator("#notes")).to_contain_text(text)
+    search(page, "buffer pool")
+    expect(page.locator("#notes")).not_to_contain_text(text)
+    assert page.errors == []
+
+
 def test_the_english_page_has_its_own_words(open_page, server):
     page = open_page(server, locale="en-US")
     labels = [o.inner_text() for o in page.locator("#mode option").all()]

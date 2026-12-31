@@ -135,12 +135,12 @@ def _settled(raw: dict, read) -> tuple[dict, bool]:
 
 
 # 部品が、メモリを割り当てられずにプロセスごと終わるときに書く行(OpenBLAS・Rust の部品・C++ の部品)と、Python の
-# MemoryError。OpenBLAS と Rust の部品は、いくつものスレッドが同時に書く(行がつながることも、数字の前後で切れて混ざる
-# ことも、最後の行が途中で切れることもある)ので、行の途中でも、頭だけでも見つける。ほかは行の頭だけを見る(ファイルの
-# 名前や、注意の行に入った MemoryError を拾わない)
+# MemoryError(自動の更新では、頭にこちらの文が付く。cli.py の cmd_auto_index)。OpenBLAS と Rust の部品は、いくつもの
+# スレッドが同時に書く(行がつながることも、数字の前後で切れて混ざることも、最後の行が途中で切れることもある)ので、行の
+# 途中でも、頭だけでも見つける。ほかは行の頭だけを見る(ファイルの名前や、注意の行に入った MemoryError を拾わない)
 _OUT_OF_MEMORY = re.compile(r"OpenBLAS error: Memory allocation|memory allocation of \d+ bytes failed"
                             r"|^(?:memory allocation of |terminate called after throwing an instance of 'std::bad_alloc'"
-                            r"|[\w.]*MemoryError(?::|\s*$))", re.MULTILINE)
+                            r"|(?:自動の差分更新を始められませんでした: )?[\w.]*MemoryError(?::|\s*$))", re.MULTILINE)
 # 何も書かずに終わる部品もある。最後の行が、足りなくて待つときのこちらの知らせ(embed.py の _wait_for_memory。自動の
 # 更新では、頭に時刻が付く)か、onnxruntime が割り当てに失敗した記録なら、足りないまま消えたとみなす
 _SHORT_OF_MEMORY = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] )?注意: メモリが足りないので"

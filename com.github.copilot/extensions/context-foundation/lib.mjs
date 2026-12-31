@@ -279,14 +279,17 @@ export function readAutoIndex(cf) {
       return "";
     }
   };
-  let mtime = 0;
-  try {
-    mtime = statSync(file).mtimeMs;
-  } catch {
-    // まだ無い
-  }
+  const written = (path) => {
+    try {
+      return statSync(path).mtimeMs;
+    } catch {
+      return 0;                        // まだ無い
+    }
+  };
+  const mtime = written(file);
   const st = autoStateOf(read(file));
-  return { st, mtime, log: st?.state === "running" ? read(logPath) : "", logPath };
+  const running = st?.state === "running";
+  return { st, mtime, log: running ? read(logPath) : "", logMtime: running ? written(logPath) : 0, logPath };
 }
 
 // "2026-12-07T10:00:00+0900"(Python の %z)を ms に。読めなければ null
@@ -305,7 +308,7 @@ const endPeriod = (s) => {
 // 足りなくて待つときの知らせか、onnxruntime が割り当てに失敗した記録か)
 const OUT_OF_MEMORY = new RegExp("OpenBLAS error: Memory allocation|memory allocation of \\d+ bytes failed" +
   "|^(?:memory allocation of |terminate called after throwing an instance of 'std::bad_alloc'" +
-  "|[\\w.]*MemoryError(?::|\\s*$))", "m");
+  "|(?:自動の差分更新を始められませんでした: )?[\\w.]*MemoryError(?::|\\s*$))", "m");
 const SHORT_OF_MEMORY = new RegExp("^(?:\\[\\d\\d:\\d\\d:\\d\\d\\] )?注意: メモリが足りないので" +
   "|\\[E:onnxruntime:.*(?:bad allocation|bad_alloc|Failed to allocate memory)");
 export function saysOutOfMemory(log) {
@@ -314,8 +317,8 @@ export function saysOutOfMemory(log) {
 }
 
 // 1 回分の見回り。prev は前に返した state(初めは {})。input は
-//   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), log: auto-index.log の中身, logPath
-//     (ここまでは readAutoIndex が返すもの), now,
+//   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), log: auto-index.log の中身,
+//     logMtime: その更新時刻, logPath(ここまでは readAutoIndex が返すもの), now,
 //     since: 待ちの起点(autoAnchor。まだ無ければ Infinity: 打ち切らず、走っている更新だけを拾う),
 //     born: 拡張が動き始めた時刻(ms),
 //     alive: pid を受け取り、生きていれば true・いなければ false・分からなければ null を返す関数 }
@@ -323,7 +326,7 @@ export function saysOutOfMemory(log) {
 // 出すのは: 書き直しが始まったとき・その進み具合(progressNote の間隔)・終わったとき(確かめだけで
 // 済んだときも、その 1 行)・途中で消えたとき。前のセッションの更新が消えた跡と、終わってから時間のたった様子は、出さない
 export function autoIndexStep(prev, input) {
-  const { st, mtime = 0, now, since, born = 0, alive, log = "", logPath = "" } = input;
+  const { st, mtime = 0, now, since, born = 0, alive, log = "", logMtime = mtime, logPath = "" } = input;
   const seen = Boolean(prev.seen);
   // これより前のものは、前のセッションか、読み直す前の拡張が知らせたもの(拡張だけが読み直されると、起点は前のまま残る。
   // hook は拡張より先に動くことがあるので、その分は待つ長さだけ見る)
@@ -336,8 +339,10 @@ export function autoIndexStep(prev, input) {
       // 走っているところを一度も見ていないもの: from より前に始まっていれば、前に止まった更新の跡(このセッションの
       // ものではない)。後なら、見回りの間に始まって、すぐに消えたもの
       if (!seen && !(autoStartedAt(st.started) >= from)) return wait();
+      // 手で流した更新(ctxf.py auto-index)は、ログを書き直さない。様子より前に書かれたままのログは、前の回のもの
+      const short = logMtime >= mtime - AUTO_WAIT_MS && saysOutOfMemory(log);
       notes.push({
-        text: `context-foundation: 索引の自動の更新が、${saysOutOfMemory(log) ? "PC のメモリが足りず、" : ""}` +
+        text: `context-foundation: 索引の自動の更新が、${short ? "PC のメモリが足りず、" : ""}` +
           "終わる前に止まりました(前の索引のままです)。" +
           `次のセッションの始めに、もう一度確かめます。ログ: ${logPath}`,
         level: "warning",
