@@ -221,17 +221,20 @@ const event = (type, timestamp, data = {}) => fake.events.push({ type, timestamp
 const hookRan = (time) => event("hook.start", time, { hookType: "sessionStart" });
 const state = (data) => writeFileSync(join(ws, ".cf", "auto-index.json"), JSON.stringify(data));
 const updateDied = (time) => state({ state: "running", pid: Number(pid), started: time });   // 始まって、すぐに消えた更新
-const twice = scene === "together" || scene === "apart";     // hook の更新が書き直した後に、拡張の更新が、変わりなしで済む
+// 前の更新の後に、拡張の更新が、変わりなしで済む場面: hook が動いたのと、残っている様子の更新が始まったのは何秒前か、その結果
+const twice = { together: [1, 1, "updated"], finishing: [1, 1, null], apart: [20, 20, "updated"], stale: [1, 20, "updated"],
+  nohook: [null, 1, "updated"], failed: [1, 1, "failed"] }[scene];
 const own = twice || scene === "restarted" || scene === "again";      // 拡張が、自分で更新を始める
 globalThis.fake = { reads: 0, said: [], events: [] };
 event("session.start", at(7200), { context: { cwd: ws } });
 if (scene === "again") {                                     // すぐ前の更新の結果が残っている
   hookRan(at(20));
   state({ state: "done", pid: 1, started: at(20), seconds: 1, result: "failed", message: "前の回の失敗" });
-} else if (twice) {                                          // together の hook は、拡張とほぼ同時に動いた
-  const time = at(scene === "together" ? 1 : 20);
-  hookRan(time);
-  state({ state: "done", pid: 1, started: time, seconds: 1, result: "updated", message: "書き直した" });
+} else if (twice) {
+  const [hook, started, result] = twice;
+  if (hook !== null) hookRan(at(hook));
+  state(result ? { state: "done", pid: 1, started: at(started), seconds: 1, result, message: "書き直した" }
+    : { state: "running", pid: process.pid, started: at(started) });         // 拡張が更新を始める間に、書き直して終わる
 } else if (scene !== "now") {
   hookRan(at(3600));
   updateDied(at(3600));
@@ -261,6 +264,14 @@ if (scene === "reloaded") {
 }
 process.stdout.write(JSON.stringify({ ...out, said: fake.said }), () => process.exit(0));
 """
+# 拡張が更新を始めるときに呼ぶ入口の代わり。finishing では、その間に、hook の更新が書き直して終わる
+FAKE_ENTRY = """import json, pathlib, sys
+state = pathlib.Path(sys.argv[2], ".cf", "auto-index.json")
+if state.parents[1].name == "finishing":
+    done = {"state": "done", "seconds": 1, "result": "updated", "message": "書き直した"}
+    state.write_text(json.dumps({**json.loads(state.read_text("utf-8")), **done}), "utf-8")
+print(json.dumps({"started": 1}))
+"""
 
 
 def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_to(tmp_path):
@@ -268,7 +279,8 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく。hook の
     出来事が遅れて届いたときは、30 秒おきの読み直しで気づく。読み直された拡張が自分で始めた更新は、前の hook の時刻や、
     すぐ前の更新の結果が残っていても追う。始めた更新が変わりなしで済んだときは、そのことを知らせるが、ほぼ同時に動いた
-    hook の更新が、もう書き直していたら、そちらの結果を知らせる(本物の extension.mjs を、偽の SDK で動かす)。"""
+    hook の更新が、もう書き直していたら、そちらの結果を知らせる。残っているのが、前の回のもの・このセッションの hook の
+    ものでないもの・失敗したものなら、知らせない(本物の extension.mjs を、偽の SDK で動かす)。"""
     from test_auto_index import dead_pid
     plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
     shutil.copytree(REPO / name, plugin / name)
@@ -281,17 +293,18 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
     out = {}
-    for scene in ("reloaded", "now", "resumed", "late", "restarted", "again", "together", "apart"):
+    own = ("restarted", "again", "together", "finishing", "apart", "stale", "nohook", "failed")
+    for scene in ("reloaded", "now", "resumed", "late", *own):
         ws = tmp_path / scene
         (ws / ".cf").mkdir(parents=True)
         (ws / ".cf" / "index.db").write_bytes(b"")
         (ws / ".cf" / "auto-index.log").write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
-        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)。終わりの 4 つは、始めたと
-        # 答える入口を置く
+        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)。own では、始めたと答える
+        # 入口を置く
         path = str(ws)
-        if scene in ("restarted", "again", "together", "apart"):
+        if scene in own:
             path = str(Path(sys.executable).parent)
-            (plugin / "ctxf.py").write_text("import json; print(json.dumps({'started': 1}))\n", encoding="utf-8")
+            (plugin / "ctxf.py").write_text(FAKE_ENTRY, encoding="utf-8")
         r = run_node("--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri(), str(ws),
                      str(dead_pid()), scene, cwd=tmp_path, env={**env, "PATH": path})
         assert r.returncode == 0, r
@@ -301,10 +314,12 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
         (said,) = out[scene]["said"]
         assert said.startswith("[warning] ") and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in said
         assert out[scene]["waited"] <= polls, out
-    (said,) = out["together"]["said"]
-    assert "索引の自動の更新が終わりました(1 秒)。書き直した。" in said and "変わったファイルはありません" not in said, said
-    (said,) = out["apart"]["said"]
-    assert "索引は最新です" in said and "変わったファイルはありません" in said and "書き直した" not in said, said
+    for scene in ("together", "finishing"):
+        (said,) = out[scene]["said"]
+        assert "索引の自動の更新が終わりました(1 秒)。書き直した。" in said and "変わったファイルはありません" not in said, out
+    for scene in ("apart", "stale", "nohook", "failed"):
+        (said,) = out[scene]["said"]
+        assert "索引は最新です" in said and "変わったファイルはありません" in said and "書き直した" not in said, out
     # 作業フォルダが分かるまでに 1 回、前の様子に気づいて 1 回、あとは 30 秒おき
     idle = out["resumed"]
     assert idle["polls"] > 10 and idle["early"] == 0 and 0 < idle["reads"] <= 2 + idle["seconds"] // 30, out

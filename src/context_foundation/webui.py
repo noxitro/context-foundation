@@ -55,6 +55,7 @@ GET /api/*・POST /api/*
   ヘッダー X-CF-Token: <token> が要る(無い・違う → 403 {"error": {"code": "forbidden"}})
   索引が消えた・壊れた → 503 {"error": {"code": "no_index"}}(status・search・open のどれも)
   (作業フォルダの .cf の設定で開いていて、索引のファイルが消えたときは、下の「索引がまだ無い」形に戻る。0.8.1 から)
+  PC のメモリが足りず、答えられない → 503 {"error": {"code": "no_memory"}}(どれも。索引は壊れていない。0.8.21 から)
   索引がまだ無い作業フォルダで開いたとき(`ui --workspace`。0.7.4 から): status と settings は "no_index": true で
   答える(index と config は null、modes は空)。search と open は 409 no_index_yet。索引ができたら、次の問い合わせ
   から、その索引を使う(開き直さなくてよい)

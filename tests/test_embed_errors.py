@@ -755,7 +755,7 @@ def fake_runtime(monkeypatch, tmp_path):
         return sessions.pop(0)
 
     ort = SimpleNamespace(SessionOptions=lambda: SimpleNamespace(), InferenceSession=inference_session,
-                          ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0),
+                          ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0), RunOptions=_RunOptions,
                           get_available_providers=lambda: [GPU, CPU_PROVIDER])
     monkeypatch.setitem(sys.modules, "onnxruntime", ort)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_FakeTokenizer))

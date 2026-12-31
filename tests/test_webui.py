@@ -1235,6 +1235,9 @@ def test_a_search_that_ran_out_of_memory_says_so_and_the_next_one_comes_back(ind
             m.setattr(Searcher, "_keyword", no_room)                       # keyword でも答えられないほど足りない
             status, r = api(ui, "/api/search?q=buffer&mode=semantic")
             assert status == 503 and r["error"] == {"code": "no_memory", "message": NO_MEMORY_HUMAN}
+            m.setattr(UiState, "start_index", no_room)                     # 画面からの操作(POST)でも、同じ文
+            status, r = post_json(ui, "/api/index", {"action": "update"})
+            assert status == 503 and r["error"] == {"code": "no_memory", "message": NO_MEMORY_HUMAN}
         status, r = api(ui, "/api/search?q=buffer&mode=semantic")
         assert status == 200 and r["mode"] == "semantic" and r["fallback"] is None
     finally:
