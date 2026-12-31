@@ -62,6 +62,7 @@ print(json.dumps([asked[0], used()[1] - before]))
 """
 
 
+@pytest.mark.skipif(os.name != "nt" and not Path("/proc/self/status").exists(), reason="使ったメモリを読む /proc が無い")
 def test_the_room_checked_before_reading_the_tokenizer_is_what_it_takes(e5):
     """入っている tokenizers で、見積もりが合っている。少なければ、足りない PC で、わけを残さずにプロセスごと消える。
     多すぎれば、読める PC で止まる。"""

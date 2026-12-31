@@ -113,9 +113,13 @@ def sleeper():
         p.wait()
 
 
+ENDED = []
+
+
 def dead_pid() -> int:
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     p.wait()
+    ENDED.append(p)                    # つかんだままにする(離すと、Windows は、この pid を別のプロセスに使うことがある)
     return p.pid
 
 
@@ -938,7 +942,9 @@ def test_hook_survives_a_broken_input(hook, monkeypatch, capsys):
 
 # ---- 実際に切り離して流す(別のプロセスで) ----
 
-def _wait_done(ws: Path, started_after: str = "", timeout: float = 180.0) -> dict:
+def _wait_done(ws: Path, before: dict | None = None, timeout: float = 180.0) -> dict:
+    """自動の更新が終わるのを待って、その様子を返す。before は、前の回の様子(同じなら、まだ始まっていない)。開始の時刻では
+    見分けない: 精度は秒で、時計が戻ることもある(WSL で落ちた)。"""
     state_file, lock = ws / ".cf" / "auto-index.json", ws / ".cf" / "auto-index.lock"
     end = time.time() + timeout
     while time.time() < end:
@@ -946,7 +952,7 @@ def _wait_done(ws: Path, started_after: str = "", timeout: float = 180.0) -> dic
             st = json.loads(state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             st = {}
-        if st.get("state") == "done" and st.get("started", "") > started_after and not lock.exists():
+        if st.get("state") == "done" and st != before and not lock.exists():
             return st
         time.sleep(0.2)
     raise AssertionError(f"自動の更新が終わりません: {state_file.read_text(encoding='utf-8') if state_file.exists() else ''}")
@@ -974,10 +980,9 @@ def test_a_real_session_start_updates_the_index_in_the_background(built, auto_on
     assert (ws / ".cf" / "auto-index.log").is_file()
 
     _edit(corpus)
-    time.sleep(1.05)                                               # started の精度は秒
     r, seconds = _session_hint_process(ws)
     assert r.returncode == 0 and seconds < 10
-    st = _wait_done(ws, started_after=st["started"])
+    st = _wait_done(ws, before=st)
     assert st["result"] == "updated", st
     assert _build_id(ws) != first and autoindex.check_current(cfg)[0] is None
 

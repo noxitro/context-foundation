@@ -721,9 +721,10 @@ python -I "<プラグインのフォルダ>\ctxf.py" index --config "<作業フ�
 です。
 
 終了コードは、0 が成功、1 が索引を置き換えられなかった(上のとおり)か、
-プログラムが途中で異常終了した(PC のメモリが足りないときに起きることが
-ある。`OpenBLAS error: Memory allocation` の行か、「索引づくりが途中で
-止まりました」の行が出る)、2 が設定の誤り・source のルートが無い・入るファイルが無い・別の索引作成が実行中・
+思わぬ誤りで途中で終わった(わけは、出力の終わりに出る。`OpenBLAS error:
+Memory allocation` の行か、「索引づくりが途中で止まりました」の行なら、
+PC のメモリが足りないときに起きることがある。ほかに、ディスクがいっぱい
+など)、2 が設定の誤り・source のルートが無い・入るファイルが無い・別の索引作成が実行中・
 保存用索引の保護・モデルを読めない(埋め込みのある索引を keyword だけで
 置き換えないため)・モデルを取得できなかった(`--download`)、3 が
 `.cf` が見つからない(`--config` を
@@ -1183,7 +1184,7 @@ python -I "<プラグインのフォルダ>\ctxf.py" where
 | 道具が出ず、検索のコマンドが「set up in a virtual environment whose packages can no longer be loaded」(終了コード 4) | `where` の `model:` の行。この理由は、`where` の `python:` の行(仮想環境の python のパスが出る)にも始めの 1 文にも出ない。`model:` が `unknown (ImportError: …)` などになる。MCP のログにも出る | `setup:` の行のコマンドを動かし、新しいセッションを始める。setup は、読めないパッケージに気づくと、仮想環境を 1 回作り直して入れ直す。それでも直らなければ、文面のとおり仮想環境のフォルダ(リポジトリを取得した人は `.venv`)を消してから、もう一度 setup |
 | setup の後も道具が出ない | 同じセッションのままか | 新しいセッションを始める。動いているセッションには出ない(シェルの `ctxf.py search` は動く) |
 | 検索が「No context-foundation index」 | `where` の `index:` と `index (COPILOT_SESSION_CWD):` | 索引を作っていない作業フォルダなら、このままでよい(エージェントは grep で探す)。使いたいときだけ、`/context-find` の「設定」か `ctxf.py index <フォルダ>` で作る。アプリで、索引はあるのにこう出るなら、作業フォルダが渡っていない見込み(上の「アプリ」) |
-| 結果の note が「Fell back to keyword」 | note の理由。`where` の `model:` | 「embedding model is not available」なら、モデルがインストールされていない。入手先とライセンスを確かめ、使ってよければ利用者が `model download` を実行する(setup では入らない)。「embedded with different settings」なら `index` で作り直す。「this PC has too little free memory」なら、モデルはあるが、PC のメモリが足りずに読めなかった。ほかのプログラムを閉じて、新しいセッションを始める(検索の画面は開き直す。起動したままのサーバーは、メモリが空いても読み直さない) |
+| 結果の note が「Fell back to keyword」 | note の理由。`where` の `model:` | 「embedding model is not available」なら、モデルがインストールされていない。入手先とライセンスを確かめ、使ってよければ利用者が `model download` を実行する(setup では入らない)。「embedded with different settings」なら `index` で作り直す。「this PC has too little free memory」なら、モデルはあるが、PC のメモリが足りずに読めなかった。ほかのプログラムを閉じて、新しいセッションを始める。検索の画面も、新しいセッションで開き直す(同じセッションで開き直しても、動いているサーバーを使い回すので、変わらない)。`ctxf ui` と `search-ui.bat` は、もう一度起動する |
 | 結果に `[changed since index]` が多い・新しいファイルが出ない | `status --check` | `index` を流す(上の「索引を更新する」) |
 | setup が pip で失敗する | 最後の 1 行の原因 | 長いパスなら `CF_HOME` を短く。届かないなら `HTTPS_PROXY` か `PIP_INDEX_URL`(上の「インターネットに出られない PC・PyPI のミラー」) |
 | `index` が終了コード 1 で止まる | 文面の `index.db.new` | 索引を開いているセッションを閉じてから、もう一度 `index` |

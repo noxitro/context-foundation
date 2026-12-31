@@ -634,7 +634,8 @@ def test_ctrl_c_waits_for_the_child_and_returns_its_exit_code(monkeypatch, tmp_p
 
 CRASHES = {0xC0000005: "0xC0000005", 0xC0000409: "0xC0000409", 0xC00000FD: "0xC00000FD"} if os.name == "nt" else {
     -11: "-11", -6: "-6", -9: "-9"}
-NOT_CRASHES = [0, 1, 2, 5, 130] + ([0xC000013A] if os.name == "nt" else [-1, -2, -15])       # 後のものは、止められたとき
+NOT_CRASHES = {0: 0, 1: 1, 2: 2, 5: 5, 130: 130,                                              # 下のものは、人が止めたとき
+               **({0xC000013A: 0xC000013A, 0xFFFFFFFF: 1} if os.name == "nt" else {-1: -1, -2: -2, -15: -15})}
 
 
 def test_an_index_build_that_crashed_is_told_and_ends_with_1(monkeypatch, tmp_path, capsys):
@@ -652,8 +653,8 @@ def test_an_index_build_that_crashed_is_told_and_ends_with_1(monkeypatch, tmp_pa
             code, said = end(rc, *argv)
             assert code == 1 and said.out == "" and f"終了コード {shown})" in said.err, said
             assert "PC のメモリが足りないとき" in said.err and "前の索引があれば、そのまま使えます" in said.err
-        for rc in NOT_CRASHES:
-            assert end(rc, *argv) == (rc, ("", "")), rc
+        for rc, code in NOT_CRASHES.items():
+            assert end(rc, *argv) == (code, ("", "")), rc
     for argv in (["search", "x"], ["wizard", "search"]):          # 索引づくりのほかは、前と同じ
         for rc in CRASHES:
             assert end(rc, *argv) == (rc, ("", "")), rc
@@ -967,16 +968,20 @@ def test_bat_files_run_the_package_next_to_them():
 @pytest.mark.skipif(sys.platform != "win32", reason="cmd で .bat を動かすのは Windows だけ")
 def test_index_bat_tells_a_crash_and_ends_with_1(tmp_path):
     """ダブルクリックで始めた索引づくりも、何も書かずに消えたら、そう出す。負の終了コードは、そのまま返すと、cmd の
-    `if errorlevel 1` で成功と区別できない。"""
+    `if errorlevel 1` で成功と区別できない。人が止めたとき(-1 は Stop-Process、-1073741510 は Ctrl+C)は、何も出さない。"""
     import venv
     venv.create(tmp_path / ".venv", with_pip=False)
     bat = shutil.copy2(REPO / "index.bat", tmp_path / "index.bat")
     (tmp_path / "ctxf.py").write_text("import os\nos._exit(int(os.environ['RC']))\n", encoding="utf-8")
-    for rc, code in ((0, 0), (5, 5), (130, 130), (-1073741819, 1), (-1073740791, 1), (-1073741571, 1)):
+    for rc, code in ((0, 0), (5, 5), (130, 130), (-1, 1), (-1073741510, -1073741510),
+                     (-1073741819, 1), (-1073740791, 1), (-1073741571, 1)):
         r = subprocess.run(f'cmd /d /s /c "call "{bat}" ci"', capture_output=True, text=True, encoding="ascii", timeout=60,
-                           env={**os.environ, "RC": str(rc)}, stdin=subprocess.DEVNULL)
-        assert r.returncode == code, r
-        assert r.stdout.startswith(f"The index build ended unexpectedly, with exit code {rc}.") if rc < 0 else r.stdout == ""
+                           errors="replace", env={**os.environ, "RC": str(rc)}, stdin=subprocess.DEVNULL)
+        assert r.returncode == code & 0xFFFFFFFF, r
+        if rc < -1 and code == 1:
+            assert r.stdout.startswith(f"The index build ended unexpectedly, with exit code {rc}."), r
+        else:                               # Ctrl+C では、cmd が、続けるかを尋ねる文を出す(その PC の言語で)
+            assert "The index build" not in r.stdout, r
 
 
 def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):

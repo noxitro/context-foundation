@@ -27,6 +27,11 @@ from test_webui import start, start_empty, stop
 
 pytestmark = pytest.mark.e2e
 
+# 混んだ PC では、ファイルの読み書きやプロセスの起動が、数十秒止まることがある(そのために落ちた)。出たところで進むので、
+# 長くしても、通るときの時間は変わらない
+expect.set_options(timeout=30_000)
+WATCH = 60_000                  # 画面が、数秒おきに見に行って気づくもの
+
 
 @pytest.fixture(scope="module")
 def browser():
@@ -304,7 +309,7 @@ def test_a_build_that_vanished_is_told_apart_from_one_the_user_stopped(open_page
         button.click()
     else:
         end(sleeper)
-    expect(page.locator("#prog-what")).to_contain_text(toast, timeout=15000)
+    expect(page.locator("#prog-what")).to_contain_text(toast, timeout=WATCH)
     for part in row:
         expect(page.locator("#setv")).to_contain_text(part)
     text = page.locator("#setv").text_content()
@@ -325,7 +330,7 @@ def auto_update(cf, pid, log=NO_MEMORY, **more):
 def expect_auto_row(page, *parts):
     """自動の更新の行が、「詳しく」を開かなくても見えて、わけを出している。"""
     row = page.locator("#set-auto")
-    expect(row).to_be_visible(timeout=15000)          # 画面が替わるのを待つこともある(見に行くのは、数秒おき)
+    expect(row).to_be_visible(timeout=WATCH)          # 画面が替わるのを待つこともある(見に行くのは、数秒おき)
     for part in parts:
         expect(row).to_contain_text(part)
     assert page.locator("#setv details.more #set-auto").count() == 0
@@ -339,7 +344,7 @@ def test_an_automatic_update_that_vanished_says_why_in_settings(open_page, serve
     expect(page.locator("#prog")).to_be_hidden()          # 画面を開く前に終わったもの。終わった知らせは出さない
     # うまく終わった回の様子は、「詳しく」に畳む
     auto_update(records, dead_pid(), state="done", result="skipped")
-    expect(page.locator("#setv details.more #set-auto")).to_have_count(1, timeout=15000)
+    expect(page.locator("#setv details.more #set-auto")).to_have_count(1, timeout=WATCH)
     expect(page.locator("#set-auto")).to_be_hidden()
     assert page.errors == []
 
@@ -357,7 +362,7 @@ def test_an_open_page_tells_that_the_automatic_update_vanished(open_page, server
     else:
         expect(page.locator("#set-now")).to_contain_text("使えます")
         auto_update(records, dead_pid())
-    expect(page.locator("#prog-what")).to_contain_text(AUTO_TOAST, timeout=15000)
+    expect(page.locator("#prog-what")).to_contain_text(AUTO_TOAST, timeout=WATCH)
     expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
     assert page.errors == []
 
@@ -374,7 +379,7 @@ def test_an_automatic_update_that_failed_is_told_on_a_page_that_was_open(open_pa
     if opened:
         expect(page.locator("#set-now")).to_contain_text("使えます")
         auto_update(records, dead_pid(), log="x\n", **FAILED)
-        expect(page.locator("#prog-what")).to_contain_text("前の索引のまま使えます: 読めないファイルがあります", timeout=15000)
+        expect(page.locator("#prog-what")).to_contain_text("前の索引のまま使えます: 読めないファイルがあります", timeout=WATCH)
     expect_auto_row(page, "失敗(前の索引のまま)", "読めないファイルがあります")
     if not opened:
         expect(page.locator("#prog")).to_be_hidden()
@@ -406,7 +411,7 @@ def test_a_build_that_failed_elsewhere_is_shown_on_an_open_page(open_page, serve
     now = indexjob._now()
     indexjob._write(indexjob.state_path(records), {"id": "z", "action": "update", "pid": dead_pid(), "started": now, "finished": now,
                                                    "state": "done", "result": "failed", "code": 2, "message": "だめでした"})
-    expect(page.locator("#setv")).to_contain_text("だめでした", timeout=15000)
+    expect(page.locator("#setv")).to_contain_text("だめでした", timeout=WATCH)
     assert page.errors == []
 
 
@@ -422,8 +427,7 @@ def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, m
     page.locator('#setv [data-act="model-edit"]').click()
     page.fill("#model-path", "models/e5")
     page.locator('#setv [data-act="model-use"]').click()
-    expect(page.locator("#setv")).to_contain_text(text)
-    assert "ONNX" not in page.locator("#setv .led-flag, #setv .flag").first.text_content()
+    assert "ONNX" not in page.locator("#setv .led-flag", has_text=text).text_content()
 
 
 def test_the_english_page_has_its_own_words(open_page, server):

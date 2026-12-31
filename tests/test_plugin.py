@@ -116,17 +116,17 @@ def test_plugin_manifest_marketplace_and_hook_agree():
     assert not (REPO / "skills").exists()
 
 
-def run_node(*args):
-    """node を流す。終わらなければ、止めて、もう一度だけ流す: node には、まれに、プロセスの終わりで固まって終わらない
-    不具合がある(nodejs/node#54918)。ふだんは 1 秒ほどで終わるものが、Windows の CI で 2 回、時間切れになった
-    (構文を見るだけの --check でも、60 秒で終わらなかった)。"""
+def run_node(*args, **kw):
+    """node を流す(kw は subprocess.run に渡す)。終わらなければ、止めて、もう一度だけ流す: node には、まれに、プロセスの
+    終わりで固まって終わらない不具合がある(nodejs/node#54918)。ふだんは 1 秒ほどで終わるものが、Windows の CI で 2 回、
+    時間切れになった(構文を見るだけの --check でも、60 秒で終わらなかった)。"""
     node = shutil.which("node")
     if not node:
         pytest.skip("node が無い")
     for last in (False, True):
         try:
             return subprocess.run([node, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=60)
+                                  timeout=60, **kw)
         except subprocess.TimeoutExpired:
             if last:
                 raise
@@ -195,25 +195,60 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
 
 
 FAKE_SDK = """export async function joinSession(opts) {
-  return { capabilities: {}, ui: {}, getEvents: async () => JSON.parse(process.env.FAKE_EVENTS),
-    log: async (text, o) => { console.log(`[${o?.level ?? "info"}] ${text}`); } };
+  return { capabilities: {}, ui: {}, getEvents: async () => { fake.reads += 1; return fake.events; },
+    log: async (text, o) => { fake.said.push(`[${o?.level ?? "info"}] ${text}`); } };
 }
 """
-DRIVE = """await import(process.argv[1]);
-await new Promise((done) => setTimeout(done, 4000));
-process.exit(0);
+# 時計と待ちを 20 倍の速さで進める(見回りは 0.1 秒おき)。様子と出来事の時刻は、流すたびに、ここで作る
+DRIVE = """import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [url, ws, pid, scene] = process.argv.slice(1);
+const { AUTO_POLL_MS } = await import(new URL("lib.mjs", url));
+const SPEED = 20, clock = Date.now, timer = setTimeout, t0 = clock();
+let polls = 0;
+Date.now = () => t0 + (clock() - t0) * SPEED;
+globalThis.setTimeout = (done, ms, ...rest) => {
+  if (ms === AUTO_POLL_MS) polls += 1;
+  return timer(done, ms / SPEED, ...rest);
+};
+const until = async (ok) => {
+  for (const end = clock() + 20000; !ok() && clock() < end;) await new Promise((done) => timer(done, 5));
+};
+const at = (ago) => new Date(Date.now() - ago * 1000).toISOString();
+const event = (type, ago, data) => fake.events.push({ type, timestamp: at(ago), data });
+const updateDied = (ago) => {                                    // hook が動いて始めた更新が、すぐに消えた
+  event("hook.start", ago, { hookType: "sessionStart" });
+  writeFileSync(join(ws, ".cf", "auto-index.json"), JSON.stringify({ state: "running", pid: Number(pid), started: at(ago) }));
+};
+globalThis.fake = { reads: 0, said: [], events: [] };
+event("session.start", 7200, { context: { cwd: ws } });
+if (scene !== "now") updateDied(3600);
+if (scene === "resumed") event("session.resume", 0, {});
+const began = Date.now();
+await import(url);
+const out = {};
+if (scene === "resumed") {
+  await until(() => polls > 10);
+  Object.assign(out, { polls, reads: fake.reads, seconds: (Date.now() - began) / 1000, early: fake.said.length });
+}
+if (scene === "reloaded") {
+  await until(() => fake.reads > 0);
+  await new Promise((done) => timer(done, 300));
+} else {
+  polls = 0;
+  updateDied(0);
+  await until(() => fake.said.length > 0);
+  out.waited = polls;
+}
+process.stdout.write(JSON.stringify({ ...out, said: fake.said }), () => process.exit(0));
 """
 
 
 def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_to(tmp_path):
-    """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない(本物の extension.mjs を、
-    偽の SDK で動かす。見回りの 1 回目まで待つ)。"""
-    from datetime import datetime, timedelta, timezone
-
+    """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない。再開して、依頼を送らずに置いた
+    セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく(本物の
+    extension.mjs を、偽の SDK で動かす)。"""
     from test_auto_index import dead_pid
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node が無い")
     plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
     shutil.copytree(REPO / name, plugin / name)
     for file in ("plugin.json", "ctxf.py"):                  # プラグインのルートの目印
@@ -223,27 +258,26 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     (sdk / "package.json").write_text(json.dumps({"name": "@microsoft/copilot-sdk", "type": "module",
                                                   "exports": {"./extension": "./extension.mjs"}}), encoding="utf-8")
     (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
-    now = datetime.now(timezone.utc)
-    pid = dead_pid()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
-    children = {}
-    for label, began in (("前の", now - timedelta(hours=1)), ("今回の", now)):
-        ws = tmp_path / label
+    out = {}
+    for scene in ("reloaded", "now", "resumed"):
+        ws = tmp_path / scene
         (ws / ".cf").mkdir(parents=True)
         (ws / ".cf" / "index.db").write_bytes(b"")
         (ws / ".cf" / "auto-index.log").write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
-        (ws / ".cf" / "auto-index.json").write_text(json.dumps(
-            {"state": "running", "pid": pid, "started": (began + timedelta(seconds=1)).isoformat()}), encoding="utf-8")
-        events = [{"type": "session.start", "timestamp": began.isoformat(), "data": {"context": {"cwd": str(ws)}}},
-                  {"type": "hook.start", "timestamp": began.isoformat(), "data": {"hookType": "sessionStart"}}]
         # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)
-        children[label] = subprocess.Popen(
-            [node, "--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri()], cwd=tmp_path,
-            env={**env, "PATH": str(ws), "FAKE_EVENTS": json.dumps(events)}, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, encoding="utf-8")
-    out = {label: p.communicate(timeout=60) for label, p in children.items()}
-    assert [p.returncode for p in children.values()] == [0, 0], out
-    assert out["前の"][0] == "" and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in out["今回の"][0], out
+        r = run_node("--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri(), str(ws),
+                     str(dead_pid()), scene, cwd=tmp_path, env={**env, "PATH": str(ws)})
+        assert r.returncode == 0, r
+        out[scene] = json.loads(r.stdout)
+    assert out["reloaded"]["said"] == []
+    for scene in ("now", "resumed"):
+        (said,) = out[scene]["said"]
+        assert said.startswith("[warning] ") and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in said
+        assert out[scene]["waited"] <= 2, out
+    # 作業フォルダが分かるまでに 1 回、前の様子に気づいて 1 回、あとは 30 秒おき
+    idle = out["resumed"]
+    assert idle["polls"] > 10 and idle["early"] == 0 and 0 < idle["reads"] <= 2 + idle["seconds"] // 30, out
 
 
 def test_launcher_without_a_runtime_says_how_to_set_up(monkeypatch, tmp_path):

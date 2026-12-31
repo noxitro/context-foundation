@@ -215,6 +215,8 @@ export const AUTO_POLL_MS = 2000;
 export const AUTO_WAIT_MS = 60000;
 // 起点より少し前に書かれた結果も、この長さの内なら、このセッションのものとして知らせる(時計の差の分)
 export const AUTO_FRESH_MS = 5000;
+// 起点がまだ無い間に、セッションの出来事を読み直す間隔(更新の様子が替わったときは、待たずに読む)
+export const AUTO_EVENTS_MS = 30000;
 
 // hook が見る索引の .cf(作業フォルダから親へさかのぼって、最初の .cf\index.db。ctxf.py の find_index と同じ)。無ければ ""
 export function autoIndexDir(cwd) {

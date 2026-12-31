@@ -2075,11 +2075,14 @@ def _run_child(cmd, env=None):
             raise
 
 
+STOPPED = 0xFFFFFFFF     # Windows で、PowerShell の Stop-Process(.NET の Process.Kill)で止められたときの終了コード
+
+
 def _died(rc):
-    """子が、自分で終わったのではなく、部品の中で異常終了したか(終了コードで見る)。Ctrl+C と、終わらせる信号で止めた
-    ものは入れない。"""
+    """子が、自分で終わったのではなく、部品の中で異常終了したか(終了コードで見る)。人が止めたもの(Ctrl+C、終わらせる信号、
+    Stop-Process)は入れない。"""
     if os.name == "nt":
-        return rc >= 0x80000000 and rc != 0xC000013A     # NTSTATUS の誤り。0xC000013A は Ctrl+C
+        return rc >= 0x80000000 and rc not in (0xC000013A, STOPPED)     # NTSTATUS の誤り。0xC000013A は Ctrl+C
     return rc < 0 and -rc not in (1, 2, 15)              # SIGHUP・SIGINT・SIGTERM
 
 
@@ -2147,8 +2150,11 @@ def main():
         if argv[:1] == ["serve"]:
             return serve_not_ready(lost, kind)
         return _say_not_ready(argv, lost, kind)
-    if _died(rc) and (argv[:1] == ["index"] or argv[:2] == ["wizard", "index"]):
-        return _say_index_died(rc)
+    if argv[:1] == ["index"] or argv[:2] == ["wizard", "index"]:
+        if _died(rc):
+            return _say_index_died(rc)
+        if rc == STOPPED:
+            return 1             # そのまま返すと -1 になり、cmd の `if errorlevel 1` で成功と区別できない
     return rc
 
 

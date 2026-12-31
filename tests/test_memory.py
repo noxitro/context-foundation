@@ -139,6 +139,8 @@ ENDS = [                                              # ログの終わりと、
     (WAITING + "  埋め込み: 640/2,000 passage(32%)\n", None),                         # 待った後は、進んでいた
     (WAITING + "".join(c + "\0" for c in RUNTIME), "memory"),                         # Windows では UTF-16 で書く
     (RUNTIME, "memory"),
+    (RUNTIME.replace("Failed to allocate memory for requested buffer of size 32966144", "bad allocation"), "memory"),
+    (RUNTIME.replace("Failed to allocate memory for requested buffer of size 32966144", "std::bad_alloc"), "memory"),
     (RUNTIME.replace("Failed to allocate memory for", "Something else about"), None),
     ("  注意: app:MemoryError.cs を構文で分けられなかったので、行で分けます(MemoryError: )\n", None),
     ("MemoryErrorTest.cs を読みました\n", None),

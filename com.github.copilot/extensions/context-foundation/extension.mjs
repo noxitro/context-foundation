@@ -32,8 +32,8 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT,
-  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor,
-  autoIndexDir, autoIndexStep, autoStarted, browserCommand, canOpenCanvas, canvasDeclineText,
+  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_EVENTS_MS, AUTO_POLL_MS, AUTO_WAIT_MS,
+  autoAnchor, autoIndexDir, autoIndexStep, autoStarted, browserCommand, canOpenCanvas, canvasDeclineText,
   canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
   searchCanvasDeclaration, searchFailureMessage, searchOpenedText, settingsCanvasDeclaration,
   settingsCanvasDeclineText, searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
@@ -298,12 +298,19 @@ async function watchAutoIndex() {
   let cf = "";
   let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
   let started = false;
+  let readAt = 0;         // 出来事を読んだ時刻と、そのときの auto-index.json の更新時刻
+  let readMtime = 0;
   let prev = {};
   for (;;) {
     await sleep(AUTO_POLL_MS);
     const now = Date.now();
-    if (!cf || anchor === null) {
-      // 作業フォルダと hook の時刻は、セッションの出来事から読む(拡張はプラグインのフォルダで動く)
+    const mtime = cf ? readAutoIndex(cf).mtime : 0;
+    // 作業フォルダと hook の時刻は、セッションの出来事から読む(拡張はプラグインのフォルダで動く)。読むたびに履歴の全部が
+    // 届くので、作業フォルダが決まった後は、起点がまだ無くても(再開して、依頼を送らずに置いてあるなど)、更新の様子が
+    // 替わったときと、しばらくたったとき(AUTO_EVENTS_MS)だけ読み直す
+    if (!cf || (anchor === null && (mtime !== readMtime || now - readAt >= AUTO_EVENTS_MS))) {
+      readAt = now;
+      readMtime = mtime;
       const events = await session.getEvents().catch(() => []);
       anchor = autoAnchor(events);
       if (!cf) {
