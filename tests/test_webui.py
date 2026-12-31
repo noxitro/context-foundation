@@ -17,7 +17,9 @@ from urllib.parse import quote
 import pytest
 
 from context_foundation import __version__
-from context_foundation.config import find_config, load_config
+from context_foundation.config import NO_MEMORY_HUMAN, find_config, load_config
+from context_foundation.embed import HashEmbedder
+from context_foundation.search import Searcher
 from context_foundation.webui import CSP, MAX_OPEN_BODY, UiServer, UiState, find_vscode
 
 from conftest import write_config
@@ -1219,6 +1221,69 @@ def test_meaning_search_comes_back_when_the_index_changes_after_unavailable(tmp_
         stop(ui)
 
 
+def test_a_search_that_ran_out_of_memory_says_so_and_the_next_one_comes_back(indexed_workspace, monkeypatch):
+    ui = start(load_config(indexed_workspace / ".cf" / "config.toml"))
+
+    def no_room(*args):
+        raise MemoryError("Unable to allocate 9 GiB")
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(HashEmbedder, "embed_query", no_room)
+            status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+            assert status == 200 and r["mode"] == "keyword" and r["passages"] and r["embedding"] == "ready"
+            assert r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "memory"}
+            m.setattr(Searcher, "_keyword", no_room)                       # keyword でも答えられないほど足りない
+            status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+            assert status == 503 and r["error"] == {"code": "no_memory", "message": NO_MEMORY_HUMAN}
+            m.setattr(UiState, "start_index", no_room)                     # 画面からの操作(POST)でも、同じ文
+            status, r = post_json(ui, "/api/index", {"action": "update"})
+            assert status == 503 and r["error"] == {"code": "no_memory", "message": NO_MEMORY_HUMAN}
+        status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert status == 200 and r["mode"] == "semantic" and r["fallback"] is None
+    finally:
+        stop(ui)
+
+
+@pytest.mark.parametrize("where", ["vectors", "question"])
+def test_memory_that_ran_out_while_the_page_opened_is_not_remembered(indexed_workspace, monkeypatch, where):
+    """画面を開いたときの読み込みで、モデルを読めた後に足りなくなっても、使えないことにしない。空けば、次の検索から戻る。"""
+    import context_foundation.search as search_module
+    ui = start(load_config(indexed_workspace / ".cf" / "config.toml"), warm=False)
+
+    def no_room(*args):
+        raise MemoryError("Unable to allocate 9 GiB")
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(*((search_module, "load_vectors") if where == "vectors" else (HashEmbedder, "embed_query")), no_room)
+            ui.state.start_warm_up().join(60)
+            for _ in range(2):
+                status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+                assert status == 200 and r["mode"] == "keyword" and r["passages"]
+                assert r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "memory"}
+        _, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert r["mode"] == "semantic" and r["fallback"] is None
+    finally:
+        stop(ui)
+
+
+def test_the_status_tells_when_the_model_did_not_fit_in_memory(indexed_workspace, monkeypatch):
+    """モデルを読めなかったことは、サーバーが終わるまで覚えている。メモリが足りなかったときは、画面が、することを出せるように、
+    わけの種類を付ける。"""
+    import context_foundation.search as search_module
+    from context_foundation.embed import ModelNeedsMemory, ModelUnavailable
+    state = UiState(load_config(indexed_workspace / ".cf" / "config.toml"), editor=None)
+    for error, cause in ((ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)"), "memory"),
+                         (MemoryError("Unable to allocate 9 GiB"), "memory"), (MemoryError(), "memory"),
+                         (ModelUnavailable("モデルが見つかりません"), None), (RuntimeError("壊れています"), None)):
+        def fail(cfg, error=error):
+            raise error
+        monkeypatch.setattr(search_module, "make_embedder", fail)
+        state.start_warm_up().join(60)
+        emb = state.status()["embedding"]
+        assert emb["state"] == "unavailable" and emb.get("cause") == cause, emb
+        assert (str(error) or "MemoryError") in emb["reason"] and not emb["reason"].endswith(": "), emb
+
+
 def test_a_request_line_that_cannot_be_split_is_400(ui, monkeypatch, capsys):
     """GET http://[/api/status のような、分けられない要求行でも、応答なしで切らずに 400 を返す(記録も書ける)。"""
     import socket
@@ -1571,7 +1636,44 @@ def test_changing_folders_is_planned_first_and_refuses_while_something_runs(tmp_
         act = api(server, "/api/activity")[1]
         assert act["busy"] is False and act["job"]["state"] == "stopped"
         assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": False})
+        assert api(server, "/api/activity")[1]["job"]["state"] == "stopped"       # 止めるものが無かった。止めたとは言わない
     finally:
+        stop(server)
+
+
+def test_a_build_being_stopped_is_not_shown_as_one_that_vanished(corpus_copy, monkeypatch):
+    """止める操作は、プロセスを止めてから、止めたと書く。その間に読んだ画面にも、途中で消えたとは言わない。"""
+    from context_foundation import indexjob
+    from context_foundation.sysinfo import process_start_id
+    server = start_empty(corpus_copy)
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        cf = corpus_copy / ".cf"
+        cf.mkdir(exist_ok=True)
+        (cf / indexjob.LOG_NAME).write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
+        indexjob._write(indexjob.state_path(cf), {"id": "abc", "action": "create", "pid": p.pid, "state": "running",
+                                                  "start_id": process_start_id(p.pid), "started": indexjob._now()})
+        seen: list[dict] = []
+        write = indexjob._write
+
+        def slow(path, data):
+            p.wait()
+            seen.append(api(server, "/api/activity")[1]["job"])
+            write(path, data)
+        monkeypatch.setattr(indexjob, "_write", slow)
+        assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": True})
+        seen.append(api(server, "/api/activity")[1]["job"])
+        assert [(j["state"], j["result"], j.get("cause")) for j in seen] == [("done", "stopped", None)] * 2
+        # 止めたのとは別の、後から始めたものが消えたときは、そう出す(ログは、始めた時刻より後に書かれたものだけを読む)
+        started = indexjob._now()
+        (cf / indexjob.LOG_NAME).write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
+        write(indexjob.state_path(cf), {"id": "def", "action": "create", "pid": p.pid, "state": "running",
+                                        "start_id": "x", "started": started})
+        job = api(server, "/api/activity")[1]["job"]
+        assert (job["state"], job["cause"]) == ("stopped", "memory")
+    finally:
+        p.kill()
+        p.wait()
         stop(server)
 
 

@@ -6,18 +6,32 @@ Playwright が無い環境では、集めない(tests/conftest.py)。Chromium �
 """
 from __future__ import annotations
 
+import json
 import re
+import subprocess
+import sys
+import time
 
 import pytest
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
+import context_foundation.search as search_module
+from context_foundation import autoindex, embed, indexjob
 from context_foundation.config import find_config, load_config
+from context_foundation.sysinfo import process_start_id
+from context_foundation.webui import BareState, UiState
 
+from test_auto_index import dead_pid
 from test_webui import start, start_empty, stop
 
 pytestmark = pytest.mark.e2e
+
+# 混んだ PC では、ファイルの読み書きやプロセスの起動が、数十秒止まることがある(そのために落ちた)。出たところで進むので、
+# 長くしても、通るときの時間は変わらない
+expect.set_options(timeout=30_000)
+WATCH = 60_000                  # 画面が、数秒おきに見に行って気づくもの
 
 
 @pytest.fixture(scope="module")
@@ -59,6 +73,41 @@ def open_page(browser):
     yield opener
     for ctx in contexts:
         ctx.close()
+
+
+@pytest.fixture
+def records(server):
+    """索引づくりと自動の更新の記録(様子とログ)が無い .cf。終わりにも消す(作業フォルダは、ほかのテストと共有する)。"""
+    cf = server.state.cf_dir
+
+    def clear():
+        for name in (indexjob.STATE_NAME, indexjob.LOG_NAME, autoindex.STATE_NAME, autoindex.LOG_NAME):
+            for wait in (0.1, 0.3, 1, None):
+                try:
+                    (cf / name).unlink(missing_ok=True)
+                    break
+                except PermissionError:                     # Windows では、画面のサーバーが読んでいる間は消せない
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
+    clear()
+    yield cf
+    clear()
+
+
+@pytest.fixture
+def sleeper():
+    """索引づくりの代わりに走らせておく、何もしないプロセス。"""
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    yield p
+    p.kill()
+    p.wait()
+
+
+def end(p):
+    """途中で消えた形にする。親が wait するまで、Linux では pid が残る(生きているように見える)。"""
+    p.kill()
+    p.wait()
 
 
 def search(page, q):
@@ -238,6 +287,198 @@ def test_a_narrow_canvas_opens_the_passage_under_the_row_without_sideways_scroll
     overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
     assert overflow <= 0
     assert page.errors == []
+
+
+@pytest.mark.parametrize("locale, log, by_user, toast, row", [
+    ("ja-JP", "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n", False,
+     "PC のメモリが足りず、索引づくりが途中で止まりました", ["に始めて、途中で止まりました", "PC のメモリが足りず", ".cf/context-index.log"]),
+    ("ja-JP", "", False, "索引づくりが途中で止まりました", ["に始めて、途中で止まりました", "わけの記録はありません", ".cf/context-index.log"]),
+    ("ja-JP", "", True, "索引づくりを止めました", ["に止めました"]),
+    ("en-US", "memory allocation of 340 bytes failed\n", False,
+     "This PC ran out of memory", ["then stopped partway", "This PC ran out of memory", ".cf/context-index.log"]),
+])
+def test_a_build_that_vanished_is_told_apart_from_one_the_user_stopped(open_page, server, records, sleeper, locale, log,
+                                                                       by_user, toast, row):
+    (records / indexjob.LOG_NAME).write_text(log, encoding="utf-8")
+    indexjob._write(indexjob.state_path(records), {"id": "j", "action": "update", "pid": sleeper.pid, "state": "running",
+                                                   "start_id": process_start_id(sleeper.pid), "started": indexjob._now()})
+    page = open_page(server, locale=locale)
+    page.locator(".to-settings").click()
+    button = page.locator('#setv [data-act="idx-stop"]')
+    expect(button).to_be_enabled()
+    if by_user:
+        button.click()
+    else:
+        end(sleeper)
+    expect(page.locator("#prog-what")).to_contain_text(toast, timeout=WATCH)
+    for part in row:
+        expect(page.locator("#setv")).to_contain_text(part)
+    text = page.locator("#setv").text_content()
+    assert ("途中で止まりました" in text or "partway" in text) is not by_user
+    assert page.errors == []
+
+
+NO_MEMORY = "OpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n"
+AUTO_TOAST = "PC のメモリが足りず、自動の更新が途中で止まりました。前の索引のまま使えます"
+
+
+def auto_update(cf, pid, log=NO_MEMORY, **more):
+    (cf / autoindex.LOG_NAME).write_text(log, encoding="utf-8")
+    (cf / autoindex.STATE_NAME).write_text(json.dumps(
+        {"state": "running", "pid": pid, "start_id": process_start_id(pid), "started": autoindex._now(), **more}), encoding="utf-8")
+
+
+def expect_auto_row(page, *parts):
+    """自動の更新の行が、「詳しく」を開かなくても見えて、わけを出している。"""
+    row = page.locator("#set-auto")
+    expect(row).to_be_visible(timeout=WATCH)          # 画面が替わるのを待つこともある(見に行くのは、数秒おき)
+    for part in parts:
+        expect(row).to_contain_text(part)
+    assert page.locator("#setv details.more #set-auto").count() == 0
+
+
+def test_an_automatic_update_that_vanished_says_why_in_settings(open_page, server, records):
+    auto_update(records, dead_pid())
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
+    expect(page.locator("#prog")).to_be_hidden()          # 画面を開く前に終わったもの。終わった知らせは出さない
+    # うまく終わった回の様子は、「詳しく」に畳む
+    auto_update(records, dead_pid(), state="done", result="skipped")
+    expect(page.locator("#setv details.more #set-auto")).to_have_count(1, timeout=WATCH)
+    expect(page.locator("#set-auto")).to_be_hidden()
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["走っているのを見てから", "見ないうちに"])
+def test_an_open_page_tells_that_the_automatic_update_vanished(open_page, server, records, sleeper, seen):
+    """設定の表示を開いたままのとき。始まってすぐに消えて、走っているところを一度も見ていなくても、知らせる。"""
+    if seen:
+        auto_update(records, sleeper.pid)
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    if seen:
+        expect(page.locator("#prog-what")).to_contain_text("索引が最新かを確かめています")
+        end(sleeper)
+    else:
+        expect(page.locator("#set-now")).to_contain_text("使えます")
+        auto_update(records, dead_pid())
+    expect(page.locator("#prog-what")).to_contain_text(AUTO_TOAST, timeout=WATCH)
+    expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
+    assert page.errors == []
+
+
+FAILED = {"state": "done", "result": "failed", "seconds": 1.0, "message": "読めないファイルがあります"}
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["開いている間に", "開く前に"])
+def test_an_automatic_update_that_failed_is_told_on_a_page_that_was_open(open_page, server, records, opened):
+    if not opened:
+        auto_update(records, dead_pid(), log="x\n", **FAILED)
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    if opened:
+        expect(page.locator("#set-now")).to_contain_text("使えます")
+        auto_update(records, dead_pid(), log="x\n", **FAILED)
+        expect(page.locator("#prog-what")).to_contain_text("前の索引のまま使えます: 読めないファイルがあります", timeout=WATCH)
+    expect_auto_row(page, "失敗(前の索引のまま)", "読めないファイルがあります")
+    if not opened:
+        expect(page.locator("#prog")).to_be_hidden()
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("before", ["用意の前", "索引の無い"])
+@pytest.mark.parametrize("record, row", [(FAILED, "失敗(前の索引のまま)"), ({}, "途中で止まりました(前の索引のまま)")],
+                         ids=["失敗した記録", "消えた記録"])
+def test_an_old_failure_is_not_told_as_new_when_the_page_changes(open_page, server, records, tmp_path, before, record, row):
+    """この PC の用意の前の画面と、索引がまだ無い画面は、自動の更新の記録を持たない。用意や索引づくりが済んで画面が
+    替わったときに、何日も前の失敗を、いま起きたこととして知らせない。"""
+    auto_update(records, dead_pid(), **{**record, "started": "2026-01-01T00:00:00+0000"})
+    ready = server.state
+    server.server.state = (BareState(ready.workspace, "not_set_up") if before == "用意の前" else
+                           UiState(None, workspace=tmp_path, editor=None))
+    page = open_page(server)
+    expect(page.locator("#setv .guide")).to_be_visible()
+    server.server.state = ready                                    # サーバーが入れ替わった・索引ができた
+    expect_auto_row(page, row)
+    assert not page.locator("#prog").is_visible(), page.locator("#prog-what").text_content()
+    assert page.errors == []
+
+
+def test_a_build_that_failed_elsewhere_is_shown_on_an_open_page(open_page, server, records):
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    expect(page.locator("#set-now")).to_contain_text("使えます")
+    now = indexjob._now()
+    indexjob._write(indexjob.state_path(records), {"id": "z", "action": "update", "pid": dead_pid(), "started": now, "finished": now,
+                                                   "state": "done", "result": "failed", "code": 2, "message": "だめでした"})
+    expect(page.locator("#setv")).to_contain_text("だめでした", timeout=WATCH)
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("locale, text", [
+    ("ja-JP", "PC のメモリが足りず、モデルを確かめられませんでした(MemoryError: )"),
+    ("en-US", "This PC ran out of memory, so the model could not be checked. Close other programs, then try again")])
+def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, monkeypatch, locale, text):
+    def probe(*args, **kw):
+        raise embed.ModelNeedsMemory("PC のメモリが足りず、モデルを確かめられませんでした(MemoryError: )。")
+    monkeypatch.setattr(embed, "probe_model_folder", probe)
+    page = open_page(server, locale=locale)
+    page.locator(".to-settings").click()
+    page.locator('#setv [data-act="model-edit"]').click()
+    page.fill("#model-path", "models/e5")
+    page.locator('#setv [data-act="model-use"]').click()
+    assert "ONNX" not in page.locator("#setv .led-flag", has_text=text).text_content()
+
+
+@pytest.mark.parametrize("locale, text, failed", [
+    ("ja-JP", "PC のメモリが足りないため、「意味」ではなく「語の一致」で引きました",
+     "PC のメモリが足りません。ほかのプログラムを閉じてから、もう一度試してください"),
+    ("en-US", "This PC is low on memory, so this used Keyword instead of Meaning",
+     "This PC is low on memory. Close other programs, then try again")])
+def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypatch, locale, text, failed):
+    page = open_page(server, locale=locale)
+    expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))     # 状態を読むまでは、方法を選べない
+    page.locator("#mode").select_option("semantic")
+
+    def no_room(self, q):
+        raise MemoryError
+    with monkeypatch.context() as m:
+        m.setattr(embed.HashEmbedder, "embed_query", no_room)
+        for q in ("save game slot", "job scheduler worker thread"):
+            search(page, q)
+            expect(page).to_have_url(re.compile("#q=" + q.split()[0]))
+            expect(page.locator("#notes")).to_contain_text(text)
+        assert page.errors == []
+        m.setattr(search_module.Searcher, "_keyword", lambda self, *args: no_room(self, args))       # keyword でも足りない
+        search(page, "save game slot")
+        expect(page.locator("#notes")).to_contain_text(failed)
+    search(page, "buffer pool")
+    expect(page.locator("#notes")).not_to_contain_text(text)
+    expect(page.locator("#notes")).not_to_contain_text(failed)
+
+
+@pytest.mark.parametrize("locale, why, told", [
+    ("ja-JP", "PC のメモリが足りず、「組み合わせ・意味」を使えません。ほかのプログラムを閉じてから、検索の画面を起動し直してください",
+     "PC のメモリが足りないため、「組み合わせ」ではなく「語の一致」で引きました"),
+    ("en-US", "Not available because this PC is low on memory: Combined, Meaning. Close other programs, then start the search page again with ctxf ui or search-ui.bat",
+     "This PC is low on memory, so this used Keyword instead of Combined")])
+def test_a_model_that_did_not_fit_in_memory_is_not_blamed_on_the_index(open_page, indexed_workspace, monkeypatch, locale, why,
+                                                                       told):
+    def no_room(cfg):
+        raise embed.ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)")
+    monkeypatch.setattr(search_module, "make_embedder", no_room)
+    ui = start(load_config(find_config(None, start=indexed_workspace)))
+    try:
+        page = open_page(ui, locale=locale)
+        expect(page.locator("#mode-why")).to_contain_text(why)
+        search(page, "save game slot")
+        expect(page.locator("#notes")).to_contain_text(told)
+        page.locator(".to-settings").click()
+        expect(page.locator("#setv .led-sub", has_text=why)).to_be_visible()
+        assert page.errors == []
+    finally:
+        stop(ui)
 
 
 def test_the_english_page_has_its_own_words(open_page, server):

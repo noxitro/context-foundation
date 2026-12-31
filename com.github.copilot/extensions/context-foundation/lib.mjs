@@ -215,6 +215,8 @@ export const AUTO_POLL_MS = 2000;
 export const AUTO_WAIT_MS = 60000;
 // 起点より少し前に書かれた結果も、この長さの内なら、このセッションのものとして知らせる(時計の差の分)
 export const AUTO_FRESH_MS = 5000;
+// 起点がまだ無い間に、セッションの出来事を読み直す間隔(更新の様子が替わったときは、待たずに読む)
+export const AUTO_EVENTS_MS = 30000;
 
 // hook が見る索引の .cf(作業フォルダから親へさかのぼって、最初の .cf\index.db。ctxf.py の find_index と同じ)。無ければ ""
 export function autoIndexDir(cwd) {
@@ -227,10 +229,12 @@ export function autoIndexDir(cwd) {
 
 // 見回りの待ちの起点(ms)。hook が動いた時刻: sessionStart の hook.start か、無ければ最初の user.message。
 // Copilot CLI の対話の画面は、sessionStart の hook を、起動したときではなく最初の依頼を送ったときに動かす
-// (1.0.122 で確かめた)。まだ無ければ null(起点が来るまでは、待ちを打ち切らない)
+// (1.0.122 で確かめた)。まだ無ければ null(起点が来るまでは、待ちを打ち切らない)。
+// 再開したセッションの出来事には、前の回の分も入っているので、最後の session.resume より後だけを見る
 export function autoAnchor(events) {
+  const all = events ?? [];
   let message = null;
-  for (const e of events ?? []) {
+  for (const e of all.slice(all.findLastIndex((x) => x?.type === "session.resume") + 1)) {
     const t = Date.parse(e?.timestamp ?? "");
     if (!Number.isFinite(t)) continue;
     if (e.type === "hook.start" && e.data?.hookType === "sessionStart") return t;
@@ -263,6 +267,31 @@ export function autoStateOf(text) {
 // auto-index.log の進み具合。行の頭の時刻([12:34:56] )を外してから、parseProgress で読む
 export const parseAutoProgress = (text) => parseProgress((text ?? "").replace(/^\[\d\d:\d\d:\d\d\] /gm, ""));
 
+// 見回り 1 回分の、自動の更新の様子(autoIndexStep に渡す)。ログは、走っていると書いてある間だけ読む: 進み具合と、
+// 途中で消えたわけが要る(書き直しが始まる前に消えることもあるので、phase は見ない)
+export function readAutoIndex(cf) {
+  const file = join(cf, "auto-index.json");
+  const logPath = join(cf, "auto-index.log");
+  const read = (path) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const written = (path) => {
+    try {
+      return statSync(path).mtimeMs;
+    } catch {
+      return 0;                        // まだ無い
+    }
+  };
+  const mtime = written(file);
+  const st = autoStateOf(read(file));
+  const running = st?.state === "running";
+  return { st, mtime, log: running ? read(logPath) : "", logMtime: running ? written(logPath) : 0, logPath };
+}
+
 // "2026-12-07T10:00:00+0900"(Python の %z)を ms に。読めなければ null
 export function autoStartedAt(s) {
   const t = Date.parse(String(s ?? "").replace(/([+-]\d\d)(\d\d)$/, "$1:$2"));
@@ -274,25 +303,47 @@ const endPeriod = (s) => {
   return !t || /[。.]$/.test(t) ? t : `${t}。`;
 };
 
+// 途中で消えた更新のログの終わりが、メモリが足りなかったことを示しているか。indexjob.py の _says_out_of_memory と
+// 同じ見分け方(部品が、割り当てられずにプロセスごと終わるときに書く行。何も書かずに終わったなら、最後の行が、
+// 足りなくて待つときの知らせか、onnxruntime が割り当てに失敗した記録か)
+const OUT_OF_MEMORY = new RegExp("OpenBLAS error: Memory allocation|memory allocation of \\d+ bytes failed" +
+  "|^(?:memory allocation of |terminate called after throwing an instance of 'std::bad_alloc'" +
+  "|(?:自動の差分更新を始められませんでした: )?[\\w.]*MemoryError(?::|\\s*$))", "m");
+const SHORT_OF_MEMORY = new RegExp("^(?:\\[\\d\\d:\\d\\d:\\d\\d\\] )?注意: メモリが足りないので" +
+  "|\\[E:onnxruntime:.*(?:bad allocation|bad_alloc|Failed to allocate memory)");
+export function saysOutOfMemory(log) {
+  const text = String(log ?? "").slice(-4096).replace(/\0/g, "").replace(/\x1b\[[0-9;]*m/g, "");
+  return OUT_OF_MEMORY.test(text) || SHORT_OF_MEMORY.test(text.split(/\r?\n/).filter((x) => x.trim()).pop() ?? "");
+}
+
 // 1 回分の見回り。prev は前に返した state(初めは {})。input は
-//   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), now,
+//   { st: auto-index.json の中身か null, mtime: その更新時刻(ms。無ければ 0), log: auto-index.log の中身,
+//     logMtime: その更新時刻, logPath(ここまでは readAutoIndex が返すもの), now,
 //     since: 待ちの起点(autoAnchor。まだ無ければ Infinity: 打ち切らず、走っている更新だけを拾う),
-//     alive: pid を受け取り、生きていれば true・いなければ false・分からなければ null を返す関数,
-//     log: auto-index.log の中身(更新中のときだけ要る), logPath }
+//     born: 拡張が動き始めた時刻(ms),
+//     alive: pid を受け取り、生きていれば true・いなければ false・分からなければ null を返す関数 }
 // { notes: [{ text, level }](level は "" か "warning"), state, stop(見回りをやめるか) } を返す。
 // 出すのは: 書き直しが始まったとき・その進み具合(progressNote の間隔)・終わったとき(確かめだけで
-// 済んだときも、その 1 行)。走っていない古い様子と、終わってから時間のたった様子は、出さない
+// 済んだときも、その 1 行)・途中で消えたとき。前のセッションの更新が消えた跡と、終わってから時間のたった様子は、出さない
 export function autoIndexStep(prev, input) {
-  const { st, mtime = 0, now, since, alive, log = "", logPath = "" } = input;
+  const { st, mtime = 0, now, since, born = 0, alive, log = "", logMtime = mtime, logPath = "" } = input;
   const seen = Boolean(prev.seen);
+  // これより前のものは、前のセッションか、読み直す前の拡張が知らせたもの(拡張だけが読み直されると、起点は前のまま残る。
+  // hook は拡張より先に動くことがあるので、その分は待つ長さだけ見る)
+  const from = Math.max(since, born - AUTO_WAIT_MS) - AUTO_FRESH_MS;
   const notes = [];
   const wait = (state = prev) => ({ notes, state, stop: !state.seen && now - since > AUTO_WAIT_MS });
   if (st?.state === "running") {
     const live = typeof st.pid === "number" ? alive(st.pid) : null;
     if (live === false) {
-      if (!seen) return wait();          // 前に止まった更新の跡。このセッションのものではない
+      // 走っているところを一度も見ていないもの: from より前に始まっていれば、前に止まった更新の跡(このセッションの
+      // ものではない)。後なら、見回りの間に始まって、すぐに消えたもの
+      if (!seen && !(autoStartedAt(st.started) >= from)) return wait();
+      // 手で流した更新(ctxf.py auto-index)は、ログを書き直さない。様子より前に書かれたままのログは、前の回のもの
+      const short = logMtime >= mtime - AUTO_WAIT_MS && saysOutOfMemory(log);
       notes.push({
-        text: "context-foundation: 索引の自動の更新が、終わる前に止まりました(前の索引のままです)。" +
+        text: `context-foundation: 索引の自動の更新が、${short ? "PC のメモリが足りず、" : ""}` +
+          "終わる前に止まりました(前の索引のままです)。" +
           `次のセッションの始めに、もう一度確かめます。ログ: ${logPath}`,
         level: "warning",
       });
@@ -317,7 +368,7 @@ export function autoIndexStep(prev, input) {
     }
     return { notes, state, stop: false };
   }
-  if (st?.state === "done" && (seen || mtime >= since - AUTO_FRESH_MS)) {
+  if (st?.state === "done" && (seen || mtime >= from)) {
     const sec = typeof st.seconds === "number" ? `${st.seconds} 秒` : "";
     const msg = endPeriod(st.message);
     const text = {

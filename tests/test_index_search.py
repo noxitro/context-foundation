@@ -11,17 +11,21 @@ import shutil
 import sqlite3
 import sys
 import time
+import tracemalloc
 from contextlib import closing
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from context_foundation import search as search_module
 from context_foundation.config import ConfigError, load_config
-from context_foundation.embed import HashEmbedder
+from context_foundation.embed import HashEmbedder, ModelNeedsMemory
 from context_foundation.indexer import build_index, embedding_text, strip_license_header
 from context_foundation.render import (FOOTER, FOOTER_NO_RELATED, HARD_MAX_BYTES, status_agent, status_human, to_agent,
                                       to_human, to_json)
 from context_foundation.search import RELATED_SQL, SearchResponse, Searcher, freshness, rrf
-from context_foundation.store import IndexError_
+from context_foundation.store import IndexError_, load_vectors
 from context_foundation.textproc import MAX_QUERY_TOKENS, query_tokens, query_tokens_cut
 
 from conftest import CORPUS, FIXTURES, write_config
@@ -194,6 +198,103 @@ def test_model_mismatch_falls_back(indexed_workspace, monkeypatch, tmp_path):
     s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
     resp = s.search("buffer pool", mode="semantic")
     assert resp.mode == "keyword" and "not available" in resp.notes[0]
+
+
+def test_a_lack_of_memory_is_not_reported_as_a_missing_model(indexed_workspace, monkeypatch):
+    """モデルはあるのに、PC のメモリが足りずに読めないとき。2 回目からも、同じわけを出す(読み直しはしない)。"""
+    loads: list[int] = []
+
+    def no_room(cfg):
+        loads.append(1)
+        raise ModelNeedsMemory("PC のメモリが足りません(RuntimeError: bad allocation)")
+    monkeypatch.setattr(search_module, "make_embedder", no_room)
+    s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
+    for _ in range(2):
+        resp = s.search("buffer pool", mode="hybrid")
+        assert resp.mode == "keyword" and resp.passages
+        assert "this PC has too little free memory to load the embedding model (" in resp.notes[0]
+        assert "bad allocation" in resp.notes[0] and "not available" not in resp.notes[0]
+    assert loads == [1]
+
+
+@pytest.mark.parametrize("message", ["Unable to allocate 360. MiB for an array with shape (245457, 384)", ""])
+@pytest.mark.parametrize("mode", ["hybrid", "semantic"])
+@pytest.mark.parametrize("where", ["load_vectors", "unembedded", "embed_query", "_semantic_scores"])
+def test_running_out_of_memory_during_a_search_answers_with_keyword(indexed_workspace, monkeypatch, where, mode, message):
+    """モデルは読めたのに、その後でメモリが足りなくなったとき。覚えておかないので、空けば、同じサーバーの次の検索から戻る。"""
+    s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
+
+    def no_room(*args, **kw):
+        raise MemoryError(*([message] if message else []))
+    with monkeypatch.context() as m:
+        if where == "unembedded":            # ベクトルは読めたが、その後の確かめで足りなくなった
+            m.setattr(search_module, "load_vectors", lambda *args: SimpleNamespace(any=no_room))
+        else:
+            owner = {"load_vectors": search_module, "embed_query": HashEmbedder, "_semantic_scores": Searcher}[where]
+            m.setattr(owner, where, no_room)
+        resp = s.search("buffer pool acquire", mode=mode, top_k=3)
+    assert resp.mode == "keyword" and resp.requested_mode == mode
+    assert [p["chunk_id"] for p in resp.passages] == [
+        p["chunk_id"] for p in s.search("buffer pool acquire", mode="keyword", top_k=3).passages] != []
+    assert resp.notes[0] == (f"mode {mode} is unavailable: this PC has too little free memory for it right now "
+                             f"({message or 'MemoryError'}). Fell back to keyword.")
+    again = s.search("buffer pool acquire", mode=mode, top_k=3)
+    assert again.mode == mode and again.passages and not any("memory" in n for n in again.notes)
+
+
+def test_running_out_of_memory_after_the_index_was_replaced_twice(indexed_workspace, monkeypatch):
+    """索引が続けて替わって 2 回やり直した後の、3 回目で足りなくなっても、keyword で答える。"""
+    calls: list[str] = []
+    embed_query = HashEmbedder.embed_query
+
+    def no_room_later(self, text):
+        calls.append(text)
+        if len(calls) == 3:
+            raise MemoryError
+        return embed_query(self, text)
+    monkeypatch.setattr(HashEmbedder, "embed_query", no_room_later)
+    monkeypatch.setattr(Searcher, "_same_build", lambda self, db: False)
+    resp = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml")).search("buffer pool", mode="hybrid")
+    assert len(calls) == 3 and resp.mode == "keyword" and resp.passages
+
+
+def test_a_keyword_search_that_runs_out_of_memory_is_not_repeated(indexed_workspace, monkeypatch):
+    """keyword の検索まで足りないときは、やり直しても同じなので、そのまま誤りにする。"""
+    calls: list[str] = []
+
+    def no_room(self, *args, **kw):
+        calls.append("keyword")
+        raise MemoryError
+    monkeypatch.setattr(Searcher, "_keyword", no_room)
+    s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
+    for mode, count in (("keyword", 1), ("hybrid", 2)):
+        calls.clear()
+        with pytest.raises(MemoryError):
+            s.search("buffer pool", mode=mode)
+        assert len(calls) == count
+
+
+def test_vectors_are_read_one_block_at_a_time():
+    """保存の形のベクトルを全部は持たない(約 25 万 passage・384 次元の索引で、頂点が約 170 MB 違う)。"""
+    dim, rows, blocks = 64, 4096, 24
+    block = (np.arange(rows * dim) % 1000).astype(np.float16).reshape(rows, dim)
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE vectors(block INTEGER PRIMARY KEY, first_id INTEGER, count INTEGER, data BLOB)")
+        assert load_vectors(db, dim, "float16").shape == (0, dim)
+        db.executemany("INSERT INTO vectors VALUES(?,?,?,?)",
+                       [(i, i * rows + 1, rows, (block + i).tobytes()) for i in range(blocks)])
+        tracemalloc.start()
+        try:
+            mat = load_vectors(db, dim, "float16")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert mat.dtype == np.float32 and mat.shape == (rows * blocks, dim)
+        assert all(np.array_equal(mat[i * rows:(i + 1) * rows], block + i) for i in range(blocks))
+        assert peak < mat.nbytes + 6 * block.nbytes             # 全部を先に読むと、かたまり 24 個分が足される
+        db.execute("UPDATE vectors SET first_id = 7 WHERE block = 1")
+        with pytest.raises(IndexError_, match="並びが壊れています"):
+            load_vectors(db, dim, "float16")
 
 
 def test_no_index_raises(tmp_path):

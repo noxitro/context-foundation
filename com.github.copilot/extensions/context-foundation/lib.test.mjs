@@ -1,13 +1,14 @@
 // lib.mjs の単体テスト(node --test。tests/test_plugin.py から流す)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, escapeMarkdown, findConfig, fullPath, indexFile, isStoredConfig, joinOptions, lastCwd, loadSdk, logTail,
-  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, repairCommand, sessionFolder, stablePathKey,
+  makeNotifier, NO_SESSION_FOLDER_TEXT, parseProgress, pathKey, pluginRoot, progressNote, readAutoIndex, repairCommand, sessionFolder,
+  stablePathKey,
   SDK_NAMES, workspaceOf,
   AUTO_FRESH_MS, AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoStarted, autoIndexStep, autoStartedAt, autoStateOf, parseAutoProgress,
   browserCommand, canOpenCanvas, canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, parseReady,
@@ -872,8 +873,71 @@ test("autoIndexStep: 止まった・手動の索引づくりと重なった・�
   const seen = step({}, { st: { state: "running", pid: 5, phase: "updating", reason: "r" } }).state;
   const gone = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false });
   assert.equal(gone.notes[0].level, "warning");
-  assert.match(gone.notes[0].text, /終わる前に止まりました/);
+  assert.match(gone.notes[0].text, /索引の自動の更新が、終わる前に止まりました/);
   assert.equal(gone.stop, true);
+  // メモリが足りずにプロセスごと終わったときは、ログの終わりから、そう出す
+  for (const line of ["OpenBLAS error: Memory allocation still failed after 10 retries, giving up.",
+    "memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable",
+    "terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc",
+    "[10:00:09] 注意: メモリが足りないので、2 秒待ってからやり直します(bad allocation)"]) {
+    const r = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false, log: `x\n${line}\n` });
+    assert.match(r.notes[0].text, /索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました/);
+  }
+});
+
+test("autoIndexStep: 書き直しを始める前に消えた更新も、わけを添えて出す", () => {
+  // numpy を読むところで消えると、phase(書き直しの印)を書く前なので、走っていたことだけが残る
+  const cf = mkdtempSync(join(tmpdir(), "cf-auto-"));
+  try {
+    const put = (st, log) => {
+      writeFileSync(join(cf, "auto-index.json"), JSON.stringify(st));
+      writeFileSync(join(cf, "auto-index.log"), log);
+    };
+    const look = (prev, over) => step(prev, { ...readAutoIndex(cf), ...over });
+    const at = (ms) => new Date(ms).toISOString();
+    const gaveUp = "[10:00:00] 自動の差分更新を始めます: x\nOpenBLAS error: Memory allocation still failed after 10 retries, giving up.\n";
+    const why = "context-foundation: 索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました(前の索引のままです)。" +
+      `次のセッションの始めに、もう一度確かめます。ログ: ${join(cf, "auto-index.log")}`;
+    put({ state: "running", pid: 5, started: at(T - 1000) }, gaveUp);
+    // 走っているところを見てから消えた
+    const seen = look({}, {});
+    assert.deepEqual([seen.notes, seen.stop], [[], false]);
+    assert.deepEqual(texts(look(seen.state, { alive: () => false })), [[why, "warning"]]);
+    // 見回りの前に消えた。待ちの起点(この例では 4 秒前)より後に始まっているので、このセッションのもの
+    const gone = look({}, { alive: () => false });
+    assert.deepEqual([texts(gone), gone.stop], [[[why, "warning"]], true]);
+    // 手で流した更新は、ログを書き直さない。前の回のログのわけを、いま消えた更新のわけにしない
+    const before = new Date(Date.now() - AUTO_WAIT_MS - 5000);
+    utimesSync(join(cf, "auto-index.log"), before, before);
+    assert.deepEqual(texts(look({}, { alive: () => false })), [[why.replace("PC のメモリが足りず、", ""), "warning"]]);
+    // 前のセッションの更新が消えた跡は、出さない。hook がまだ動いていない(起点が無い)間も、出さない
+    assert.deepEqual(look({}, { alive: () => false, since: Infinity }).notes, []);
+    put({ state: "running", pid: 5, started: at(T - 4000 - AUTO_FRESH_MS - 1) }, gaveUp);
+    const old = look({}, { alive: () => false });
+    assert.deepEqual([old.notes, old.stop], [[], false]);
+  } finally {
+    rmSync(cf, { recursive: true, force: true });
+  }
+});
+
+test("readAutoIndex: ログは、走っていると書いてある間だけ読む。まだ無い・書きかけなら st は null", () => {
+  const cf = mkdtempSync(join(tmpdir(), "cf-auto-"));
+  try {
+    const logPath = join(cf, "auto-index.log");
+    assert.deepEqual(readAutoIndex(cf), { st: null, mtime: 0, log: "", logMtime: 0, logPath });
+    writeFileSync(logPath, "x\n");
+    writeFileSync(join(cf, "auto-index.json"), '{"state":"done"}');
+    const done = readAutoIndex(cf);
+    assert.deepEqual([done.st, done.log], [{ state: "done" }, ""]);
+    assert.ok(done.mtime > 0);
+    writeFileSync(join(cf, "auto-index.json"), '{"state":"running","pid":5}');
+    const running = readAutoIndex(cf);
+    assert.deepEqual([running.log, running.logMtime > 0], ["x\n", true]);
+    writeFileSync(join(cf, "auto-index.json"), '{"state":');
+    assert.deepEqual([readAutoIndex(cf).st, readAutoIndex(cf).log], [null, ""]);
+  } finally {
+    rmSync(cf, { recursive: true, force: true });
+  }
 });
 
 test("autoIndexStep: 古い様子は出さず、更新が現れなければ黙ってやめる", () => {
@@ -892,6 +956,26 @@ test("autoIndexStep: 古い様子は出さず、更新が現れなければ黙�
   assert.equal(step({ seen: true }, { now: T - 4000 + AUTO_WAIT_MS + 1 }).stop, false);
   // pid の生死が分からなければ、走っているとみなす
   assert.equal(step({}, { st: { state: "running", pid: 5, phase: "updating" }, alive: () => null }).notes.length, 1);
+});
+
+test("autoIndexStep: 拡張だけが読み直されても(起点は前のまま)、前に出したものを、もう一度は出さない", () => {
+  const long = { since: T - 3_600_000, born: T - 2000, alive: () => false };        // hook は 1 時間前
+  const died = (ms) => step({}, { ...long, st: { state: "running", pid: 5, started: new Date(ms).toISOString() } }).notes;
+  const failed = (ms) => step({}, { ...long, st: { state: "done", result: "failed", message: "m" }, mtime: ms }).notes;
+  for (const ms of [T - 3_500_000, T - 120_000]) assert.deepEqual([died(ms), failed(ms)], [[], []]);
+  // 読み直した後のものは出す。hook が拡張より先に始めたもの(copilot -p では、そうなる)も出す
+  for (const ms of [T - 1000, T - 2000 - AUTO_WAIT_MS]) assert.deepEqual([died(ms).length, failed(ms).length], [1, 1]);
+});
+
+test("autoAnchor: 再開したセッションでは、最後の session.resume より後の出来事だけを見る", () => {
+  const ev = (type, iso, hookType) => ({ type, timestamp: iso, data: hookType ? { hookType } : {} });
+  const before = [ev("session.start", "2026-12-06T00:00:00Z"), ev("hook.start", "2026-12-06T00:00:01Z", "sessionStart"),
+    ev("user.message", "2026-12-06T00:00:02Z")];
+  const resumed = [...before, ev("session.resume", "2026-12-07T00:00:00Z")];
+  assert.equal(autoAnchor(before), Date.parse("2026-12-06T00:00:01Z"));
+  assert.equal(autoAnchor(resumed), null);                       // 今回の hook は、まだ動いていない
+  assert.equal(autoAnchor([...resumed, ev("hook.start", "2026-12-07T00:00:05Z", "sessionStart")]), Date.parse("2026-12-07T00:00:05Z"));
+  assert.equal(autoAnchor([...resumed, ev("hook.start", "2026-12-07T00:00:05Z", "sessionStart"), ev("session.resume", "2026-12-08T00:00:00Z")]), null);
 });
 
 test("autoAnchor: sessionStart の hook.start の時刻。無ければ最初の user.message。どちらも無ければ null", () => {

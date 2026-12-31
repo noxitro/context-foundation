@@ -27,17 +27,17 @@
 // 1.0.114 で確かめた)か、機能フラグ EXTENSIONS を有効にしたとき(1.0.112・1.0.113 で確かめた)だけ読み込まれる。
 // SDK は、ホストの版で名前が違う(lib.mjs の SDK_NAMES)ので、静的な import にせず、名前を順に試して読む。
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT,
-  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_POLL_MS, AUTO_WAIT_MS, autoAnchor,
-  autoIndexDir, autoIndexStep, autoStarted, autoStateOf, browserCommand, canOpenCanvas, canvasDeclineText,
-  canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
+  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_EVENTS_MS, AUTO_FRESH_MS, AUTO_POLL_MS,
+  AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStartedAt, browserCommand, canOpenCanvas,
+  canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
   searchCanvasDeclaration, searchFailureMessage, searchOpenedText, settingsCanvasDeclaration,
   settingsCanvasDeclineText, searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
-  pythonMissingMessage, noArgsText
+  pythonMissingMessage, noArgsText, readAutoIndex
 } from "./lib.mjs";
 
 const sdk = await loadSdk((name) => import(name));
@@ -98,14 +98,6 @@ function runText(args) {
 }
 
 const cannotStart = (r) => `python を起動できません(PATH に Python 3.11 以上が要ります): ${hideToken(r.error.message)}`;
-
-function readText(path) {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-}
 
 // 利用者に見せる文は say で出す(タイムライン。lib.mjs の makeNotifier)。GitHub Copilot app は session.log の info と
 // warning を表示しない(error だけ出る)ので、アプリで動いているときに、読まれないと先へ進めない文は error で出す
@@ -293,6 +285,9 @@ function pidAlive(pid) {
 // 偽の SDK で拡張を動かすスモークテストは、コマンドが終われば終わる)
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
 
+// auto-index.json が、どの回の更新の様子か(無ければ "")
+const autoRun = (st) => (st ? `${st.pid} ${st.started}` : "");
+
 // セッションの始めの自動の更新(hook が切り離して始める ctxf.py auto-index)を見て、書き直しの始まり・進み具合・
 // 終わりを画面に出す(0.5.2 から。lib.mjs の autoIndexStep)。タイムラインに出す(アプリは info と warning を
 // 出さないので、アプリでは見えない。アプリでは、検索の画面の進み具合の欄が同じことを出す)。
@@ -302,15 +297,24 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
 // 何も出さずにやめる
 async function watchAutoIndex() {
   if (process.env.CF_AUTO_INDEX === "0") return;
+  const born = Date.now();
   let cf = "";
   let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
-  let started = false;
+  let old = null;         // 拡張が更新を始める前からある様子。始めた更新が書き直すまでは、前の回のものなので、見ない
+  let twin = false;       // old が、拡張とほぼ同時に動いた hook の更新のもの(copilot -p など)
+  let readAt = 0;         // 出来事を読んだ時刻と、そのときの auto-index.json の更新時刻
+  let readMtime = 0;
   let prev = {};
   for (;;) {
     await sleep(AUTO_POLL_MS);
     const now = Date.now();
-    if (!cf || anchor === null) {
-      // 作業フォルダと hook の時刻は、セッションの出来事から読む(拡張はプラグインのフォルダで動く)
+    const mtime = cf ? readAutoIndex(cf).mtime : 0;
+    // 作業フォルダと hook の時刻は、セッションの出来事から読む(拡張はプラグインのフォルダで動く)。読むたびに履歴の全部が
+    // 届くので、作業フォルダが決まった後は、起点がまだ無くても(再開して、依頼を送らずに置いてあるなど)、更新の様子が
+    // 替わったときと、しばらくたったとき(AUTO_EVENTS_MS)だけ読み直す
+    if (!cf || (anchor === null && (mtime !== readMtime || now - readAt >= AUTO_EVENTS_MS))) {
+      readAt = now;
+      readMtime = mtime;
       const events = await session.getEvents().catch(() => []);
       anchor = autoAnchor(events);
       if (!cf) {
@@ -322,25 +326,22 @@ async function watchAutoIndex() {
         cf = autoIndexDir(cwd);
         if (!cf) return;               // 索引が無い作業フォルダでは、hook も何も始めない
         const t0 = Date.now();
+        const before = readAutoIndex(cf).st;
         sessionDir = cwd;                // python を探すとき、作業フォルダの下のものを使わない(コマンドより先に動く)
         const r = await runText([ctxfPath(), "auto-index-start", cwd]);
-        started = !r.error && autoStarted(r.out);
-        // 始めたなら、その時刻から待つ(hook が先に動いていれば(copilot -p など)、そちらの時刻から)
-        if (started) anchor = Math.min(anchor ?? t0, t0);
+        // 始めたなら、その時刻から待ち、始める前の様子は見ない。拡張だけが読み直されると、hook の時刻と、前の回の結果が残って
+        // いる。それを使うと、始めた更新が現れる前に見回りをやめたり、前の回の結果を、いまのこととして出したりする
+        if (!r.error && autoStarted(r.out)) {
+          twin = Math.min(anchor, autoStartedAt(before?.started)) >= born - AUTO_FRESH_MS;      // どちらかが無ければ null(0 と数える)
+          [anchor, old] = [t0, before];
+        }
       }
     }
-    const file = join(cf, "auto-index.json");
-    const logPath = join(cf, "auto-index.log");
-    let mtime = 0;
-    try {
-      mtime = statSync(file).mtimeMs;
-    } catch {
-      // まだ無い
-    }
-    const r = autoIndexStep(prev, {
-      st: autoStateOf(readText(file)), mtime, now, since: anchor ?? Infinity, alive: pidAlive,
-      log: prev.updating ? readText(logPath) : "", logPath,
-    });
+    const auto = readAutoIndex(cf);
+    if (old && autoRun(auto.st) === autoRun(old)) [old, auto.st] = [auto.st, null];
+    // 始めた更新は変わりなしで済んだが、その直前に hook の更新が書き直していた。知らせるのは、書き直したほう
+    else if (twin && auto.st?.result === "skipped" && old.result === "updated") auto.st = old;
+    const r = autoIndexStep(prev, { ...auto, now, since: anchor ?? Infinity, born, alive: pidAlive });
     for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
     prev = r.state;
     if (r.stop) return;

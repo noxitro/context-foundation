@@ -195,7 +195,9 @@ lists, in one column, the index (status, when it was built, file and
 passage counts), the folders that are searched, the embedding model
 (whether it is usable, which model, what computes the index) and the setup
 on this PC. Details such as the last automatic update, where things are
-kept and versions open under each section's "詳しく" (Details). In the
+kept and versions open under each section's "詳しく" (Details); an
+automatic update that failed or stopped partway is shown without opening
+them. In the
 GitHub Copilot app the canvas "コード検索の設定" opens the same view. While the index is
 being rewritten (the automatic update at session start, or a build started
 from the page), both views show a progress bar under the header: what
@@ -214,10 +216,12 @@ has buttons for it. "更新する" (Update) rereads only the files that changed,
 "すべて作り直す" (Rebuild everything) asks once before it starts, and
 "フォルダを変える" (Change folders) lets you tick the folders, review what
 will be added and removed, and then update. A build started here can be
-stopped with "止める" (Stop); the previous index stays usable. The page also
-opens in a workspace that has no index yet and starts on "索引を作る" (Build
-the index) with the top-level folders ticked. The build runs in its own
-process, so it continues if you close the page or quit Copilot. If the page
+stopped with "止める" (Stop); the previous index stays usable. If a build
+ends partway on its own, for example because the PC ran out of memory, the
+settings view says so and names the log file. The page also opens in a
+workspace that has no index yet and starts on "索引を作る" (Build the index)
+with the top-level folders ticked. The build runs in its own process, so it
+continues if you close the page or quit Copilot. If the page
 says it cannot read the index, delete or rename the index file (`index.db`
 in the `.cf` folder): the page goes back to "索引を作る" within a few
 seconds and you can build it again from there (since 0.8.1).

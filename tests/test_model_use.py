@@ -342,6 +342,18 @@ def test_model_use_refuses_a_folder_it_cannot_load_and_remembers_nothing(home, t
     assert cli_main(["model", "use", str(folder), "--no-check"]) == 0             # 読み込みを省けば、覚える
 
 
+def test_a_lack_of_memory_in_the_check_is_not_blamed_on_the_files(home, tmp_path, monkeypatch, capsys):
+    """PC のメモリが足りずに読めなかったときは、「ファイルが壊れている」と言わない(取り直しても直らない)。"""
+    class NoRoom:
+        def __init__(self, spec, **kw):
+            raise RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Exception during initialization: bad allocation")
+    monkeypatch.setattr(embed, "OnnxEmbedder", NoRoom)
+    assert cli_main(["model", "use", str(put_model(tmp_path / "e5"))]) == 2
+    out = capsys.readouterr()
+    assert "PC のメモリが足りず、モデルを確かめられませんでした" in out.err and "bad allocation" in out.err
+    assert "壊れている" not in out.err and "result: not saved (error)" in out.out and user_model_dirs() == {}
+
+
 def test_a_broken_settings_file_is_not_overwritten(home, loads, tmp_path, capsys):
     folder = put_model(tmp_path / "e5")
     home.parent.mkdir(parents=True)

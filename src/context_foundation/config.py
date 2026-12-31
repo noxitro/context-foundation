@@ -31,6 +31,9 @@ FUSIONS = ("auto", "rank", "score")
 # フォルダでは、この道具のことを持ち出させない(入口 ctxf.py の NO_INDEX_ADVICE と同じ文。テストで確かめる)
 NO_INDEX_ADVICE = ("Search with grep as usual. Do not build an index, and do not suggest building one, unless the "
                    "user asks for it.")
+# PC のメモリが足りずに、答えられなかったとき(MemoryError)に、エージェントと人に返す文
+NO_MEMORY_AGENT = "This PC has too little free memory right now. Close other programs, then try again"
+NO_MEMORY_HUMAN = "PC のメモリが足りません。ほかのプログラムを閉じてから、もう一度試してください"
 
 
 class ConfigError(Exception):

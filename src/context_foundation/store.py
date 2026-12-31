@@ -21,8 +21,10 @@ import urllib.parse
 import zlib
 from contextlib import closing
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:      # numpy は、ベクトルを読み書きするときだけ読む(設定や索引の情報を読むだけなら要らない)
+    import numpy as np
 
 from . import INDEX_SCHEMA_VERSION, command_hint
 from .config import NO_INDEX_ADVICE
@@ -123,6 +125,7 @@ class IndexWriter:
 
     def add_vectors(self, first_id: int, vectors: np.ndarray, dtype: str) -> None:
         """id が first_id から連続する passage のベクトルを足す(id の順に呼ぶ)。"""
+        import numpy as np
         for s in range(0, len(vectors), VECTOR_BLOCK):
             part = np.ascontiguousarray(vectors[s:s + VECTOR_BLOCK].astype(dtype))
             self.db.execute("INSERT INTO vectors(block, first_id, count, data) VALUES(?,?,?,?)",
@@ -193,14 +196,15 @@ def load_meta(path: Path) -> dict:
 
 
 def load_vectors(db: sqlite3.Connection, dim: int, dtype: str) -> np.ndarray:
-    """全 passage のベクトルを、id の順(行 i が id i+1)の float32 の行列にする。無ければ 0 行。"""
-    rows = db.execute("SELECT first_id, count, data FROM vectors ORDER BY block").fetchall()
-    if not rows:
+    """全 passage のベクトルを、id の順(行 i が id i+1)の float32 の行列にする。無ければ 0 行。
+    かたまりを 1 つずつ読む(全部を先に読むと、保存の形の分だけ、使うメモリの頂点が上がる)。"""
+    import numpy as np
+    total = db.execute("SELECT sum(count) FROM vectors").fetchone()[0]
+    if not total:
         return np.zeros((0, dim), dtype=np.float32)
-    total = sum(r[1] for r in rows)
     out = np.empty((total, dim), dtype=np.float32)
     pos = 0
-    for first_id, count, data in rows:
+    for first_id, count, data in db.execute("SELECT first_id, count, data FROM vectors ORDER BY block"):
         if first_id != pos + 1:
             raise IndexError_(f"索引のベクトルの並びが壊れています。`{command_hint('index')}` で作り直してください")
         out[pos:pos + count] = np.frombuffer(data, dtype=dtype).reshape(count, dim)

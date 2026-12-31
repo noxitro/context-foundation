@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -133,12 +134,54 @@ def _settled(raw: dict, read) -> tuple[dict, bool]:
     return raw, True
 
 
+# 部品が、メモリを割り当てられずにプロセスごと終わるときに書く行(OpenBLAS・Rust の部品・C++ の部品)と、Python の
+# MemoryError(自動の更新では、頭にこちらの文が付く。cli.py の cmd_auto_index)。OpenBLAS と Rust の部品は、いくつもの
+# スレッドが同時に書く(行がつながることも、数字の前後で切れて混ざることも、最後の行が途中で切れることもある)ので、行の
+# 途中でも、頭だけでも見つける。ほかは行の頭だけを見る(ファイルの名前や、注意の行に入った MemoryError を拾わない)
+_OUT_OF_MEMORY = re.compile(r"OpenBLAS error: Memory allocation|memory allocation of \d+ bytes failed"
+                            r"|^(?:memory allocation of |terminate called after throwing an instance of 'std::bad_alloc'"
+                            r"|(?:自動の差分更新を始められませんでした: )?[\w.]*MemoryError(?::|\s*$))", re.MULTILINE)
+# 何も書かずに終わる部品もある。最後の行が、足りなくて待つときのこちらの知らせ(embed.py の _wait_for_memory。自動の
+# 更新では、頭に時刻が付く)か、onnxruntime が割り当てに失敗した記録なら、足りないまま消えたとみなす
+_SHORT_OF_MEMORY = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] )?注意: メモリが足りないので"
+                              r"|\[E:onnxruntime:.*(?:bad allocation|bad_alloc|Failed to allocate memory)")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+CAUSE_TAIL_BYTES = 4096
+CLOCK_SLACK_SECONDS = 10         # 時計が戻っても、この長さまでなら、この回のログとみなす(WSL では、数秒おきに戻ることがある)
+
+
+def _says_out_of_memory(text: str) -> bool:
+    """ログの終わり(text)が、メモリが足りなくて消えたことを示しているか。onnxruntime は、Windows では UTF-16 で、色を
+    付けて書く(読むと、1 字おきに NUL が入る)ので、外してから見る。"""
+    text = _ANSI.sub("", text.replace("\0", ""))
+    if _OUT_OF_MEMORY.search(text):
+        return True
+    last = next((ln for ln in reversed(text.splitlines()) if ln.strip()), "")
+    return bool(_SHORT_OF_MEMORY.search(last))
+
+
+def death_cause(log: Path, since: float | None) -> str | None:
+    """終わり方を書かずにプロセスが消えたわけを、ログの終わりから読む。メモリが足りなかったなら "memory"、分からなければ
+    None。since(仕事が始まった時刻の秒)より前に書かれたままのログは、前の回のものなので使わない。autoindex.py も使う。"""
+    try:
+        if since is None or os.stat(log).st_mtime < since - CLOCK_SLACK_SECONDS:
+            return None
+        with open(log, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - CAUSE_TAIL_BYTES))
+            tail = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    return "memory" if _says_out_of_memory(tail) else None
+
+
 def read_job(cf_dir: Path) -> dict | None:
     """画面から始めた索引づくりの様子。まだ一度も始めていなければ None。例外は出さない。
 
     {id, state: "running" | "done" | "stopped", action, pid, started, finished?, seconds?,
-     result?: "ok" | "failed" | "stopped", code?, message?, progress?}
-    running なのにプロセスがいなければ、stopped(結果も stopped)にして返す。"""
+     result?: "ok" | "failed" | "stopped", code?, message?, cause?: "memory", progress?}
+    running なのにプロセスがいなければ、state も result も stopped にして返す(途中で消えた。わけが分かれば cause を
+    付ける)。利用者が止めたもの(stop)は、state が done で result が stopped。"""
     try:
         raw = _read_raw(Path(cf_dir))
         if raw is None or raw.get("state") not in ("running", "done"):
@@ -147,10 +190,13 @@ def read_job(cf_dir: Path) -> dict | None:
         out = {k: raw[k] for k in ("id", "state", "action", "pid", "started", "finished", "seconds", "result", "code",
                                    "message") if raw.get(k) is not None}
         if out["state"] == "running":
+            from .autoindex import _epoch, read_progress
             if stopped:
                 out["state"], out["result"] = "stopped", "stopped"
+                cause = death_cause(Path(cf_dir) / LOG_NAME, _epoch(out.get("started")))
+                if cause:
+                    out["cause"] = cause
             else:
-                from .autoindex import _epoch, read_progress
                 progress = read_progress(Path(cf_dir) / LOG_NAME, _epoch(out.get("started")))
                 if progress:
                     out["progress"] = progress

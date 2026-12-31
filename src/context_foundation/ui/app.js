@@ -344,6 +344,10 @@
     const flipped = !!prev && !!prev.no_index !== !!st.no_index;
     // この画面から始めた索引づくりが、終わっている
     const mine = !!(S.jobId && st.job && st.job.id === S.jobId && st.job.state !== "running");
+    // 見に行く前に始まって終わったもの(自動の更新は、始まってすぐに消えることがある)。索引の無い画面(用意の前の画面も)
+    // は、自動の更新の様子を持たないので、そこから替わったとき(flipped)は、前からあった古いものも、ここに入る
+    const autoEnded = !!prev && !was && !run && endMark(prev.auto_update) !== endMark(st.auto_update);
+    const jobEnded = !!prev && !was && !run && endMark(prev.job) !== endMark(st.job);
     // サーバーが入れ替わった(用意の前の画面 ⇄ 本来の画面)
     const swapped = !!prev && isBare(prev) !== isBare(st);
     if (flipped || swapped) {
@@ -364,6 +368,7 @@
       if (!was && run) announce(t("prog_" + run.kind));
       if (was && !run) finishRun(was, st, replaced);
       else if (!was && !run && mine) finishRun({ kind: "build", here: true }, st, replaced);   // 見に行く前に終わった
+      else if (autoEnded && !flipped && autoFailed(st.auto_update)) finishRun({ kind: "update" }, st, replaced);
     }
     if (mine) S.jobId = "";
     renderBand();
@@ -376,8 +381,8 @@
     if (S.view === "settings") {
       // 設定の中身は、開いたとき・書き直しが済んだとき・つなぎ直したときに読み直す(走っている間は「いま」の行だけ)
       if (first || replaced || flipped || swapped || mine || (was && !run) || !S.settings || S.settingsErr) loadSettings();
-      // ボタンを押せるか・止められるかが替わる。意味の検索の状態が替わる
-      else if (!was !== !run || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
+      // ボタンを押せるか・止められるかが替わる。前の回の終わり方が替わる。意味の検索の状態が替わる
+      else if (!was !== !run || autoEnded || jobEnded || (prev && prev.embedding.state !== st.embedding.state)) renderSettings();
       else renderSetNow();
     }
     schedulePoll();
@@ -418,6 +423,16 @@
 
   function isUpdating(st) {
     return !!runOf(st);
+  }
+
+  // 自動の更新・索引づくりの、前の回の印(始めた時刻と終わり方)
+  function endMark(x) {
+    return x ? [x.state, x.started, x.result].join(" ") : "";
+  }
+
+  // 自動の更新が、うまく終わらなかったか(途中で消えた・失敗した)
+  function autoFailed(au) {
+    return !!au && au.enabled !== false && (au.state === "stopped" || (au.state === "done" && au.result === "failed"));
   }
 
   // 埋め込みの読み込み中と、索引の書き直し中は、状態を 2 秒おきに読み直す。落ち着いている間は、画面が見えている
@@ -466,7 +481,8 @@
       return;
     }
     if (act.busy || (S.status && (act.index_stamp !== S.status.index_stamp
-      || (act.runtime === false) !== isBare(S.status)))) {
+      || (act.runtime === false) !== isBare(S.status)
+      || endMark(act.auto_update) !== endMark(S.status.auto_update) || endMark(act.job) !== endMark(S.status.job)))) {
       loadStatus(false);
       return;
     }
@@ -496,7 +512,10 @@
       // この画面から始めた索引づくり: 終わり方を、サーバーの記録から
       if (job.result === "ok") {
         text = t("doneBuilt");
-      } else if (job.result === "stopped" || job.state === "stopped") {
+      } else if (job.state === "stopped") {       // 途中で消えた(利用者が止めたものは、state が done)
+        kind = "warn";
+        text = job.cause === "memory" ? t("doneJobMemory") : t("doneJobDied");
+      } else if (job.result === "stopped") {
         kind = "warn";
         text = t("doneJobStopped");
       } else {
@@ -521,7 +540,7 @@
         text = detail || t("doneBusy");
       } else if (result === "stopped") {
         kind = "warn";
-        text = t("doneStopped");
+        text = au.cause === "memory" ? t("doneStoppedMemory") : t("doneStopped");
       } else {
         kind = "warn";
         text = t("doneFailed") + (detail ? ": " + detail : "");
@@ -856,7 +875,8 @@
       when: el("span", "num", formatTime(au.finished || au.started)),
       result: hasText(key) ? t(key) : String(result || t("unknown")),
     }));
-    if (LANG === "ja" && au.message) out.push(el("p", "led-sub", au.message));
+    if (result === "stopped") out.push(...diedNodes(au, ".cf/auto-index.log"));
+    else if (LANG === "ja" && au.message) out.push(el("p", "led-sub", au.message));
     return out;
   }
 
@@ -881,13 +901,15 @@
         idx.snapshot ? flagLine("warn", "info", t("setSnapshot")) : null,
       ]),
     );
-    // 前の索引づくりがうまく終わらなかったときは、畳まずに出す
+    // 前の索引づくりと自動の更新は、うまく終わらなかったときだけ、畳まずに出す
     const job = S.status ? S.status.job : null;
     const last = lastJobRow();
     const failed = !!(job && last && job.result !== "ok");
     if (last && failed) dl.append(last);
     const auto = ledRow("setAuto", autoNodes(liveAuto()));
     auto.lastChild.id = "set-auto";
+    const autoOpen = autoFailed(liveAuto());
+    if (autoOpen) dl.append(auto);
     s.append(dl, indexActs(d), moreBox("index", "setMore", [
       ledRow("setContents", [
         fill(el("p"), "setContentsLine", {
@@ -896,7 +918,7 @@
           size: el("span", "num", sizeText(idx.bytes)),
         }),
       ]),
-      auto,
+      autoOpen ? null : auto,
       ledRow("setVersion", [para(null, ver)]),
       ledRow("setPlace", [para("led-path", idx.path || "")]),
       ledRow("setConfig", [d.config_kind === "toml" ? para("led-path", d.config || "") : t("setConfigStored")]),
@@ -941,19 +963,26 @@
     return p;
   }
 
-  // 前の索引づくり(この画面から始めたもの)の終わり方
+  // 途中で消えたもの(state が stopped)のわけと、ログの場所
+  function diedNodes(job, log) {
+    return [para("led-sub", job.cause === "memory" ? t("diedMemory") : t("diedUnknown")), para("led-path", log)];
+  }
+
+  // 前の索引づくり(この画面から始めたもの)の終わり方。利用者が止めたものは、state が done で result が stopped
   function lastJobRow() {
     const job = S.status ? S.status.job : null;
     if (!job || job.state === "running") return null;
     const when = el("span", "num", formatTime(job.finished || job.started));
     const failed = job.result !== "ok";
-    const stopped = job.result === "stopped" || job.state === "stopped";
+    const died = job.state === "stopped";
+    const stopped = died || job.result === "stopped";
     const line = el("p");
     if (!failed) fill(line, "jobOk", { when, sec: job.seconds !== undefined && job.seconds !== null ? job.seconds : "?" });
-    else fill(line, stopped ? "jobStopped" : "jobFailed", { when });
+    else fill(line, died ? "jobDied" : (stopped ? "jobStopped" : "jobFailed"), { when });
     const nodes = [failed ? flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent) : line];
     // わけ(ログの終わりの行)。日本語のことが多いが、英語の画面にも出す(出さないと、手がかりが何も無い)
     if (failed && !stopped && job.message) nodes.push(logLine(job.message));
+    if (died) nodes.push(...diedNodes(job, ".cf/context-index.log"));
     return ledRow("setLastJob", nodes);
   }
 
@@ -988,7 +1017,7 @@
 
   // 誤りの文。フォルダ・設定・起動の誤りは、日本語の画面では、サーバーの詳しい文を出す
   function actErrorText(e) {
-    const detailed = ["bad_folder", "config_error", "job_failed", "model_error"].includes(e.code);
+    const detailed = ["bad_folder", "config_error", "job_failed", "model_error", "model_memory"].includes(e.code);
     return detailed && LANG === "ja" && e.serverMessage ? e.serverMessage : errorText(e);
   }
 
@@ -1374,7 +1403,8 @@
     const dl = el("dl", "led");
     if (st && !st.no_index) {
       const state = st.embedding.state;
-      const why = state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
+      const why = st.embedding.cause === "memory" ? modesWhy(st)
+        : state === "unavailable" && LANG === "ja" && st.embedding.reason ? st.embedding.reason : "";
       const line = el("p", "led-strong");
       line.append(stateDot(state === "ready" ? "ok" : state === "loading" ? "wait" : "off"),
         el("span", null, t("emb_" + state)));
@@ -1675,7 +1705,7 @@
     if (!job || job.state === "running" || job.result === "ok") return null;
     const stopped = job.result === "stopped" || job.state === "stopped";
     const when = el("span", "num", formatTime(job.finished || job.started));
-    const line = fill(el("p"), stopped ? "jobStopped" : "jobFailed", { when });
+    const line = fill(el("p"), stopped ? "jobDied" : "jobFailed", { when });       // 用意には、止める操作が無い
     const nodes = [flagLine(stopped ? "warn" : "err", stopped ? "info" : "error", line.textContent)];
     if (!stopped && job.message) nodes.push(logLine(job.message));
     nodes.push(para("led-path", su.log || ""));
@@ -1951,6 +1981,16 @@
     return hasText("modeName_" + m) ? t("modeName_" + m) : String(m);
   }
 
+  // 使えない方法と、そのわけの文。どれも使えるときは ""。サーバーの文(reason)は、日本語だけ
+  function modesWhy(st) {
+    const off = MODES.filter((m) => !st.modes.includes(m));
+    if (!off.length) return "";
+    const { state, cause, reason } = st.embedding;
+    const key = state === "loading" ? "modeWhyLoading" : cause === "memory" ? "modeWhyMemory" : "modeWhyUnavailable";
+    const text = t(key, { modes: off.map(modeName).join(t("listSep")) });
+    return state === "unavailable" && LANG === "ja" && reason ? text + "。" + reason : text;
+  }
+
   function renderModes() {
     const box = $("mode");
     const st = S.status;
@@ -1975,19 +2015,10 @@
     box.title = t("modeTip_" + S.mode);
     box.disabled = !!S.dead;
     const why = $("mode-why");
-    const off = MODES.filter((m) => !usable.includes(m));
-    if (st && off.length) {
-      box.setAttribute("aria-describedby", "mode-why");
-      why.hidden = false;
-      const state = st.embedding.state;
-      let text = t(state === "loading" ? "modeWhyLoading" : "modeWhyUnavailable", { modes: off.map(modeName).join(t("listSep")) });
-      if (state === "unavailable" && LANG === "ja" && st.embedding.reason) text += "。" + st.embedding.reason;
-      why.textContent = text;
-    } else {
-      box.removeAttribute("aria-describedby");
-      why.hidden = true;
-      why.textContent = "";
-    }
+    why.textContent = st ? modesWhy(st) : "";
+    why.hidden = !why.textContent;
+    if (why.hidden) box.removeAttribute("aria-describedby");
+    else box.setAttribute("aria-describedby", "mode-why");
   }
 
   // focusAfter: 結果の中のボタン(「〜で引く」)から選んだとき。押したボタンは描き直しで消えるので、結果に移す
@@ -2369,7 +2400,8 @@
     }
     if (!r) return;
     // 意味の検索が使えない(unavailable)ことは、方法の下(mode-why)に出ている。代わりに keyword で引いた知らせは、
-    // 初めて代わったときの結果にだけ出す(読み込み中(loading)は、待てば使えるので、毎回出す)
+    // 初めて代わったときの結果にだけ出す(読み込み中(loading)と、途中でメモリが足りなくなったとき(memory)は、次の検索では
+    // 使えるかもしれないので、毎回出す)
     let reason = degradedReason();
     if (reason === "unavailable") {
       if (!S.toldUnavailable) S.toldUnavailable = r;
@@ -2377,7 +2409,9 @@
     }
     if (reason) {
       const from = (r.fallback && r.fallback.from) || (S.status && S.status.default_mode) || "hybrid";
-      box.append(note("warn", "info", t(reason === "loading" ? "fbLoading" : "fbUnavailable", { from: modeName(from) })));
+      const key = { loading: "fbLoading", memory: "fbMemory" }[reason] ||
+        (S.status && S.status.embedding.cause === "memory" ? "fbNoMemory" : "fbUnavailable");
+      box.append(note("warn", "info", t(key, { from: modeName(from) })));
     }
     if (Array.isArray(r.added_terms) && r.added_terms.length) {
       box.append(note("info", "info", t("addedTerms", { terms: r.added_terms.join(", ") })));

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from context_foundation.config import load_config
+from context_foundation.config import NO_MEMORY_HUMAN, load_config
 from context_foundation.search import Searcher
 from context_foundation.wizard import main as wizard_main
 
@@ -101,6 +101,22 @@ def test_search_wizard_loops_until_an_empty_line(answers, indexed_workspace, cap
     assert wizard_main(Namespace(action="search")) == 0
     out = capsys.readouterr().out
     assert "方法を keyword にしました" in out and "engine:Core/JobScheduler.cpp:" in out
+
+
+def test_search_wizard_goes_on_after_a_search_that_ran_out_of_memory(answers, indexed_workspace, capsys, monkeypatch):
+    monkeypatch.setenv("CF_TEST_EMBEDDER", "hash")
+    keyword, asked = Searcher._keyword, []
+
+    def no_room_at_first(self, *args):
+        asked.append(args)
+        if len(asked) == 1:
+            raise MemoryError
+        return keyword(self, *args)
+    monkeypatch.setattr(Searcher, "_keyword", no_room_at_first)
+    answers += [str(indexed_workspace), ":keyword", "job scheduler steal", "job scheduler steal", ""]
+    assert wizard_main(Namespace(action="search")) == 0
+    out = capsys.readouterr().out
+    assert out.count("engine:Core/JobScheduler.cpp:") >= 1 and out.index(NO_MEMORY_HUMAN) < out.index("engine:Core/")
 
 
 def test_setup_wizard_reports_a_missing_model_and_never_asks_to_download_it(answers, monkeypatch, capsys):

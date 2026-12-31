@@ -34,6 +34,10 @@ import time
 # パッケージを読まずに onnxruntime を確かめる子のプロセス(IMPORT_CHECK・GPU_CHECK)にも引き継ぐ
 NO_TELEMETRY = {"ORT_DISABLE_TELEMETRY": "1", "HF_HUB_DISABLE_TELEMETRY": "1"}
 os.environ.update(NO_TELEMETRY)
+# numpy が読み込みだけで取るメモリを減らす(わけは、同じファイルの NUMPY_THREADS。同じにする)
+NUMPY_THREADS = {"OPENBLAS_DEFAULT_NUM_THREADS": "1"}
+for _name, _value in NUMPY_THREADS.items():
+    os.environ.setdefault(_name, _value)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
@@ -1218,9 +1222,16 @@ def install_requirements(deps, gpu):
     return [ORT_GPU + d[len(ORT_CPU):] if re.match(ORT_CPU + r"(?![A-Za-z0-9_.-])", d) else d for d in deps]
 
 
+def _check_env():
+    """パッケージを読めるかを確かめる子に渡す環境変数。numpy は、利用者がスレッドの数を決めていても 1 スレッドで読む:
+    メモリが足りずに読めないのを「パッケージが壊れている」と取り違えて、仮想環境を作り直さない(setup.bat も同じ)。"""
+    return dict(os.environ, OPENBLAS_NUM_THREADS="1")
+
+
 def _healthy(py, check):
     try:
-        return subprocess.call([py, "-I", "-c", check], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+        return subprocess.call([py, "-I", "-c", check], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env=_check_env()) == 0
     except OSError:
         return False
 
@@ -1229,7 +1240,7 @@ def _import_error(py):
     """仮想環境の python で依存を読んだときの誤りの 1 行(読めれば空)。"""
     try:
         p = subprocess.run([py, "-I", "-X", "utf8", "-c", IMPORT_CHECK], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.PIPE, timeout=120)
+                           stderr=subprocess.PIPE, timeout=120, env=_check_env())
     except (OSError, subprocess.SubprocessError) as e:
         return str(e)
     if p.returncode == 0:
@@ -2064,6 +2075,27 @@ def _run_child(cmd, env=None):
             raise
 
 
+STOPPED = 0xFFFFFFFF     # Windows で、PowerShell の Stop-Process(.NET の Process.Kill)で止められたときの終了コード
+
+
+def _died(rc):
+    """子が、自分で終わったのではなく、部品の中で異常終了したか(終了コードで見る)。人が止めたもの(Ctrl+C、終わらせる信号、
+    Stop-Process)は入れない。"""
+    if os.name == "nt":
+        return rc >= 0x80000000 and rc not in (0xC000013A, STOPPED)     # NTSTATUS の誤り。0xC000013A は Ctrl+C
+    return rc < 0 and -rc not in (1, 2, 15)              # SIGHUP・SIGINT・SIGTERM
+
+
+def _say_index_died(rc):
+    """索引づくりが途中で消えたことを書いて、終了コードを返す(1)。構文の解析器のように、何も書かずに消える部品がある。
+    Windows の異常終了の数は、cmd の `if errorlevel 1` では成功と区別できない(負の数になる)ので、そのままは返さない。"""
+    code = "0x%08X" % rc if rc >= 0 else str(rc)
+    sys.stderr.write("索引づくりが途中で止まりました(プログラムの異常終了。終了コード " + code + ")。PC のメモリが足りないとき"
+                     "に、起きることがあります。\nほかのプログラムを閉じてから、もう一度実行してください。前の索引があれば、"
+                     "そのまま使えます。\n")
+    return 1
+
+
 def _say_not_ready(argv, reason, kind):
     """用意が済んでいないことを書いて、終了コードを返す(4)。エージェントが索引の無い作業フォルダで呼んだときは、索引が
     無いことだけを書く(3。CLI の EXIT_NO_INDEX と同じ)。"""
@@ -2118,6 +2150,11 @@ def main():
         if argv[:1] == ["serve"]:
             return serve_not_ready(lost, kind)
         return _say_not_ready(argv, lost, kind)
+    if argv[:1] == ["index"] or argv[:2] == ["wizard", "index"]:
+        if _died(rc):
+            return _say_index_died(rc)
+        if rc == STOPPED:
+            return 1             # そのまま返すと -1 になり、cmd の `if errorlevel 1` で成功と区別できない
     return rc
 
 

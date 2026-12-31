@@ -632,6 +632,34 @@ def test_ctrl_c_waits_for_the_child_and_returns_its_exit_code(monkeypatch, tmp_p
     assert child.killed and child.results == []
 
 
+CRASHES = {0xC0000005: "0xC0000005", 0xC0000409: "0xC0000409", 0xC00000FD: "0xC00000FD"} if os.name == "nt" else {
+    -11: "-11", -6: "-6", -9: "-9"}
+NOT_CRASHES = {0: 0, 1: 1, 2: 2, 5: 5, 130: 130,                                              # 下のものは、人が止めたとき
+               **({0xC000013A: 0xC000013A, 0xFFFFFFFF: 1} if os.name == "nt" else {-1: -1, -2: -2, -15: -15})}
+
+
+def test_an_index_build_that_crashed_is_told_and_ends_with_1(monkeypatch, tmp_path, capsys):
+    """メモリを割り当てられないと、何も書かずに消える部品がある(構文の解析器)。ターミナルには、わけを書いて 1 で終わる。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    monkeypatch.setattr(ctxf, "find_python", lambda: ("py", "runtime", ""))
+
+    def end(rc, *argv):
+        monkeypatch.setattr(ctxf.subprocess, "Popen", FakeChild(rc))
+        monkeypatch.setattr(sys, "argv", ["ctxf.py", *argv])
+        return ctxf.main(), capsys.readouterr()
+
+    for argv in (["index", "app"], ["wizard", "index"]):
+        for rc, shown in CRASHES.items():
+            code, said = end(rc, *argv)
+            assert code == 1 and said.out == "" and f"終了コード {shown})" in said.err, said
+            assert "PC のメモリが足りないとき" in said.err and "前の索引があれば、そのまま使えます" in said.err
+        for rc, code in NOT_CRASHES.items():
+            assert end(rc, *argv) == (code, ("", "")), rc
+    for argv in (["search", "x"], ["wizard", "search"]):          # 索引づくりのほかは、前と同じ
+        for rc in CRASHES:
+            assert end(rc, *argv) == (rc, ("", "")), rc
+
+
 def _broken_venv_setup(monkeypatch, tmp_path, loads_after_rebuild, gpu=False):
     """用意が済んだ形(覚え書きは今の依存に合う)だが、入れたパッケージを読めない仮想環境(Python を同じフォルダの
     まま別の版に置き換えた形)。pip は「入っている」とみなして 0 で終わる。"""
@@ -937,6 +965,25 @@ def test_bat_files_run_the_package_next_to_them():
         assert "-m context_foundation" not in text, name
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd で .bat を動かすのは Windows だけ")
+def test_index_bat_tells_a_crash_and_ends_with_1(tmp_path):
+    """ダブルクリックで始めた索引づくりも、何も書かずに消えたら、そう出す。負の終了コードは、そのまま返すと、cmd の
+    `if errorlevel 1` で成功と区別できない。人が止めたとき(-1 は Stop-Process、-1073741510 は Ctrl+C)は、何も出さない。"""
+    import venv
+    venv.create(tmp_path / ".venv", with_pip=False)
+    bat = shutil.copy2(REPO / "index.bat", tmp_path / "index.bat")
+    (tmp_path / "ctxf.py").write_text("import os\nos._exit(int(os.environ['RC']))\n", encoding="utf-8")
+    for rc, code in ((0, 0), (5, 5), (130, 130), (-1, 1), (-1073741510, -1073741510),
+                     (-1073741819, 1), (-1073740791, 1), (-1073741571, 1)):
+        r = subprocess.run(f'cmd /d /s /c "call "{bat}" ci"', capture_output=True, text=True, encoding="ascii", timeout=60,
+                           errors="replace", env={**os.environ, "RC": str(rc)}, stdin=subprocess.DEVNULL)
+        assert r.returncode == code & 0xFFFFFFFF, r
+        if rc < -1 and code == 1:
+            assert r.stdout.startswith(f"The index build ended unexpectedly, with exit code {rc}."), r
+        else:                               # Ctrl+C では、cmd が、続けるかを尋ねる文を出す(その PC の言語で)
+            assert "The index build" not in r.stdout, r
+
+
 def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):
     """静的な検査: setup.bat の中で、.venv を確かめる行・作り直す行・pip で入れる行がこの順に並ぶこと。入れた後に
     依存を読めるかを確かめ(入口の IMPORT_CHECK と同じもの)、読めなければ 1 回だけ作り直して入れ直すこと。
@@ -948,11 +995,24 @@ def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):
     assert text.index("-m venv --clear .venv") < text.index("call :install || goto :failed")
     ctxf = load_launcher(monkeypatch, tmp_path / "home")
     body = text.split("\n:importable\n", 1)[1].split("\n:", 1)[0]
-    assert f'".venv\\Scripts\\python.exe" -I -c "{ctxf.IMPORT_CHECK}"' in body
+    run = body.index(f'".venv\\Scripts\\python.exe" -I -c "{ctxf.IMPORT_CHECK}"')
+    assert body.index('set "OPENBLAS_NUM_THREADS=1"') < run       # メモリ不足を、壊れていると取り違えない(下のテスト)
     at = text.index("call :install || goto :failed")
     for step in ("call :importable || (", "-m venv --clear .venv", "call :install || goto :failed",
                  "call :importable || (", "goto :failed", "--run wizard setup || goto :failed"):
         at = text.index(step, at + 1)                 # この順に並ぶ(見つからなければ ValueError)
+
+
+def test_the_check_of_the_packages_loads_numpy_with_one_thread(monkeypatch, tmp_path):
+    """numpy は、スレッドの数だけメモリを取り、取れないとプロセスごと終わる。利用者が大きな数を決めていても、確かめる
+    ときは 1 にする(「パッケージが壊れている」と取り違えて、仮想環境を作り直さない)。"""
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "24")
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    show = "import os, sys; sys.exit(0 if os.environ['OPENBLAS_NUM_THREADS'] == '1' else 'many')"
+    assert ctxf._healthy(sys.executable, show)
+    monkeypatch.setattr(ctxf, "IMPORT_CHECK", show)
+    assert ctxf._import_error(sys.executable) == ""
+    assert os.environ["OPENBLAS_NUM_THREADS"] == "24"             # 決めるのは、確かめる子だけ
 
 
 def test_setup_bat_switches_the_console_to_utf8_before_any_japanese_text():

@@ -55,6 +55,7 @@ GET /api/*・POST /api/*
   ヘッダー X-CF-Token: <token> が要る(無い・違う → 403 {"error": {"code": "forbidden"}})
   索引が消えた・壊れた → 503 {"error": {"code": "no_index"}}(status・search・open のどれも)
   (作業フォルダの .cf の設定で開いていて、索引のファイルが消えたときは、下の「索引がまだ無い」形に戻る。0.8.1 から)
+  PC のメモリが足りず、答えられない → 503 {"error": {"code": "no_memory"}}(どれも。索引は壊れていない。0.8.21 から)
   索引がまだ無い作業フォルダで開いたとき(`ui --workspace`。0.7.4 から): status と settings は "no_index": true で
   答える(index と config は null、modes は空)。search と open は 409 no_index_yet。索引ができたら、次の問い合わせ
   から、その索引を使う(開き直さなくてよい)
@@ -72,7 +73,8 @@ GET /api/status → 200
     "default_mode": "hybrid",                 設定の既定の方法(今 使えるとは限らない)
     "top_k": {"default": 20, "max": 50},
     "max_query_bytes": 8192,
-    "embedding": {"state": "ready" | "loading" | "unavailable", "reason": "<日本語の短い文>" | null},
+    "embedding": {"state": "ready" | "loading" | "unavailable", "reason": "<日本語の短い文>" | null,
+                  "cause": "memory"},                            cause は、メモリが足りずに使えないときだけ付く
     "auto_update": null | {"enabled": bool, "state": "running" | "stopped" | ..., "result": ..., "started": ...,
                           "finished": ..., "progress": {...}},   autoindex.read_state のまま
     "auto_update_text": "<日本語の 1〜2 行>" | null,             auto_update を人が読む形にしたもの
@@ -81,9 +83,12 @@ GET /api/status → 200
                   | {"pid": N, "action": "...", "stoppable": true, "progress": {...}}   この画面から始めたもの
     "busy": bool,                                                索引を書き直しているものがあるか
     "job": null | {"id", "state": "running" | "done" | "stopped", "action", "pid", "started", "finished",
-                   "seconds", "result": "ok" | "failed" | "stopped", "code", "message"},
+                   "seconds", "result": "ok" | "failed" | "stopped", "code", "message", "cause": "memory"},
                                                                  この画面から始めた、いちばん新しい索引づくり
-                                                                 (indexjob.read_job。message はログの終わりの行)
+                                                                 (indexjob.read_job。message はログの終わりの行)。
+                                                                 result が stopped のとき、state が done なら利用者が
+                                                                 止めたもの、stopped なら途中で消えたもの(cause は、
+                                                                 分かったときだけ付く、消えたわけ)
     "no_index": bool,                                            索引がまだ無い(0.7.4 から)
     "index_stamp": "<大きさ>-<更新の時刻>",                       索引のファイルが替わったかを見る印
     "freshness": null | {"state": "checking"}                    索引の古さ(0.8.7 から。索引がまだ無ければ null)。
@@ -162,9 +167,10 @@ GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(
     "index": {"created_at": ..., "files": N, "chunks": N, ...},
     "roots": {"<source>": "<絶対パス>"},     結果に出た source のルート
     "embedding": "ready" | "loading" | "unavailable",
-    "fallback": null | {"from": "hybrid", "to": "keyword", "reason": "loading" | "unavailable"},
+    "fallback": null | {"from": "hybrid", "to": "keyword", "reason": "loading" | "unavailable" | "memory"},
                                              埋め込みが使えず keyword に切り替えたとき(loading は、少し待って
-                                             検索し直せば意味検索も使える)
+                                             検索し直せば意味検索も使える。memory は、この検索の途中で PC のメモリが
+                                             足りなくなったとき。空けば、次の検索から戻る)
     "passages": [{
         "rank": 1, "source": "engine", "source_id": "engine", "path": "Render/BufferPool.cpp",
         "start_line": 10, "end_line": 42, "kind": "function", "part": null,
@@ -238,7 +244,8 @@ POST /api/model  (本文は 32 KB まで。受ける条件は /api/index と同�
       {"forgotten": bool, "name"}
   400 bad_request(本文の形・知らない model)・model_error(フォルダにモデルが無い・読み込めない。message に、
       何が足りないか。利用者が入れたフォルダのことなので、パスは伏せない)、
-  409 busy・model_error(設定を書けない)・not_set_up(用意の前の画面)
+  409 busy・model_error(設定を書けない)・not_set_up(用意の前の画面)、
+  503 model_memory(PC のメモリが足りず、確かめられなかった。フォルダのせいではない)
 
 CSP: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
      connect-src 'self'; base-uri 'none'; form-action 'none'
@@ -263,8 +270,8 @@ from pathlib import Path
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__
-from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, Config
+from . import NUMPY_THREADS, __version__
+from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, NO_MEMORY_HUMAN, Config
 
 UI_DIR = Path(__file__).parent / "ui"
 TOKEN_PLACEHOLDER = b"__CF_TOKEN__"
@@ -441,6 +448,10 @@ def launch_detached(argv: list[str]) -> None:
     env.pop("ELECTRON_RUN_AS_NODE", None)             # 残っていると、Code.exe が画面を出さずに node として動く
     for name in [k for k in env if k.upper().startswith("CF_UI_")]:
         del env[name]                                 # この画面の合言葉・引き継ぎの印を、開いたエディターに渡さない
+    for name, value in NUMPY_THREADS.items():         # この道具のための値。エディターの端末で動かす numpy を遅くしない
+        # (利用者が、ちょうど同じ値に決めていたときも外れる。見分けられない)
+        if env.get(name) == value:
+            del env[name]
     kw: dict = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
                 "close_fds": True, "env": env, "shell": False}
     if os.name == "nt":
@@ -496,6 +507,13 @@ def _no_index(e: Exception) -> ApiError:
                     "CF_CONFIG で索引を指しているときは、ターミナルで作り直してください。詳しい文は標準エラーにあります)")
 
 
+def _unexpected(e: Exception) -> ApiError:
+    """思わぬ誤りの答え(中身は書かない)。メモリが足りないだけのときは、そのことと、することを伝える。"""
+    if isinstance(e, MemoryError):
+        return ApiError(503, "no_memory", NO_MEMORY_HUMAN)
+    return ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}")
+
+
 def _hide_job(job: dict | None) -> dict | None:
     """ジョブの様子の、失敗のわけの文から、絶対パスを伏せる。"""
     if job and job.get("message"):
@@ -545,6 +563,7 @@ class UiState:
             raise ValueError("cfg か workspace が要ります")
         self.lock = threading.Lock()
         self.job_lock = threading.Lock()            # 索引づくりを、同時に 2 つ始めない
+        self.stopping: str | None = None            # この画面から止めた(止めている)索引づくりの id
         self.restart = threading.Event()            # 用意をやり直すので、入口に起こし直してもらう
         self.kind = os.environ.get(UI_KIND_ENV) or "custom"
         self.cfg: Config | None = None
@@ -554,6 +573,7 @@ class UiState:
         self.searcher = None                        # 埋め込みを読み込めたら、読み込んだ Searcher に替える
         self.embedding = "unavailable"
         self.embedding_reason: str | None = None
+        self.embedding_cause: str | None = None     # メモリが足りずに使えないときだけ "memory"(_set_embedding)
         self._editor_arg = editor
         self.editor = None
         self.launch = launch
@@ -716,7 +736,7 @@ class UiState:
         return th
 
     def _warm_up(self) -> None:
-        from .embed import ModelUnavailable
+        from .embed import ModelNeedsMemory, ModelUnavailable
         from .search import Searcher
         cfg = self.cfg
         try:
@@ -728,17 +748,22 @@ class UiState:
             try:
                 emb = s._get_embedder()
             except ModelUnavailable as e:
-                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0])
+                self._set_embedding("unavailable", "埋め込みモデルを読み込めません: " + (str(e).splitlines() or [""])[0],
+                                    "memory" if isinstance(e, ModelNeedsMemory) else None)
                 return
             mismatch = s._embedding_mismatch(emb, emb_meta)
             if mismatch:
                 self._set_embedding("unavailable", "索引の埋め込みと、今の設定のモデルが合いません(索引を作り直すと直ります)")
                 return
-            s._load_vectors()
-            emb.embed_query("warm up")
+            try:
+                s._load_vectors()
+                emb.embed_query("warm up")
+            except MemoryError:
+                pass    # モデルは読めた。足りない間は、検索のたびに keyword で答え、メモリが空けば戻る(Searcher.search)
         except Exception as e:      # 誤りで裏のスレッドを黙って終わらせない(状態に、わけを残す)
-            self._set_embedding("unavailable", f"埋め込みを読み込めませんでした: {type(e).__name__}: "
-                                + (str(e).splitlines() or [""])[0])
+            why = (str(e).splitlines() or [""])[0]
+            self._set_embedding("unavailable", f"埋め込みを読み込めませんでした: {type(e).__name__}" + (f": {why}" if why else ""),
+                                "memory" if isinstance(e, MemoryError) else None)
             return
         with self.lock:
             if self.cfg is not cfg:     # 読み込んでいる間に、設定が替わった(替わった設定で、読み込み直している)
@@ -746,9 +771,9 @@ class UiState:
             self.searcher = s
             self.embedding, self.embedding_reason = "ready", None
 
-    def _set_embedding(self, state: str, reason: str | None) -> None:
+    def _set_embedding(self, state: str, reason: str | None, cause: str | None = None) -> None:
         with self.lock:
-            self.embedding, self.embedding_reason = state, reason
+            self.embedding, self.embedding_reason, self.embedding_cause = state, reason, cause
 
     # ---- API の中身
     def retry_warm_up_if_index_changed(self) -> bool:
@@ -786,6 +811,9 @@ class UiState:
         cfg = self.cfg
         au = read_state(cfg) if cfg is not None else None
         job = read_job(self.cf_dir)
+        if job and job["state"] == "stopped" and self.stopping and job.get("id") == self.stopping:
+            # 止める操作が、プロセスを止めてから結果を書くまでの間(stop_index)。途中で消えたのではない
+            job = {k: v for k, v in job.items() if k != "cause"} | {"state": "done"}
         if job and job.get("state") == "running":
             # この画面から始めた索引づくり(止められる)
             build = {"pid": job.get("pid"), "action": job.get("action"), "stoppable": True}
@@ -882,6 +910,7 @@ class UiState:
             st = self.searcher.status(fallback=False)       # 画面は fallback_files を出さない(全走査を省く)
             info = self.searcher.index_info()
             embedding, reason = self.embedding, self.embedding_reason
+            cause = self.embedding_cause if embedding == "unavailable" else None
             stats = st.get("stats") or {}
             if not isinstance(stats, dict) or not isinstance(st.get("sources", []), list):
                 raise ValueError("索引の meta の stats・sources の形が違います")
@@ -906,7 +935,7 @@ class UiState:
             "default_mode": self.cfg.search.mode,
             "top_k": {"default": DEFAULT_TOP_K, "max": MAX_TOP_K},
             "max_query_bytes": _max_query_bytes(),
-            "embedding": {"state": embedding, "reason": reason},
+            "embedding": {"state": embedding, "reason": reason, **({"cause": cause} if cause else {})},
             "auto_update": act["auto_update"],
             "auto_update_text": act["auto_update_text"],
             "editor": {"available": bool(self.editor), "name": "VS Code" if self.editor else None},
@@ -1208,9 +1237,13 @@ class UiState:
 
     def stop_index(self) -> dict:
         """この画面から始めた索引づくりを止める。{"stopped": bool}(走っていなければ false)。"""
-        from .indexjob import stop
+        from .indexjob import read_job, stop
         with self.job_lock:
-            return {"stopped": stop(self.cf_dir, self._building_index_path())}
+            self.stopping = (read_job(self.cf_dir) or {}).get("id")
+            done = stop(self.cf_dir, self._building_index_path())
+            if not done:
+                self.stopping = None
+            return {"stopped": done}
 
     # ---- 用意(setup)とモデル(画面のボタンから。0.7.5 から)
     def start_setup(self, body: object) -> dict:
@@ -1260,7 +1293,8 @@ class UiState:
         from dataclasses import replace
 
         from .config import EmbeddingConfig
-        from .embed import MODEL_PRESETS, ModelUnavailable, probe_model_folder, resolve_model, save_user_model_dir
+        from .embed import (MODEL_PRESETS, ModelNeedsMemory, ModelUnavailable, probe_model_folder, resolve_model,
+                            save_user_model_dir)
         if not isinstance(body, dict) or body.get("action") not in ("use", "forget"):
             raise ApiError(400, "bad_request", "本文は {\"action\": \"use\" | \"forget\", ...} の JSON です")
         name = body.get("model") or ""
@@ -1290,6 +1324,8 @@ class UiState:
                 given = self.workspace / given          # 相対のパスは、作業フォルダから数える
             try:
                 spec, located, onnx, dim, notes = probe_model_folder(ecfg, str(given), model=name)
+            except ModelNeedsMemory as e:
+                raise ApiError(503, "model_memory", why(e)) from None
             except ModelUnavailable as e:
                 raise ApiError(400, "model_error", why(e)) from None
             except Exception as e:      # 読み込みの思わぬ誤り(壊れたファイルなど)も、わけを返す
@@ -1319,7 +1355,7 @@ class UiState:
                     "notes": notes, "default_changed": bool(before and after != before)}
 
     def search(self, params: dict[str, list[str]]) -> dict:
-        from .search import UnknownSourceError
+        from .search import NO_MEMORY, UnknownSourceError
         self.adopt()
         if self.cfg is None:
             raise ApiError(409, "no_index_yet", "索引がまだありません。設定の表示で作れます")
@@ -1367,7 +1403,8 @@ class UiState:
                                  "a few seconds for meaning-based results." if embedding == "loading" else
                               "Meaning-based search is not available here; searched by keyword only.")
         elif resp.mode != resp.requested_mode:
-            fallback = {"from": resp.requested_mode, "to": resp.mode, "reason": "unavailable"}
+            short = any(NO_MEMORY in n for n in resp.notes)
+            fallback = {"from": resp.requested_mode, "to": resp.mode, "reason": "memory" if short else "unavailable"}
         out = resp.to_dict()
         for p in out["passages"]:
             p["source"] = p["source_id"]
@@ -1749,7 +1786,7 @@ class Handler(BaseHTTPRequestHandler):
             except ApiError as e:
                 self._error(e)
             except Exception as e:      # 思わぬ誤りでも、つながりを黙って切らずに JSON で答える(中身は書かない)
-                self._error(ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}"))
+                self._error(_unexpected(e))
             return
         name = url.path[1:]
         path = self.server.files.get(name)
@@ -1824,7 +1861,7 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as e:
             self._error(e)                         # 200 のほかは、つながりを閉じる(_send)
         except Exception as e:
-            self._error(ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}"))
+            self._error(_unexpected(e))
 
     def _not_allowed(self):
         if not self._guard():

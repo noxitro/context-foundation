@@ -32,7 +32,7 @@ import traceback
 from pathlib import Path
 
 from . import __version__
-from .config import MODES, NO_INDEX_ADVICE, ConfigError, find_config, load_config
+from .config import MODES, NO_INDEX_ADVICE, NO_MEMORY_AGENT, ConfigError, find_config, load_config
 from .render import HARD_MAX_BYTES, status_agent, to_agent
 
 # 答えられる MCP の仕様の版。新しいものが先(知らない版を求められたら、先頭を返す)。ctxf.py の MCP_PROTOCOL_VERSIONS と
@@ -277,6 +277,8 @@ def _search_directories(state: _State, directories: list[str], query: str, mode:
             responses.append((cfg.workspace, resp))
         except (LookupError, IndexError_, ValueError, ConfigError, sqlite3.Error, OSError) as e:
             failures.append(f"{directory}: {str(e).splitlines()[0]}")
+        except MemoryError:
+            failures.append(f"{directory}: {NO_MEMORY_AGENT}")
 
     if not responses:
         text = "No selected index could be searched:\n" + "\n".join(failures)
@@ -383,6 +385,8 @@ def _call_tool(state: _State, name: str, args: dict) -> tuple[bool, str]:
         return True, e.agent_text()
     except (ValueError, ConfigError) as e:
         return True, str(e)
+    except MemoryError:
+        return True, NO_MEMORY_AGENT
     except Exception as e:   # 1 行の誤りにして返す(サーバーは落とさない)
         return True, f"{type(e).__name__}: {e}"
 

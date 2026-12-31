@@ -350,7 +350,9 @@ def _auto_update_agent(au: dict | None) -> str:
                 + (f"progress: {progress}; " if progress else "")
                 + "search uses the previous index until it finishes")
     if au.get("state") == "stopped":
-        return f"last auto update ({au.get('started')}): stopped before finishing, previous index kept"
+        why = "this PC ran out of memory" if au.get("cause") == "memory" else "no reason was recorded"
+        return (f"last auto update ({au.get('started')}): stopped before finishing, previous index kept "
+                f"({why}; log: .cf/auto-index.log)")
     result = au.get("result")
     return f"last auto update ({au.get('finished')}): {_AUTO_RESULTS_EN.get(result, result)}"
 
@@ -366,7 +368,10 @@ def _auto_update_human(au: dict | None) -> list[str]:
         progress = _progress_human(au.get("progress"))
         return out + [f"    進み具合: {progress}"] if progress else out
     if au.get("state") == "stopped":
-        return [f"  最後の自動の更新: {au.get('started')} に始めて、途中で止められた(前の索引のまま)"]
+        why = ("PC のメモリが足りず、プログラムごと終わりました" if au.get("cause") == "memory"
+               else "わけの記録はありません(メモリ不足、PC の再起動、強制終了など)")
+        return [f"  最後の自動の更新: {au.get('started')} に始めて、途中で止まりました(前の索引のまま)",
+                f"    {why}。ログ: .cf/auto-index.log"]
     result = au.get("result")
     line = f"  最後の自動の更新: {au.get('finished')} {_AUTO_RESULTS_JA.get(result, result)}"
     if au.get("seconds") is not None:

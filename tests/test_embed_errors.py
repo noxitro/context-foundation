@@ -10,6 +10,10 @@ GPU とモデルの実物は使わない(偽のセッションで、誤りの道
 """
 from __future__ import annotations
 
+import gc
+import json
+import threading
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,18 +55,23 @@ def test_error_text_is_one_readable_line():
 
 
 class _Tok:
+    def encode(self, text):
+        return SimpleNamespace(ids=list(range(1, len(text) + 2)))
+
     def encode_batch(self, texts):
-        return [SimpleNamespace(ids=list(range(1, len(t) + 2))) for t in texts]
+        return [self.encode(t) for t in texts]
 
 
 class _Session:
     """onnxruntime のセッションの代わり。failures の数だけ、実行が誤りになる(None なら、いつも誤り)。"""
 
     def __init__(self, provider: str, failures: int | None = 0):
-        self.provider, self.failures, self.runs = provider, failures, 0
+        self.provider, self.failures, self.runs, self.shapes, self.options = provider, failures, 0, [], []
 
-    def run(self, outputs, feeds):
+    def run(self, outputs, feeds, options=None):
         self.runs += 1
+        self.shapes.append(feeds["input_ids"].shape)
+        self.options.append(options)
         if self.failures is None or self.failures > 0:
             if self.failures:
                 self.failures -= 1
@@ -94,6 +103,8 @@ def _embedder(first: _Session, later: list, cpu_batch_size: int = 8):
     emb.notes = []
     emb.log = emb.notes.append
     emb.gpu_reopens, emb.gpu_fallback, emb._started, emb._dead, emb._gpu_full = 0, "", True, "", False
+    emb._stretched, emb._caller = True, threading.local()          # スタックは、もう伸ばしたことにする
+    emb._caller.stretched = True
     emb.session, emb.provider = first, first.provider
     emb.opened = []
 
@@ -222,8 +233,8 @@ class _Tight(_Session):
         super().__init__(provider)
         self.short, self.room, self.sizes = short, room, []
 
-    def run(self, outputs, feeds):
-        out = super().run(outputs, feeds)[0]
+    def run(self, outputs, feeds, options=None):
+        out = super().run(outputs, feeds, options)[0]
         self.sizes.append(len(out))
         if self.short > 0 or len(out) > self.room:
             self.short -= 1
@@ -270,6 +281,185 @@ def test_memory_that_never_comes_back_stops_without_moving_to_the_cpu(waits):
     assert emb.opened == [] and emb.provider == GPU and emb._dead == ""
 
 
+def test_a_retry_first_checks_that_small_allocations_go_through(waits, monkeypatch):
+    """文を分ける tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。足りないままやり直すと、
+    わけを残さずに消える(実測)。小さな割り当てが通らない間は、文を分けずに、次の待ちに進む。"""
+    asked: list[int] = []
+
+    def small(size):
+        asked.append(len(waits))
+        if len(waits) < 3:
+            raise MemoryError
+        return b""
+    monkeypatch.setattr(embed, "bytearray", small, raising=False)
+    session = _Tight(CPU_PROVIDER, short=1)
+    emb = _embedder(session, [])
+    assert emb.embed_passages(["a"] * 40).shape == (40, 4)
+    assert waits == [2, 10, 30] and session.sizes == [32, 8, 8, 8, 8, 8]
+    assert asked[:2] == [1, 2] and set(asked[2:]) == {3}          # 始めの計算と、通った後の束の前では、確かめない
+
+    asked.clear(), waits.clear()
+    session = _Tight(CPU_PROVIDER, short=1)                       # 最後まで通らなければ、文を分けずに止まる
+    monkeypatch.setattr(embed, "bytearray", lambda size: asked.append(size) or bytes(1 << 60), raising=False)
+    with pytest.raises(MemoryError):
+        _embedder(session, []).embed_passages(["a"])
+    assert session.sizes == [1] and len(asked) == 3 and waits == [2, 10, 30]
+
+
+def test_a_question_first_checks_that_there_is_room_to_split_it(waits, monkeypatch):
+    """質問は、やり直さずに keyword で答える。文を分けるところで、プロセスごと消えないように、いつも先に確かめる。"""
+    session = _Tight(CPU_PROVIDER)
+    emb = _embedder(session, [])
+    assert emb.embed_query("a").shape == (4,) and session.sizes == [1]
+    monkeypatch.setattr(embed, "TEXT_ROOM", 1 << 60)              # どの PC でも取れない大きさ
+    assert emb.embed_passages(["a", "b"]).shape == (2, 4)         # 索引づくりは、確かめずに進む(足りなければ待てる)
+    monkeypatch.setattr(emb.tok, "encode", lambda text: pytest.fail("文を分けた"))
+    with pytest.raises(MemoryError):
+        emb.embed_query("a")
+    assert session.sizes == [1, 2] and waits == []
+
+
+def test_the_cpu_splits_texts_one_by_one(monkeypatch):
+    """encode_batch は、初めの 1 回に、CPU の数だけスレッドを作る。メモリが足りないと、そのスレッドが、わけを残さずにプロセスを
+    終わらせる(実測)。GPU では、計算が速く、1 つずつ分ける時間が目立つので、まとめて分ける。"""
+    texts = ["abc", "d", "ef"]
+    gpu, cpu = _embedder(_Session(GPU), []), _embedder(_Session(CPU_PROVIDER), [])
+    together, real = [], _Tok.encode_batch
+    monkeypatch.setattr(gpu.tok, "encode_batch", lambda t: together.append(len(t)) or real(gpu.tok, t))
+    monkeypatch.setattr(cpu.tok, "encode_batch", lambda t: pytest.fail("encode_batch を呼んだ"))
+    assert np.array_equal(cpu.embed_passages(texts), gpu.embed_passages(texts)) and together == [3]
+    assert cpu.session.shapes == gpu.session.shapes == [(3, 4)] and cpu.embed_query("abc").shape == (4,)
+
+
+def _fresh(session, later=()):
+    """読んだばかりで、まだ何も計算していない OnnxEmbedder。"""
+    emb = _embedder(session, list(later))
+    emb._stretched, emb._caller = False, threading.local()
+    return emb
+
+
+def _in_a_new_thread(work):
+    got: list = []
+
+    def run():
+        try:
+            got.append(work())
+        except BaseException as e:                                 # スレッドの中の誤りを、テストの失敗にする
+            got.append(e)
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+    if isinstance(got[0], BaseException):
+        raise got[0]
+    return got[0]
+
+
+SMALL = [(8, 8)] * 4                                               # onnxruntime のスレッドのスタックを伸ばす、小さな計算
+
+
+def test_the_stacks_are_stretched_before_the_first_run(monkeypatch):
+    """計算の途中でメモリが足りなくなったときに、スタックを伸ばせないスレッドが、わけを残さずにプロセスを終わらせる(実測)。
+    小さな計算で先に伸ばしておく。onnxruntime のスレッドは 1 度、計算を呼んだスレッドは、初めて呼ぶときに 1 度ずつ。"""
+    session = _Session(CPU_PROVIDER)
+    emb = _fresh(session)
+    first = emb.embed_query("ab")
+    assert session.shapes == SMALL + [(1, 3)]
+    emb.embed_query("ab"), emb.embed_passages(["a", "bcd"])
+    assert session.shapes[5:] == [(1, 3), (2, 4)]                  # 同じスレッドからは、もうしない
+    del session.shapes[:]
+    monkeypatch.setattr(embed, "STACK_ROOM", 1 << 60)              # 大きな空きが要るのは、初めの 1 度だけ
+
+    def twice():
+        return [emb.embed_query("ab"), emb.embed_query("abc")]
+    assert np.array_equal(_in_a_new_thread(twice)[0], first)
+    assert session.shapes == [(1, 1), (1, 3), (1, 4)]
+    gpu = _Session(GPU)
+    _fresh(gpu).embed_passages(["a"])
+    assert gpu.shapes == [(1, 2)]                                  # GPU の計算には要らない
+
+
+def test_the_rest_on_the_cpu_also_starts_with_stretching(waits):
+    """途中で GPU から CPU に替わったときは、次の束の前に伸ばす。"""
+    cpu = _Session(CPU_PROVIDER)
+    emb = _fresh(_Session(GPU, failures=None), [_Session(GPU, failures=None), cpu])
+    emb.embed_passages(["a"] * 48)
+    assert cpu.shapes == [(32, 2)] + SMALL + [(8, 2)] * 2 and waits == []
+
+
+def test_a_lack_of_memory_while_stretching_is_tried_again(waits, monkeypatch):
+    room = embed.STACK_ROOM
+    session = _Tight(CPU_PROVIDER)
+    emb = _fresh(session)
+    monkeypatch.setattr(embed, "STACK_ROOM", 1 << 60)              # どの PC でも取れない大きさ
+    with pytest.raises(MemoryError):
+        emb.embed_query("a")                                       # 質問は keyword で答える
+    with pytest.raises(MemoryError):
+        emb.embed_passages(["a"])                                  # 索引づくりは、待ってもだめなら、わけを出して止まる
+    assert session.sizes == [] and waits == [2, 10, 30]
+    monkeypatch.setattr(embed, "STACK_ROOM", room)
+    session.short = 2                                              # 小さな計算が、途中で足りなくなる
+    with pytest.raises(MemoryError):
+        emb.embed_query("a")
+    del waits[:]
+    assert emb.embed_passages(["a"]).shape == (1, 4) and waits == [2]
+    assert session.sizes == [8, 8] + [8] * 4 + [1]                 # 空いた後は、初めから伸ばし直す
+
+
+def test_a_model_that_cannot_compute_the_small_shape_still_works(waits):
+    """1 度に計算する件数や長さを決めて書き出したモデルでは、小さな計算が誤りになる。本物の計算は、そのまま進める。"""
+    session = _Failing(CPU_PROVIDER, RuntimeError("INVALID_ARGUMENT: Got: 8 Expected: 1"))
+    emb = _fresh(session)
+    assert emb.embed_query("a").shape == emb.embed_query("b").shape == (4,)
+    assert session.sizes == [8, 1, 1] and waits == [] and emb.notes == []
+
+
+class _RunOptions:
+    def __init__(self):
+        self.entries = {}
+
+    def add_run_config_entry(self, key, value):
+        self.entries[key] = value
+
+
+def test_a_run_gives_its_memory_back_while_little_is_left(monkeypatch):
+    """onnxruntime は、計算に使ったメモリを、次のために持ち続ける(足りずに止まったときも)。残りが少ないときは、計算が終わる
+    たびに返させないと、束を小さくしてやり直す分も、keyword で答える分も無くなる(実測)。"""
+    monkeypatch.setattr(embed, "load_onnxruntime", lambda: SimpleNamespace(RunOptions=_RunOptions))
+    cpu, gpu = _Session(CPU_PROVIDER), _Session(GPU)
+    on_cpu, on_gpu = _embedder(cpu, []), _embedder(gpu, [])
+    for room, entries in ((1, None), (1 << 60, {"memory.enable_memory_arena_shrinkage": "cpu:0"}), (1, None)):
+        monkeypatch.setattr(embed, "SPARE_ROOM", room)             # 1 バイトは必ず取れる。1 << 60 は、どの PC でも取れない
+        on_cpu.embed_query("a"), on_cpu.embed_passages(["a", "b"]), on_gpu.embed_passages(["a"])
+        assert [o and o.entries for o in cpu.options] == [entries] * 2 and gpu.options == [None]
+        del cpu.options[:], gpu.options[:]
+
+
+def _field(number: int, value) -> bytes:
+    """protobuf の 1 つの項目(整数か、バイト列・文字列)。"""
+    if isinstance(value, int):
+        return bytes([number << 3, value])
+    data = value.encode() if isinstance(value, str) else value
+    return bytes([number << 3 | 2, len(data)]) + data
+
+
+def test_the_real_runtime_can_give_memory_back(monkeypatch):
+    """返させる設定の名前と値が、入っている onnxruntime で通る(通らなければ、残りが少ない間、計算がいつも誤りになる)。"""
+    import onnxruntime as ort
+    value = _field(2, _field(1, _field(1, 1) + _field(2, _field(1, _field(2, "n")))))      # float の、長さ n の並び
+    graph = (_field(1, _field(1, "x") + _field(1, "x") + _field(2, "y") + _field(4, "Add")) + _field(2, "g")
+             + _field(11, _field(1, "x") + value) + _field(12, _field(1, "y") + value))
+    session = ort.InferenceSession(_field(1, 8) + _field(7, graph) + _field(8, _field(2, 13)), providers=[CPU_PROVIDER])
+    emb = _embedder(_Session(CPU_PROVIDER), [])
+    monkeypatch.setattr(embed, "SPARE_ROOM", 1 << 60)
+    options = emb._run_options()
+    assert isinstance(options, ort.RunOptions)
+    for _ in range(2):
+        assert session.run(["y"], {"x": np.ones(3, np.float32)}, options)[0].tolist() == [2, 2, 2]
+    options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:9")          # 値を読んでいる(黙って無視しない)
+    with pytest.raises(Exception, match="arena"):
+        session.run(["y"], {"x": np.ones(3, np.float32)}, options)
+
+
 def test_a_question_does_not_wait_for_memory(waits):
     emb = _embedder(_Tight(CPU_PROVIDER, short=1), [])
     with pytest.raises(MemoryError):                              # 検索を何十秒も待たせない
@@ -292,12 +482,12 @@ class _Failing(_Session):
         super().__init__(provider)
         self.errors, self.last, self.sizes = list(errors), last, []
 
-    def run(self, outputs, feeds):
+    def run(self, outputs, feeds, options=None):
         self.sizes.append(len(feeds["input_ids"]))
         error = self.errors.pop(0) if self.errors else self.last
         if error is not None:
             raise error
-        return super().run(outputs, feeds)
+        return super().run(outputs, feeds, options)
 
 
 @pytest.mark.parametrize("provider, text", [(CPU_PROVIDER, BAD_ALLOC), (CPU_PROVIDER, NO_BUFFER), (GPU, BAD_ALLOC),
@@ -565,7 +755,7 @@ def fake_runtime(monkeypatch, tmp_path):
         return sessions.pop(0)
 
     ort = SimpleNamespace(SessionOptions=lambda: SimpleNamespace(), InferenceSession=inference_session,
-                          ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0),
+                          ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0), RunOptions=_RunOptions,
                           get_available_providers=lambda: [GPU, CPU_PROVIDER])
     monkeypatch.setitem(sys.modules, "onnxruntime", ort)
     monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=_FakeTokenizer))
@@ -633,6 +823,122 @@ def test_an_error_in_the_first_run_is_a_gpu_that_cannot_start(fake_runtime, monk
         embed.make_embedder(EmbeddingConfig(device="gpu"), for_index=True)
 
 
+def test_the_session_is_made_before_the_tokenizer_is_read(fake_runtime, monkeypatch):
+    """tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。足りなければ例外になるセッションを
+    先に作り、足りないときは tokenizer を読まずに止まる(索引づくりは MemoryError、検索は keyword だけで答える)。"""
+    read: list[int] = []
+    real = embed.load_tokenizer
+    monkeypatch.setattr(embed, "load_tokenizer", lambda path, limit: read.append(len(fake_runtime.asked)) or real(path, limit))
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    embed.OnnxEmbedder(fake_runtime.spec)
+    assert read == [1]                                            # セッションを 1 つ作った後
+
+    def no_room(self, provider):
+        raise RuntimeError("[ONNXRuntimeError] : 6 : RUNTIME_EXCEPTION : Exception during initialization: bad allocation")
+    monkeypatch.setattr(embed.OnnxEmbedder, "_open_session", no_room)
+    with pytest.raises(MemoryError, match="bad allocation"):
+        embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+    with pytest.raises(embed.ModelNeedsMemory, match=r"^PC のメモリが足りません\(.*bad allocation"):
+        embed.make_embedder(EmbeddingConfig())
+    assert read == [1]
+
+
+def test_a_tokenizer_that_would_not_fit_is_not_read(fake_runtime, monkeypatch):
+    """量子化したモデルでは、セッションより tokenizer のほうが多く使う。読む前に、要る分を取れるかを確かめて止まる。"""
+    monkeypatch.setattr(embed, "_tokenizer_need", lambda text, compiled: 1 << 60)      # どの PC でも取れない大きさ
+    monkeypatch.setattr(_FakeTokenizer, "from_file", staticmethod(lambda path: pytest.fail("tokenizer を読んだ")))
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER), _Session(CPU_PROVIDER)]
+    with pytest.raises(MemoryError, match="Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+    with pytest.raises(embed.ModelNeedsMemory, match="Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig())
+
+
+@pytest.mark.parametrize("name", ["onnxruntime", "tokenizers"])
+def test_a_library_that_would_not_fit_is_not_imported(fake_runtime, monkeypatch, name):
+    """足りないまま読み込むと、入っていないときと同じ ImportError になる(実測)。取り違えると、索引づくりは keyword だけの索引を
+    作り、検索は「モデルが無い」と答える。初めて読み込む前に、足りるかを確かめる。"""
+    import sys
+    monkeypatch.setattr(embed, "LOAD_ROOM", 1 << 60)              # どの PC でも取れない大きさ
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    assert embed.make_embedder(EmbeddingConfig()).dim == 4        # 読み込んだ後は、確かめない
+    monkeypatch.delitem(sys.modules, name)
+    for device in ("cpu", "auto", "gpu"):
+        fake_runtime.sessions[:] = [_Session(CPU_PROVIDER if device == "cpu" else GPU), _Session(CPU_PROVIDER)]
+        with pytest.raises(MemoryError, match="Unable to allocate"):
+            embed.make_embedder(EmbeddingConfig(device=device), for_index=True)
+    fake_runtime.sessions[:] = [_Session(CPU_PROVIDER)]
+    with pytest.raises(embed.ModelNeedsMemory, match="Unable to allocate"):
+        embed.make_embedder(EmbeddingConfig())
+
+
+WORDS = [f"w{i}" for i in range(1000)]
+MERGES = [[a, "x"] for a in WORDS]
+TOKENIZERS = {
+    "Unigram": {"type": "Unigram", "unk_id": 0, "vocab": [[w, -1.5] for w in WORDS]},
+    "BPE": {"type": "BPE", "vocab": {w: i for i, w in enumerate(WORDS)}, "merges": MERGES},
+    "BPE(前の形)": {"type": "BPE", "vocab": {w: i for i, w in enumerate(WORDS)}, "merges": [" ".join(m) for m in MERGES]},
+    "WordPiece": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {w: i for i, w in enumerate(WORDS)}},
+    "知らない方式": {"type": "New", "vocab": {w: i for i, w in enumerate(WORDS)}},
+}
+
+
+@pytest.mark.parametrize("kind, words, old, new", [            # 1 語あたりのバイト数(tokenizers 0.x・1.0)
+    ("Unigram", 1000, 1200, 1700), ("BPE", 3000, 300, 300), ("BPE(前の形)", 2000, 300, 450), ("WordPiece", 1000, 300, 450),
+    ("知らない方式", 1000, 1200, 1700)])
+def test_the_room_for_the_tokenizer_is_counted_from_its_words(fake_runtime, monkeypatch, kind, words, old, new):
+    """要る量は、ファイルの大きさ(字下げの有無で 2 倍違う)では決まらない。語の数と、方式と、tokenizers の版で見積もる。"""
+    import sys
+    asked: list[int] = []
+    monkeypatch.setattr(embed.np, "empty", lambda size, dtype: asked.append(size))
+    path = embed.model_files(fake_runtime.spec)[1]
+    data = {"version": "1.0", "added_tokens": [{"id": 0, "content": "BPE"}], "decoder": {"type": "WordPiece"},
+            "model": TOKENIZERS[kind]}
+    one = SimpleNamespace(Tokenizer=_FakeTokenizer1, Truncation=lambda max_length: SimpleNamespace(max_length=max_length))
+    for lib in (sys.modules["tokenizers"], one):
+        monkeypatch.setitem(sys.modules, "tokenizers", lib)
+        for indent in (None, 2):
+            path.write_text(json.dumps(data, indent=indent), encoding="utf-8")
+            embed.load_tokenizer(path, 16)
+    # ファイルの頭と、項目の名前の分だけ、語の数より少し多い
+    for need, size in zip(asked, (old, old, new, new), strict=True):
+        assert words * size <= need <= (words + 20) * size
+
+
+def test_a_model_is_let_go_at_once_even_after_a_lack_of_memory(fake_runtime, waits, monkeypatch):
+    """誤りと、それを受けた関数の変数が互いをつかむと、使い終わったモデルのメモリが、次のごみ集めまで残る(実測で、
+    索引ができた後の要約を、足りずに出せないことがあった)。"""
+    class Full(_Session):
+        def run(self, outputs, feeds, options=None):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError(BAD_ALLOC) if self.failures % 2 else MemoryError(NO_ROOM)
+            return super().run(outputs, feeds, options)
+
+    gc.collect()
+    gc.disable()
+    try:
+        fake_runtime.sessions[:] = [Full(CPU_PROVIDER)]
+        emb = embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+        emb.session.failures = 3
+        assert emb.embed_passages(["a"]).shape == (1, 4) and waits == [2, 10, 30]
+        left = weakref.ref(emb)
+        del emb
+        assert left() is None
+
+        monkeypatch.setattr(embed, "_tokenizer_need", lambda text, compiled: 1 << 60)      # tokenizer の分が足りない
+        for for_index, kind in ((True, MemoryError), (False, embed.ModelNeedsMemory)):
+            fake_runtime.sessions[:] = [Full(CPU_PROVIDER)]
+            left = weakref.ref(fake_runtime.sessions[0])
+            try:
+                embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=for_index)
+            except kind:
+                pass
+            assert fake_runtime.sessions == [] and left() is None
+    finally:
+        gc.enable()
+
+
 def test_waiting_for_memory_is_shown_on_the_cpu_too(fake_runtime, waits):
     notes: list[str] = []
     fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER)]
@@ -659,5 +965,5 @@ def test_a_lack_of_memory_at_the_start_neither_moves_to_the_cpu_nor_gives_up_emb
         embed.make_embedder(EmbeddingConfig(), for_index=True)
 
     fake_runtime.sessions[:] = [_Tight(CPU_PROVIDER, short=1)]    # 検索では、前と同じ(keyword だけで答える)
-    with pytest.raises(embed.ModelUnavailable, match="MemoryError: Unable to allocate"):
+    with pytest.raises(embed.ModelNeedsMemory, match="MemoryError: Unable to allocate"):
         embed.make_embedder(EmbeddingConfig())

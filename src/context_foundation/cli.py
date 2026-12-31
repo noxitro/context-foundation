@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, command_hint
-from .config import MODES, ConfigError, find_config, load_config
+from .config import MODES, NO_MEMORY_AGENT, NO_MEMORY_HUMAN, ConfigError, find_config, load_config
 
 EXIT_USAGE, EXIT_NO_INDEX = 2, 3
 # index: 埋め込みの計算が途中で誤りになったか、メモリが足りなくて止まった(計算した分は残してあり、もう一度流すと
@@ -71,6 +71,9 @@ def cmd_index(args) -> int:
     from .embed import ModelUnavailable, download_model, resolve_model
     from .indexer import BuildError, EmbedError, ReplaceError, build_index
     from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, SourceConfig, apply_overrides, new_config
+    # 終わりの要約に使うものも、先に読む(後で読むと、索引ができたのに、メモリが足りずに読めなくて「失敗」になる)
+    from .render import status_human
+    from .search import Searcher
 
     if args.workspace and (args.config or os.environ.get("CF_CONFIG")):
         raise ConfigError("--workspace と --config / CF_CONFIG は同時に使えません")
@@ -143,8 +146,6 @@ def cmd_index(args) -> int:
     if args.json:
         sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     else:
-        from .render import status_human
-        from .search import Searcher
         sys.stdout.write(status_human(Searcher.from_config(cfg).status()))
     return 0
 
@@ -526,6 +527,9 @@ def cmd_search(args) -> int:
     except ValueError as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
+    except MemoryError:
+        sys.stderr.write((NO_MEMORY_AGENT if fmt == "agent" else NO_MEMORY_HUMAN) + "\n")
+        return 1
     if fmt == "json":
         sys.stdout.write(to_json(resp))
     elif fmt == "human":
