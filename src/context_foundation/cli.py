@@ -71,6 +71,9 @@ def cmd_index(args) -> int:
     from .embed import ModelUnavailable, download_model, resolve_model
     from .indexer import BuildError, EmbedError, ReplaceError, build_index
     from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, SourceConfig, apply_overrides, new_config
+    # 終わりの要約に使うものも、先に読む(後で読むと、索引ができたのに、メモリが足りずに読めなくて「失敗」になる)
+    from .render import status_human
+    from .search import Searcher
 
     if args.workspace and (args.config or os.environ.get("CF_CONFIG")):
         raise ConfigError("--workspace と --config / CF_CONFIG は同時に使えません")
@@ -143,8 +146,6 @@ def cmd_index(args) -> int:
     if args.json:
         sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=1) + "\n")
     else:
-        from .render import status_human
-        from .search import Searcher
         sys.stdout.write(status_human(Searcher.from_config(cfg).status()))
     return 0
 

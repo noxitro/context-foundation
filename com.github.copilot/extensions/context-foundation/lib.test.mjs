@@ -878,7 +878,8 @@ test("autoIndexStep: 止まった・手動の索引づくりと重なった・�
   // メモリが足りずにプロセスごと終わったときは、ログの終わりから、そう出す
   for (const line of ["OpenBLAS error: Memory allocation still failed after 10 retries, giving up.",
     "memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable",
-    "terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc"]) {
+    "terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc",
+    "[10:00:09] 注意: メモリが足りないので、2 秒待ってからやり直します(bad allocation)"]) {
     const r = step(seen, { st: { state: "running", pid: 5, phase: "updating", reason: "r" }, alive: () => false, log: `x\n${line}\n` });
     assert.match(r.notes[0].text, /索引の自動の更新が、PC のメモリが足りず、終わる前に止まりました/);
   }
@@ -950,6 +951,26 @@ test("autoIndexStep: 古い様子は出さず、更新が現れなければ黙�
   assert.equal(step({ seen: true }, { now: T - 4000 + AUTO_WAIT_MS + 1 }).stop, false);
   // pid の生死が分からなければ、走っているとみなす
   assert.equal(step({}, { st: { state: "running", pid: 5, phase: "updating" }, alive: () => null }).notes.length, 1);
+});
+
+test("autoIndexStep: 拡張だけが読み直されても(起点は前のまま)、前に出したものを、もう一度は出さない", () => {
+  const long = { since: T - 3_600_000, born: T - 2000, alive: () => false };        // hook は 1 時間前
+  const died = (ms) => step({}, { ...long, st: { state: "running", pid: 5, started: new Date(ms).toISOString() } }).notes;
+  const failed = (ms) => step({}, { ...long, st: { state: "done", result: "failed", message: "m" }, mtime: ms }).notes;
+  for (const ms of [T - 3_500_000, T - 120_000]) assert.deepEqual([died(ms), failed(ms)], [[], []]);
+  // 読み直した後のものは出す。hook が拡張より先に始めたもの(copilot -p では、そうなる)も出す
+  for (const ms of [T - 1000, T - 2000 - AUTO_WAIT_MS]) assert.deepEqual([died(ms).length, failed(ms).length], [1, 1]);
+});
+
+test("autoAnchor: 再開したセッションでは、最後の session.resume より後の出来事だけを見る", () => {
+  const ev = (type, iso, hookType) => ({ type, timestamp: iso, data: hookType ? { hookType } : {} });
+  const before = [ev("session.start", "2026-12-06T00:00:00Z"), ev("hook.start", "2026-12-06T00:00:01Z", "sessionStart"),
+    ev("user.message", "2026-12-06T00:00:02Z")];
+  const resumed = [...before, ev("session.resume", "2026-12-07T00:00:00Z")];
+  assert.equal(autoAnchor(before), Date.parse("2026-12-06T00:00:01Z"));
+  assert.equal(autoAnchor(resumed), null);                       // 今回の hook は、まだ動いていない
+  assert.equal(autoAnchor([...resumed, ev("hook.start", "2026-12-07T00:00:05Z", "sessionStart")]), Date.parse("2026-12-07T00:00:05Z"));
+  assert.equal(autoAnchor([...resumed, ev("hook.start", "2026-12-07T00:00:05Z", "sessionStart"), ev("session.resume", "2026-12-08T00:00:00Z")]), null);
 });
 
 test("autoAnchor: sessionStart の hook.start の時刻。無ければ最初の user.message。どちらも無ければ null", () => {

@@ -10,5 +10,11 @@ if not exist "%~dp0.venv\Scripts\python.exe" (
 )
 "%~dp0.venv\Scripts\python.exe" -I "%~dp0ctxf.py" --run wizard index
 set RC=%ERRORLEVEL%
+rem A negative code means that the program crashed, sometimes without a word. -1073741510 is Ctrl+C.
+if %RC% LSS 0 if not "%RC%"=="-1073741510" (
+  echo The index build ended unexpectedly, with exit code %RC%. This can happen when the PC runs out of memory.
+  echo Close other programs, then run this again. The previous index, if any, still works.
+  set RC=1
+)
 if "%~1"=="" pause
 exit /b %RC%

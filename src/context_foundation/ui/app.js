@@ -344,7 +344,8 @@
     const flipped = !!prev && !!prev.no_index !== !!st.no_index;
     // この画面から始めた索引づくりが、終わっている
     const mine = !!(S.jobId && st.job && st.job.id === S.jobId && st.job.state !== "running");
-    // 見に行く前に始まって終わったもの(自動の更新は、始まってすぐに消えることがある)
+    // 見に行く前に始まって終わったもの(自動の更新は、始まってすぐに消えることがある)。索引の無い画面(用意の前の画面も)
+    // は、自動の更新の様子を持たないので、そこから替わったとき(flipped)は、前からあった古いものも、ここに入る
     const autoEnded = !!prev && !was && !run && endMark(prev.auto_update) !== endMark(st.auto_update);
     const jobEnded = !!prev && !was && !run && endMark(prev.job) !== endMark(st.job);
     // サーバーが入れ替わった(用意の前の画面 ⇄ 本来の画面)
@@ -367,7 +368,7 @@
       if (!was && run) announce(t("prog_" + run.kind));
       if (was && !run) finishRun(was, st, replaced);
       else if (!was && !run && mine) finishRun({ kind: "build", here: true }, st, replaced);   // 見に行く前に終わった
-      else if (autoEnded && autoFailed(st.auto_update)) finishRun({ kind: "update" }, st, replaced);
+      else if (autoEnded && !flipped && autoFailed(st.auto_update)) finishRun({ kind: "update" }, st, replaced);
     }
     if (mine) S.jobId = "";
     renderBand();
@@ -1016,7 +1017,7 @@
 
   // 誤りの文。フォルダ・設定・起動の誤りは、日本語の画面では、サーバーの詳しい文を出す
   function actErrorText(e) {
-    const detailed = ["bad_folder", "config_error", "job_failed", "model_error"].includes(e.code);
+    const detailed = ["bad_folder", "config_error", "job_failed", "model_error", "model_memory"].includes(e.code);
     return detailed && LANG === "ja" && e.serverMessage ? e.serverMessage : errorText(e);
   }
 

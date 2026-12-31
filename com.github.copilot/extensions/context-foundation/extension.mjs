@@ -294,6 +294,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms).unref());
 // 何も出さずにやめる
 async function watchAutoIndex() {
   if (process.env.CF_AUTO_INDEX === "0") return;
+  const born = Date.now();
   let cf = "";
   let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
   let started = false;
@@ -321,7 +322,7 @@ async function watchAutoIndex() {
         if (started) anchor = Math.min(anchor ?? t0, t0);
       }
     }
-    const r = autoIndexStep(prev, { ...readAutoIndex(cf), now, since: anchor ?? Infinity, alive: pidAlive });
+    const r = autoIndexStep(prev, { ...readAutoIndex(cf), now, since: anchor ?? Infinity, born, alive: pidAlive });
     for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
     prev = r.state;
     if (r.stop) return;

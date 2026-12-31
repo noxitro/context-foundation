@@ -2075,6 +2075,24 @@ def _run_child(cmd, env=None):
             raise
 
 
+def _died(rc):
+    """子が、自分で終わったのではなく、部品の中で異常終了したか(終了コードで見る)。Ctrl+C と、終わらせる信号で止めた
+    ものは入れない。"""
+    if os.name == "nt":
+        return rc >= 0x80000000 and rc != 0xC000013A     # NTSTATUS の誤り。0xC000013A は Ctrl+C
+    return rc < 0 and -rc not in (1, 2, 15)              # SIGHUP・SIGINT・SIGTERM
+
+
+def _say_index_died(rc):
+    """索引づくりが途中で消えたことを書いて、終了コードを返す(1)。構文の解析器のように、何も書かずに消える部品がある。
+    Windows の異常終了の数は、cmd の `if errorlevel 1` では成功と区別できない(負の数になる)ので、そのままは返さない。"""
+    code = "0x%08X" % rc if rc >= 0 else str(rc)
+    sys.stderr.write("索引づくりが途中で止まりました(プログラムの異常終了。終了コード " + code + ")。PC のメモリが足りないとき"
+                     "に、起きることがあります。\nほかのプログラムを閉じてから、もう一度実行してください。前の索引があれば、"
+                     "そのまま使えます。\n")
+    return 1
+
+
 def _say_not_ready(argv, reason, kind):
     """用意が済んでいないことを書いて、終了コードを返す(4)。エージェントが索引の無い作業フォルダで呼んだときは、索引が
     無いことだけを書く(3。CLI の EXIT_NO_INDEX と同じ)。"""
@@ -2129,6 +2147,8 @@ def main():
         if argv[:1] == ["serve"]:
             return serve_not_ready(lost, kind)
         return _say_not_ready(argv, lost, kind)
+    if _died(rc) and (argv[:1] == ["index"] or argv[:2] == ["wizard", "index"]):
+        return _say_index_died(rc)
     return rc
 
 

@@ -632,6 +632,33 @@ def test_ctrl_c_waits_for_the_child_and_returns_its_exit_code(monkeypatch, tmp_p
     assert child.killed and child.results == []
 
 
+CRASHES = {0xC0000005: "0xC0000005", 0xC0000409: "0xC0000409", 0xC00000FD: "0xC00000FD"} if os.name == "nt" else {
+    -11: "-11", -6: "-6", -9: "-9"}
+NOT_CRASHES = [0, 1, 2, 5, 130] + ([0xC000013A] if os.name == "nt" else [-1, -2, -15])       # 後のものは、止められたとき
+
+
+def test_an_index_build_that_crashed_is_told_and_ends_with_1(monkeypatch, tmp_path, capsys):
+    """メモリを割り当てられないと、何も書かずに消える部品がある(構文の解析器)。ターミナルには、わけを書いて 1 で終わる。"""
+    ctxf = load_launcher(monkeypatch, tmp_path / "home")
+    monkeypatch.setattr(ctxf, "find_python", lambda: ("py", "runtime", ""))
+
+    def end(rc, *argv):
+        monkeypatch.setattr(ctxf.subprocess, "Popen", FakeChild(rc))
+        monkeypatch.setattr(sys, "argv", ["ctxf.py", *argv])
+        return ctxf.main(), capsys.readouterr()
+
+    for argv in (["index", "app"], ["wizard", "index"]):
+        for rc, shown in CRASHES.items():
+            code, said = end(rc, *argv)
+            assert code == 1 and said.out == "" and f"終了コード {shown})" in said.err, said
+            assert "PC のメモリが足りないとき" in said.err and "前の索引があれば、そのまま使えます" in said.err
+        for rc in NOT_CRASHES:
+            assert end(rc, *argv) == (rc, ("", "")), rc
+    for argv in (["search", "x"], ["wizard", "search"]):          # 索引づくりのほかは、前と同じ
+        for rc in CRASHES:
+            assert end(rc, *argv) == (rc, ("", "")), rc
+
+
 def _broken_venv_setup(monkeypatch, tmp_path, loads_after_rebuild, gpu=False):
     """用意が済んだ形(覚え書きは今の依存に合う)だが、入れたパッケージを読めない仮想環境(Python を同じフォルダの
     まま別の版に置き換えた形)。pip は「入っている」とみなして 0 で終わる。"""
@@ -935,6 +962,21 @@ def test_bat_files_run_the_package_next_to_them():
         text = (REPO / name).read_text(encoding="utf-8")
         assert '-I "%~dp0ctxf.py" --run ' in text, name
         assert "-m context_foundation" not in text, name
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="cmd で .bat を動かすのは Windows だけ")
+def test_index_bat_tells_a_crash_and_ends_with_1(tmp_path):
+    """ダブルクリックで始めた索引づくりも、何も書かずに消えたら、そう出す。負の終了コードは、そのまま返すと、cmd の
+    `if errorlevel 1` で成功と区別できない。"""
+    import venv
+    venv.create(tmp_path / ".venv", with_pip=False)
+    bat = shutil.copy2(REPO / "index.bat", tmp_path / "index.bat")
+    (tmp_path / "ctxf.py").write_text("import os\nos._exit(int(os.environ['RC']))\n", encoding="utf-8")
+    for rc, code in ((0, 0), (5, 5), (130, 130), (-1073741819, 1), (-1073740791, 1), (-1073741571, 1)):
+        r = subprocess.run(f'cmd /d /s /c "call "{bat}" ci"', capture_output=True, text=True, encoding="ascii", timeout=60,
+                           env={**os.environ, "RC": str(rc)}, stdin=subprocess.DEVNULL)
+        assert r.returncode == code, r
+        assert r.stdout.startswith(f"The index build ended unexpectedly, with exit code {rc}.") if rc < 0 else r.stdout == ""
 
 
 def test_setup_bat_checks_the_venv_before_installing(monkeypatch, tmp_path):

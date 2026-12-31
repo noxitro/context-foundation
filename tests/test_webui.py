@@ -1598,9 +1598,11 @@ def test_a_build_being_stopped_is_not_shown_as_one_that_vanished(corpus_copy, mo
         assert post_json(server, "/api/index/stop", {}) == (200, {"stopped": True})
         seen.append(api(server, "/api/activity")[1]["job"])
         assert [(j["state"], j["result"], j.get("cause")) for j in seen] == [("done", "stopped", None)] * 2
-        # 止めたのとは別の、後から始めたものが消えたときは、そう出す
+        # 止めたのとは別の、後から始めたものが消えたときは、そう出す(ログは、始めた時刻より後に書かれたものだけを読む)
+        started = indexjob._now()
+        (cf / indexjob.LOG_NAME).write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
         write(indexjob.state_path(cf), {"id": "def", "action": "create", "pid": p.pid, "state": "running",
-                                        "start_id": "x", "started": indexjob._now()})
+                                        "start_id": "x", "started": started})
         job = api(server, "/api/activity")[1]["job"]
         assert (job["state"], job["cause"]) == ("stopped", "memory")
     finally:

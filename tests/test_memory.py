@@ -13,16 +13,18 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import context_foundation
-from context_foundation import autoindex, indexjob, webui
+from context_foundation import autoindex, embed, indexjob, webui
 from context_foundation.config import load_config
 from context_foundation.render import _auto_update_agent, _auto_update_human
 
 from test_auto_index import dead_pid
 from test_indexjob import wait_done
+from test_plugin import run_node
 
 ROOT = Path(__file__).resolve().parent.parent
 THREADS = ("OPENBLAS_NUM_THREADS", "OPENBLAS_DEFAULT_NUM_THREADS", "GOTO_NUM_THREADS", "OMP_NUM_THREADS")
@@ -94,27 +96,84 @@ def test_an_index_with_its_settings_inside_is_read_without_numpy(corpus_copy):
     assert run_python(code) == "False"
 
 
+def test_nothing_is_loaded_after_the_index_is_built(corpus_copy):
+    """できた後に読む部品があると、足りないときに、索引はできているのに「失敗」で終わる(unicodedata を読めずに、そうなった)。"""
+    code = f"""
+import os, sys
+os.environ["CF_TEST_EMBEDDER"] = "hash"
+from context_foundation import cli, indexer
+real, before = indexer.build_index, set()
+def build(*args, **kw):
+    out = real(*args, **kw)
+    before.update(sys.modules)
+    return out
+indexer.build_index = build
+assert cli.main(["index", "--workspace", {str(corpus_copy)!r}, "app"]) == 0 and before
+print([n for n in set(sys.modules) - before if not n.startswith("importlib.")])      # importlib は、用語の対応表を読むもの
+"""
+    assert run_python(code).splitlines()[-1] == "[]"
+
+
 # ---- 消えたわけ ----
 
-@pytest.mark.parametrize("tail, cause", [
+WAITING = "注意: メモリが足りないので、2 秒待ってからやり直します(RuntimeError: bad allocation)\n"
+RUNTIME = ("\x1b[1;31m2026-12-31 09:00:00.0000000 [E:onnxruntime:, sequential_executor.cc:572 ExecuteKernel] Non-zero status "
+           "code returned while running Add node. Status Message: Failed to allocate memory for requested buffer of size "
+           "32966144\n\x1b[m\n")                                                         # 色を戻す符号は、次の行に来る
+ENDS = [                                              # ログの終わりと、そこから読むわけ
     (GIVING_UP * 24, "memory"),
     (GIVING_UP * 3 + "OpenBLAS error: Memory al", "memory"),                         # 最後の行は、途中で切れることが多い
     ("  取り込み中: 10 ファイル" + GIVING_UP, "memory"),                             # 前の行とつながった
     ("OpenBLAS error: Memory al", None),
     ("memory allocation of 340 bytes failed\nnote: run with `RUST_BACKTRACE=1` environment variable\n", "memory"),
+    # いくつものスレッドが同時に書くと、数字の前後で混ざる。書き切らないうちに終わることもある(どれも実物の形)
+    ("memory allocation of 26304memory allocation of memory allocation of 2212822128 bytes failed\nskipping backtrace\n", "memory"),
+    ("memory allocation of memory allocation of 16384 bytes failed\n16384 bytes failed\nmemory allocation of ", "memory"),
+    ("  取り込み中: 1 ファイル\nmemory allocation of 22128memory allocation of ", "memory"),
     ("terminate called after throwing an instance of 'std::bad_alloc'\n  what():  std::bad_alloc\n", "memory"),
     ("Traceback (most recent call last):\nnumpy._core._exceptions._ArrayMemoryError: Unable to allocate 9 GiB\n", "memory"),
     ("Traceback (most recent call last):\nMemoryError\n", "memory"),
-    ("注意: メモリが足りないので、2 秒待って、同じ束をやり直します\n", None),        # 待っている間に止められた
+    # 何も書かずに終わったとき: 最後の行が、足りなくて待つ知らせか、onnxruntime が割り当てに失敗した記録
+    (WAITING, "memory"),
+    ("[12:34:56] " + WAITING + "\n", "memory"),                                      # 自動の更新のログは、頭に時刻が付く
+    (WAITING + "  埋め込み: 640/2,000 passage(32%)\n", None),                         # 待った後は、進んでいた
+    (WAITING + "".join(c + "\0" for c in RUNTIME), "memory"),                         # Windows では UTF-16 で書く
+    (RUNTIME, "memory"),
+    (RUNTIME.replace("Failed to allocate memory for", "Something else about"), None),
     ("  注意: app:MemoryError.cs を構文で分けられなかったので、行で分けます(MemoryError: )\n", None),
     ("MemoryErrorTest.cs を読みました\n", None),
     ("", None),
     (GIVING_UP + "x" * 5000, None),                                                  # 終わりだけを見る
-])
+]
+
+
+@pytest.mark.parametrize("tail, cause", ENDS)
 def test_the_end_of_the_log_tells_a_lack_of_memory(tmp_path, tail, cause):
     log = tmp_path / "a.log"
-    log.write_text(tail, encoding="utf-8")
+    log.write_bytes(tail.encode("utf-8"))
     assert indexjob.death_cause(log, time.time() - 5) == cause
+
+
+def test_the_extension_reads_the_end_of_the_log_in_the_same_way():
+    """拡張は、同じ見分け方を JavaScript で持っている(lib.mjs の saysOutOfMemory)。"""
+    lib = (ROOT / "com.github.copilot" / "extensions" / "context-foundation" / "lib.mjs").as_uri()
+    r = run_node("--input-type=module", "-e", f"import {{ saysOutOfMemory }} from {json.dumps(lib)}; "
+                 "console.log(JSON.stringify(JSON.parse(process.argv[1]).map((x) => saysOutOfMemory(x))))",
+                 json.dumps([tail for tail, _ in ENDS]))
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [cause == "memory" for _, cause in ENDS]
+
+
+def test_the_note_before_waiting_for_memory_is_one_of_those_ends(tmp_path, monkeypatch):
+    monkeypatch.setattr(embed, "time", SimpleNamespace(sleep=lambda seconds: None))
+    emb, notes = object.__new__(embed.OnnxEmbedder), []
+    emb.batch_size, emb.log = 32, notes.append
+    for shrink in (False, True):
+        emb._wait_for_memory(2, 32, shrink, "RuntimeError: bad allocation")
+    for note in notes:
+        (tmp_path / "a.log").write_text(note + "\n", encoding="utf-8")
+        assert indexjob.death_cause(tmp_path / "a.log", time.time() - 5) == "memory", note
+    assert len(notes) == 2
 
 
 def test_a_log_of_an_earlier_run_or_no_log_tells_nothing(tmp_path):

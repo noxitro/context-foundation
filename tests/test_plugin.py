@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -191,6 +192,58 @@ def test_extension_adds_only_the_find_command_and_its_library_passes_its_tests()
     # SDK に依らない部分(プラグインの場所・作業フォルダ・進み具合・失敗の文)の単体テスト
     r = run_node("--test", str(folder / "lib.test.mjs"))
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+FAKE_SDK = """export async function joinSession(opts) {
+  return { capabilities: {}, ui: {}, getEvents: async () => JSON.parse(process.env.FAKE_EVENTS),
+    log: async (text, o) => { console.log(`[${o?.level ?? "info"}] ${text}`); } };
+}
+"""
+DRIVE = """await import(process.argv[1]);
+await new Promise((done) => setTimeout(done, 4000));
+process.exit(0);
+"""
+
+
+def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_to(tmp_path):
+    """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない(本物の extension.mjs を、
+    偽の SDK で動かす。見回りの 1 回目まで待つ)。"""
+    from datetime import datetime, timedelta, timezone
+
+    from test_auto_index import dead_pid
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node が無い")
+    plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
+    shutil.copytree(REPO / name, plugin / name)
+    for file in ("plugin.json", "ctxf.py"):                  # プラグインのルートの目印
+        shutil.copy2(REPO / file, plugin / file)
+    sdk = plugin / "node_modules" / "@microsoft" / "copilot-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "package.json").write_text(json.dumps({"name": "@microsoft/copilot-sdk", "type": "module",
+                                                  "exports": {"./extension": "./extension.mjs"}}), encoding="utf-8")
+    (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    pid = dead_pid()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
+    children = {}
+    for label, began in (("前の", now - timedelta(hours=1)), ("今回の", now)):
+        ws = tmp_path / label
+        (ws / ".cf").mkdir(parents=True)
+        (ws / ".cf" / "index.db").write_bytes(b"")
+        (ws / ".cf" / "auto-index.log").write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
+        (ws / ".cf" / "auto-index.json").write_text(json.dumps(
+            {"state": "running", "pid": pid, "started": (began + timedelta(seconds=1)).isoformat()}), encoding="utf-8")
+        events = [{"type": "session.start", "timestamp": began.isoformat(), "data": {"context": {"cwd": str(ws)}}},
+                  {"type": "hook.start", "timestamp": began.isoformat(), "data": {"hookType": "sessionStart"}}]
+        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)
+        children[label] = subprocess.Popen(
+            [node, "--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri()], cwd=tmp_path,
+            env={**env, "PATH": str(ws), "FAKE_EVENTS": json.dumps(events)}, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    out = {label: p.communicate(timeout=60) for label, p in children.items()}
+    assert [p.returncode for p in children.values()] == [0, 0], out
+    assert out["前の"][0] == "" and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in out["今回の"][0], out
 
 
 def test_launcher_without_a_runtime_says_how_to_set_up(monkeypatch, tmp_path):

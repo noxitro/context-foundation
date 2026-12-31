@@ -241,7 +241,8 @@ POST /api/model  (本文は 32 KB まで。受ける条件は /api/index と同�
       {"forgotten": bool, "name"}
   400 bad_request(本文の形・知らない model)・model_error(フォルダにモデルが無い・読み込めない。message に、
       何が足りないか。利用者が入れたフォルダのことなので、パスは伏せない)、
-  409 busy・model_error(設定を書けない)・not_set_up(用意の前の画面)
+  409 busy・model_error(設定を書けない)・not_set_up(用意の前の画面)、
+  503 model_memory(PC のメモリが足りず、確かめられなかった。フォルダのせいではない)
 
 CSP: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
      connect-src 'self'; base-uri 'none'; form-action 'none'
@@ -1275,7 +1276,8 @@ class UiState:
         from dataclasses import replace
 
         from .config import EmbeddingConfig
-        from .embed import MODEL_PRESETS, ModelUnavailable, probe_model_folder, resolve_model, save_user_model_dir
+        from .embed import (MODEL_PRESETS, ModelNeedsMemory, ModelUnavailable, probe_model_folder, resolve_model,
+                            save_user_model_dir)
         if not isinstance(body, dict) or body.get("action") not in ("use", "forget"):
             raise ApiError(400, "bad_request", "本文は {\"action\": \"use\" | \"forget\", ...} の JSON です")
         name = body.get("model") or ""
@@ -1305,6 +1307,8 @@ class UiState:
                 given = self.workspace / given          # 相対のパスは、作業フォルダから数える
             try:
                 spec, located, onnx, dim, notes = probe_model_folder(ecfg, str(given), model=name)
+            except ModelNeedsMemory as e:
+                raise ApiError(503, "model_memory", why(e)) from None
             except ModelUnavailable as e:
                 raise ApiError(400, "model_error", why(e)) from None
             except Exception as e:      # 読み込みの思わぬ誤り(壊れたファイルなど)も、わけを返す

@@ -10,15 +10,17 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect, sync_playwright
 
-from context_foundation import autoindex, indexjob
+from context_foundation import autoindex, embed, indexjob
 from context_foundation.config import find_config, load_config
 from context_foundation.sysinfo import process_start_id
+from context_foundation.webui import BareState, UiState
 
 from test_auto_index import dead_pid
 from test_webui import start, start_empty, stop
@@ -74,7 +76,14 @@ def records(server):
 
     def clear():
         for name in (indexjob.STATE_NAME, indexjob.LOG_NAME, autoindex.STATE_NAME, autoindex.LOG_NAME):
-            (cf / name).unlink(missing_ok=True)
+            for wait in (0.1, 0.3, 1, None):
+                try:
+                    (cf / name).unlink(missing_ok=True)
+                    break
+                except PermissionError:                     # Windows では、画面のサーバーが読んでいる間は消せない
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
     clear()
     yield cf
     clear()
@@ -316,7 +325,7 @@ def auto_update(cf, pid, log=NO_MEMORY, **more):
 def expect_auto_row(page, *parts):
     """自動の更新の行が、「詳しく」を開かなくても見えて、わけを出している。"""
     row = page.locator("#set-auto")
-    expect(row).to_be_visible()
+    expect(row).to_be_visible(timeout=15000)          # 画面が替わるのを待つこともある(見に行くのは、数秒おき)
     for part in parts:
         expect(row).to_contain_text(part)
     assert page.locator("#setv details.more #set-auto").count() == 0
@@ -351,6 +360,70 @@ def test_an_open_page_tells_that_the_automatic_update_vanished(open_page, server
     expect(page.locator("#prog-what")).to_contain_text(AUTO_TOAST, timeout=15000)
     expect_auto_row(page, "途中で止まりました(前の索引のまま)", "PC のメモリが足りず", ".cf/auto-index.log")
     assert page.errors == []
+
+
+FAILED = {"state": "done", "result": "failed", "seconds": 1.0, "message": "読めないファイルがあります"}
+
+
+@pytest.mark.parametrize("opened", [True, False], ids=["開いている間に", "開く前に"])
+def test_an_automatic_update_that_failed_is_told_on_a_page_that_was_open(open_page, server, records, opened):
+    if not opened:
+        auto_update(records, dead_pid(), log="x\n", **FAILED)
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    if opened:
+        expect(page.locator("#set-now")).to_contain_text("使えます")
+        auto_update(records, dead_pid(), log="x\n", **FAILED)
+        expect(page.locator("#prog-what")).to_contain_text("前の索引のまま使えます: 読めないファイルがあります", timeout=15000)
+    expect_auto_row(page, "失敗(前の索引のまま)", "読めないファイルがあります")
+    if not opened:
+        expect(page.locator("#prog")).to_be_hidden()
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("before", ["用意の前", "索引の無い"])
+@pytest.mark.parametrize("record, row", [(FAILED, "失敗(前の索引のまま)"), ({}, "途中で止まりました(前の索引のまま)")],
+                         ids=["失敗した記録", "消えた記録"])
+def test_an_old_failure_is_not_told_as_new_when_the_page_changes(open_page, server, records, tmp_path, before, record, row):
+    """この PC の用意の前の画面と、索引がまだ無い画面は、自動の更新の記録を持たない。用意や索引づくりが済んで画面が
+    替わったときに、何日も前の失敗を、いま起きたこととして知らせない。"""
+    auto_update(records, dead_pid(), **{**record, "started": "2026-01-01T00:00:00+0000"})
+    ready = server.state
+    server.server.state = (BareState(ready.workspace, "not_set_up") if before == "用意の前" else
+                           UiState(None, workspace=tmp_path, editor=None))
+    page = open_page(server)
+    expect(page.locator("#setv .guide")).to_be_visible()
+    server.server.state = ready                                    # サーバーが入れ替わった・索引ができた
+    expect_auto_row(page, row)
+    assert not page.locator("#prog").is_visible(), page.locator("#prog-what").text_content()
+    assert page.errors == []
+
+
+def test_a_build_that_failed_elsewhere_is_shown_on_an_open_page(open_page, server, records):
+    page = open_page(server)
+    page.locator(".to-settings").click()
+    expect(page.locator("#set-now")).to_contain_text("使えます")
+    now = indexjob._now()
+    indexjob._write(indexjob.state_path(records), {"id": "z", "action": "update", "pid": dead_pid(), "started": now, "finished": now,
+                                                   "state": "done", "result": "failed", "code": 2, "message": "だめでした"})
+    expect(page.locator("#setv")).to_contain_text("だめでした", timeout=15000)
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("locale, text", [
+    ("ja-JP", "PC のメモリが足りず、モデルを確かめられませんでした(MemoryError: )"),
+    ("en-US", "This PC ran out of memory, so the model could not be checked. Close other programs, then try again")])
+def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, monkeypatch, locale, text):
+    def probe(*args, **kw):
+        raise embed.ModelNeedsMemory("PC のメモリが足りず、モデルを確かめられませんでした(MemoryError: )。")
+    monkeypatch.setattr(embed, "probe_model_folder", probe)
+    page = open_page(server, locale=locale)
+    page.locator(".to-settings").click()
+    page.locator('#setv [data-act="model-edit"]').click()
+    page.fill("#model-path", "models/e5")
+    page.locator('#setv [data-act="model-use"]').click()
+    expect(page.locator("#setv")).to_contain_text(text)
+    assert "ONNX" not in page.locator("#setv .led-flag, #setv .flag").first.text_content()
 
 
 def test_the_english_page_has_its_own_words(open_page, server):

@@ -135,12 +135,28 @@ def _settled(raw: dict, read) -> tuple[dict, bool]:
 
 
 # 部品が、メモリを割り当てられずにプロセスごと終わるときに書く行(OpenBLAS・Rust の部品・C++ の部品)と、Python の
-# MemoryError。OpenBLAS は、いくつものスレッドが同時に同じ行を書く(行がつながることも、最後の行が途中で切れることも
-# ある)ので、行の途中でも見つける。ほかは行の頭だけを見る(ファイルの名前や、注意の行に入った MemoryError を拾わない)
-_OUT_OF_MEMORY = re.compile(r"OpenBLAS error: Memory allocation|^(?:memory allocation of \d+ bytes failed"
-                            r"|terminate called after throwing an instance of 'std::bad_alloc'"
+# MemoryError。OpenBLAS と Rust の部品は、いくつものスレッドが同時に書く(行がつながることも、数字の前後で切れて混ざる
+# ことも、最後の行が途中で切れることもある)ので、行の途中でも、頭だけでも見つける。ほかは行の頭だけを見る(ファイルの
+# 名前や、注意の行に入った MemoryError を拾わない)
+_OUT_OF_MEMORY = re.compile(r"OpenBLAS error: Memory allocation|memory allocation of \d+ bytes failed"
+                            r"|^(?:memory allocation of |terminate called after throwing an instance of 'std::bad_alloc'"
                             r"|[\w.]*MemoryError(?::|\s*$))", re.MULTILINE)
+# 何も書かずに終わる部品もある。最後の行が、足りなくて待つときのこちらの知らせ(embed.py の _wait_for_memory。自動の
+# 更新では、頭に時刻が付く)か、onnxruntime が割り当てに失敗した記録なら、足りないまま消えたとみなす
+_SHORT_OF_MEMORY = re.compile(r"^(?:\[\d\d:\d\d:\d\d\] )?注意: メモリが足りないので"
+                              r"|\[E:onnxruntime:.*(?:bad allocation|bad_alloc|Failed to allocate memory)")
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CAUSE_TAIL_BYTES = 4096
+
+
+def _says_out_of_memory(text: str) -> bool:
+    """ログの終わり(text)が、メモリが足りなくて消えたことを示しているか。onnxruntime は、Windows では UTF-16 で、色を
+    付けて書く(読むと、1 字おきに NUL が入る)ので、外してから見る。"""
+    text = _ANSI.sub("", text.replace("\0", ""))
+    if _OUT_OF_MEMORY.search(text):
+        return True
+    last = next((ln for ln in reversed(text.splitlines()) if ln.strip()), "")
+    return bool(_SHORT_OF_MEMORY.search(last))
 
 
 def death_cause(log: Path, since: float | None) -> str | None:
@@ -155,7 +171,7 @@ def death_cause(log: Path, since: float | None) -> str | None:
             tail = f.read().decode("utf-8", errors="replace")
     except OSError:
         return None
-    return "memory" if _OUT_OF_MEMORY.search(tail) else None
+    return "memory" if _says_out_of_memory(tail) else None
 
 
 def read_job(cf_dir: Path) -> dict | None:

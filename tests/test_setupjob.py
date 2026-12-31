@@ -407,6 +407,34 @@ def test_the_model_folder_is_checked_and_remembered_from_the_page(tmp_path, monk
         stop(ui)
 
 
+def test_a_lack_of_memory_is_told_apart_from_a_broken_model(tmp_path, monkeypatch, outside_any_workspace):
+    """PC のメモリが足りずに読み込めなかったのは、入れたフォルダのせいではない。別の code で返し、覚えもしない。"""
+    from context_foundation import embed
+    from test_model_use import put_model
+    monkeypatch.setenv("CF_HOME", str(tmp_path / "cf-home"))
+    monkeypatch.delenv("CF_SETTINGS")
+    monkeypatch.setenv("CF_MODEL_CACHE", str(tmp_path / "no-models"))
+    monkeypatch.setattr(webui, "_setup_info", lambda kind: None)
+    errors = [MemoryError("Unable to allocate 286. MiB"), RuntimeError("Protobuf parsing failed")]
+
+    def broken(spec, **kw):
+        raise errors.pop(0)
+
+    monkeypatch.setattr(embed, "OnnxEmbedder", broken)
+    put_model(tmp_path / "ws" / "models" / "e5")
+    ui = serve(UiState(None, workspace=tmp_path / "ws", editor=None))
+    try:
+        use = {"action": "use", "folder": "models/e5"}
+        status, out = post_json(ui, "/api/model", use)
+        assert (status, out["error"]["code"]) == (503, "model_memory")
+        assert "PC のメモリが足りず" in out["error"]["message"] and "もう一度試してください" in out["error"]["message"]
+        status, out = post_json(ui, "/api/model", use)
+        assert (status, out["error"]["code"]) == (400, "model_error") and "壊れている" in out["error"]["message"]
+        assert errors == [] and not (tmp_path / "cf-home" / "settings.json").exists()
+    finally:
+        stop(ui)
+
+
 def test_a_model_folder_with_doubts_is_saved_only_after_yes(tmp_path, monkeypatch, outside_any_workspace):
     from context_foundation import embed
     monkeypatch.setenv("CF_HOME", str(tmp_path / "cf-home"))

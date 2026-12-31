@@ -78,9 +78,11 @@ _NO_BUFFER = re.compile(r"\b8007000E\b|Failed to allocate memory for requested b
 
 
 def as_memory_error(e: BaseException, provider: str) -> MemoryError | None:
-    """割り当ての失敗なら MemoryError(GPU の側かもしれなければ GpuMemoryError)、ほかの誤りなら None。"""
+    """割り当ての失敗なら MemoryError(GPU の側かもしれなければ GpuMemoryError)、ほかの誤りなら None。
+    e をそのままは返さない(受け取った側の変数と、e に付いている呼び出しの記録が互いをつかんで、読みかけのモデルの
+    メモリが、すぐには放されなくなる)。"""
     if isinstance(e, MemoryError):
-        return e
+        return (GpuMemoryError if isinstance(e, GpuMemoryError) else MemoryError)(str(e))
     text = error_text(e)
     if _BAD_ALLOC.search(text):
         return MemoryError(text)
@@ -660,9 +662,19 @@ def gpu_provider() -> str | None:
     return next((p for p in GPU_PROVIDERS if p in available), None)
 
 
-# tokenizer.json を読むのに要るメモリの見積もり(ファイルの大きさの倍数と、上限)。既定の候補の 2 つで測った
-# (docs/design.md の「メモリが足りないとき」)
-TOKENIZER_LOAD_FACTOR, TOKENIZER_LOAD_LIMIT = 17, 288 << 20
+def _tokenizer_need(text: bytes, compiled: bool) -> int:
+    """tokenizer.json(中身は text)を読む間に要るメモリの見積もり。compiled は、tokenizers が 1.0 から。
+
+    ファイルの大きさでは決まらない(字下げの有無で、同じ中身でも 2 倍違う)。語の数と、方式と、tokenizers の版から
+    見積もる。1 語あたりの値は、本物のモデルで測ったものに少し足した(docs/design.md の「メモリが足りないとき」)。
+    知らない方式は、多いほうに合わせる"""
+    head = text[:max(0, text.find(b'"vocab"'))]          # 方式の名前は、"model" の中の、語彙より前に書いてある
+    if re.search(rb'"type"\s*:\s*"(?:BPE|WordPiece)"', head[head.rfind(b'"model"'):]):
+        pairs = re.search(rb'"merges"\s*:\s*\[\s*\[', text)      # 語の組を ["a", "b"] で書いた形(前は "a b")
+        size = 450 if compiled and not pairs else 300
+    else:                                                # Unigram
+        size = 1700 if compiled else 1200
+    return text.count(b'"') // 2 * size
 
 
 def load_tokenizer(path: Path, max_length: int):
@@ -674,11 +686,12 @@ def load_tokenizer(path: Path, max_length: int):
     0.x(上限より前に用意した仮想環境や、依存を下限にした CI)では、前と同じ形で使う"""
     import tokenizers
 
+    compiled = hasattr(tokenizers.Tokenizer, "compile")  # 1.0 から
     # tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。読むのに要る分を先に 1 度だけ
     # 確保して(すぐ放す)、足りなければ、ここで MemoryError にする
-    np.empty(min(TOKENIZER_LOAD_FACTOR * path.stat().st_size, TOKENIZER_LOAD_LIMIT), np.uint8)
+    np.empty(_tokenizer_need(path.read_bytes(), compiled), np.uint8)
     tok = tokenizers.Tokenizer.from_file(str(path))
-    if hasattr(tok, "compile"):          # 1.0 から
+    if compiled:
         tok.truncation = tokenizers.Truncation(max_length=max_length)
         tok.padding = None
         return tok.compile()
@@ -829,10 +842,7 @@ class OnnxEmbedder(Embedder):
         except MemoryError:
             raise
         except Exception as e:
-            short = as_memory_error(e, self.provider)
-            if short is None or (self._gpu_full and isinstance(short, GpuMemoryError)):
-                raise EmbedRunError(error_text(e)) from e
-            raise short from e
+            raise self._run_error(e) from e
         if out.ndim == 3:
             if self.spec.pooling == "cls":
                 vec = out[:, 0, :]
@@ -843,6 +853,15 @@ class OnnxEmbedder(Embedder):
             vec = out                                   # すでに文のベクトルを出すモデル
         vec = vec.astype(np.float32)
         return vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-12)
+
+    def _run_error(self, e: Exception) -> Exception:
+        """モデルの実行の誤り e を、投げ直す形にして返す(割り当ての失敗なら MemoryError、ほかは EmbedRunError)。
+        _infer の中で変数に入れてから投げると、誤りと _infer の変数が互いをつかみ、計算が終わった後も、モデルのメモリが
+        しばらく残る(実測で、索引ができた後の要約が、足りずに出せないことがあった)。"""
+        short = as_memory_error(e, self.provider)
+        if short is None or (self._gpu_full and isinstance(short, GpuMemoryError)):
+            return EmbedRunError(error_text(e))
+        return short
 
     def _embed(self, texts: list[str], progress=None, memory_waits: tuple = ()) -> np.ndarray:
         """memory_waits は、メモリの割り当てに失敗したときに、やり直すまで待つ秒数の並び(空なら、やり直さない)。"""
@@ -858,6 +877,10 @@ class OnnxEmbedder(Embedder):
             idx = order[done:done + self.batch_size]
             short = None
             try:
+                if failures:
+                    # やり直す前に、小さな割り当てが通るかを確かめる。文を分ける tokenizers は、例外にせずにプロセスを
+                    # 終わらせるので(load_tokenizer)、足りないままやり直すと、わけを残さずに消える
+                    [bytearray(32 << 10) for _ in range(64)]
                 out[idx] = self._run([texts[i] for i in idx])
             except MemoryError as e:
                 short, gpu = " ".join(str(e).split()), isinstance(e, GpuMemoryError)

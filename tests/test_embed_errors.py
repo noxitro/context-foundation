@@ -10,6 +10,9 @@ GPU とモデルの実物は使わない(偽のセッションで、誤りの道
 """
 from __future__ import annotations
 
+import gc
+import json
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -268,6 +271,31 @@ def test_memory_that_never_comes_back_stops_without_moving_to_the_cpu(waits):
         emb.embed_passages(["a"] * 3)
     assert gpu.sizes == [3, 3, 1, 1] and waits == list(embed.MEMORY_RETRY_WAITS)
     assert emb.opened == [] and emb.provider == GPU and emb._dead == ""
+
+
+def test_a_retry_first_checks_that_small_allocations_go_through(waits, monkeypatch):
+    """文を分ける tokenizers は、メモリを割り当てられないと、例外にせずにプロセスを終わらせる。足りないままやり直すと、
+    わけを残さずに消える(実測)。小さな割り当てが通らない間は、文を分けずに、次の待ちに進む。"""
+    asked: list[int] = []
+
+    def small(size):
+        asked.append(len(waits))
+        if len(waits) < 3:
+            raise MemoryError
+        return b""
+    monkeypatch.setattr(embed, "bytearray", small, raising=False)
+    session = _Tight(CPU_PROVIDER, short=1)
+    emb = _embedder(session, [])
+    assert emb.embed_passages(["a"] * 40).shape == (40, 4)
+    assert waits == [2, 10, 30] and session.sizes == [32, 8, 8, 8, 8, 8]
+    assert asked[:2] == [1, 2] and set(asked[2:]) == {3}          # 始めの計算と、通った後の束の前では、確かめない
+
+    asked.clear(), waits.clear()
+    session = _Tight(CPU_PROVIDER, short=1)                       # 最後まで通らなければ、文を分けずに止まる
+    monkeypatch.setattr(embed, "bytearray", lambda size: asked.append(size) or bytes(1 << 60), raising=False)
+    with pytest.raises(MemoryError):
+        _embedder(session, []).embed_passages(["a"])
+    assert session.sizes == [1] and len(asked) == 3 and waits == [2, 10, 30]
 
 
 def test_a_question_does_not_wait_for_memory(waits):
@@ -655,8 +683,7 @@ def test_the_session_is_made_before_the_tokenizer_is_read(fake_runtime, monkeypa
 
 def test_a_tokenizer_that_would_not_fit_is_not_read(fake_runtime, monkeypatch):
     """量子化したモデルでは、セッションより tokenizer のほうが多く使う。読む前に、要る分を取れるかを確かめて止まる。"""
-    monkeypatch.setattr(embed, "TOKENIZER_LOAD_FACTOR", 1 << 60)
-    monkeypatch.setattr(embed, "TOKENIZER_LOAD_LIMIT", 1 << 61)          # どの PC でも取れない大きさ
+    monkeypatch.setattr(embed, "_tokenizer_need", lambda text, compiled: 1 << 60)      # どの PC でも取れない大きさ
     monkeypatch.setattr(_FakeTokenizer, "from_file", staticmethod(lambda path: pytest.fail("tokenizer を読んだ")))
     fake_runtime.sessions[:] = [_Session(CPU_PROVIDER), _Session(CPU_PROVIDER)]
     with pytest.raises(MemoryError, match="Unable to allocate"):
@@ -665,16 +692,71 @@ def test_a_tokenizer_that_would_not_fit_is_not_read(fake_runtime, monkeypatch):
         embed.make_embedder(EmbeddingConfig())
 
 
-def test_the_room_for_the_tokenizer_has_an_upper_limit(fake_runtime, monkeypatch):
-    """大きな tokenizer.json で、要るより多くを求めて止まらない。"""
+WORDS = [f"w{i}" for i in range(1000)]
+MERGES = [[a, "x"] for a in WORDS]
+TOKENIZERS = {
+    "Unigram": {"type": "Unigram", "unk_id": 0, "vocab": [[w, -1.5] for w in WORDS]},
+    "BPE": {"type": "BPE", "vocab": {w: i for i, w in enumerate(WORDS)}, "merges": MERGES},
+    "BPE(前の形)": {"type": "BPE", "vocab": {w: i for i, w in enumerate(WORDS)}, "merges": [" ".join(m) for m in MERGES]},
+    "WordPiece": {"type": "WordPiece", "unk_token": "[UNK]", "vocab": {w: i for i, w in enumerate(WORDS)}},
+    "知らない方式": {"type": "New", "vocab": {w: i for i, w in enumerate(WORDS)}},
+}
+
+
+@pytest.mark.parametrize("kind, words, old, new", [            # 1 語あたりのバイト数(tokenizers 0.x・1.0)
+    ("Unigram", 1000, 1200, 1700), ("BPE", 3000, 300, 300), ("BPE(前の形)", 2000, 300, 450), ("WordPiece", 1000, 300, 450),
+    ("知らない方式", 1000, 1200, 1700)])
+def test_the_room_for_the_tokenizer_is_counted_from_its_words(fake_runtime, monkeypatch, kind, words, old, new):
+    """要る量は、ファイルの大きさ(字下げの有無で 2 倍違う)では決まらない。語の数と、方式と、tokenizers の版で見積もる。"""
+    import sys
     asked: list[int] = []
     monkeypatch.setattr(embed.np, "empty", lambda size, dtype: asked.append(size))
     path = embed.model_files(fake_runtime.spec)[1]
-    for size in (1000, 17_082_730, 25_301_672):                          # 後の 2 つは、既定の候補の 2 つの大きさ
-        with open(path, "wb") as f:
-            f.truncate(size)
-        embed.load_tokenizer(path, 16)
-    assert asked == [17_000, 290_406_410, 288 << 20]
+    data = {"version": "1.0", "added_tokens": [{"id": 0, "content": "BPE"}], "decoder": {"type": "WordPiece"},
+            "model": TOKENIZERS[kind]}
+    one = SimpleNamespace(Tokenizer=_FakeTokenizer1, Truncation=lambda max_length: SimpleNamespace(max_length=max_length))
+    for lib in (sys.modules["tokenizers"], one):
+        monkeypatch.setitem(sys.modules, "tokenizers", lib)
+        for indent in (None, 2):
+            path.write_text(json.dumps(data, indent=indent), encoding="utf-8")
+            embed.load_tokenizer(path, 16)
+    # ファイルの頭と、項目の名前の分だけ、語の数より少し多い
+    for need, size in zip(asked, (old, old, new, new), strict=True):
+        assert words * size <= need <= (words + 20) * size
+
+
+def test_a_model_is_let_go_at_once_even_after_a_lack_of_memory(fake_runtime, waits, monkeypatch):
+    """誤りと、それを受けた関数の変数が互いをつかむと、使い終わったモデルのメモリが、次のごみ集めまで残る(実測で、
+    索引ができた後の要約を、足りずに出せないことがあった)。"""
+    class Full(_Session):
+        def run(self, outputs, feeds):
+            if self.failures:
+                self.failures -= 1
+                raise RuntimeError(BAD_ALLOC) if self.failures % 2 else MemoryError(NO_ROOM)
+            return super().run(outputs, feeds)
+
+    gc.collect()
+    gc.disable()
+    try:
+        fake_runtime.sessions[:] = [Full(CPU_PROVIDER)]
+        emb = embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=True)
+        emb.session.failures = 3
+        assert emb.embed_passages(["a"]).shape == (1, 4) and waits == [2, 10, 30]
+        left = weakref.ref(emb)
+        del emb
+        assert left() is None
+
+        monkeypatch.setattr(embed, "_tokenizer_need", lambda text, compiled: 1 << 60)      # tokenizer の分が足りない
+        for for_index, kind in ((True, MemoryError), (False, embed.ModelNeedsMemory)):
+            fake_runtime.sessions[:] = [Full(CPU_PROVIDER)]
+            left = weakref.ref(fake_runtime.sessions[0])
+            try:
+                embed.make_embedder(EmbeddingConfig(device="cpu"), for_index=for_index)
+            except kind:
+                pass
+            assert fake_runtime.sessions == [] and left() is None
+    finally:
+        gc.enable()
 
 
 def test_waiting_for_memory_is_shown_on_the_cpu_too(fake_runtime, waits):
