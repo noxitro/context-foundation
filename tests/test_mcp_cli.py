@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from context_foundation.config import NO_INDEX_ADVICE
+from context_foundation.config import NO_INDEX_ADVICE, NO_MEMORY_AGENT, NO_MEMORY_HUMAN
 from context_foundation.render import HARD_MAX_BYTES
 
 from conftest import CASES, CORPUS, write_config
@@ -172,6 +172,36 @@ def test_mcp_uses_nearest_index_for_directory_and_reports_missing_index(tmp_path
         assert is_error and "`directory` does not exist" in text
     finally:
         server.close()
+
+
+def test_a_search_that_even_keyword_cannot_answer_says_why(indexed_workspace, tmp_path, monkeypatch, capsys):
+    """メモリが足りずに keyword でも答えられないとき、文の無い誤り(MemoryError)のままにしない。いくつもの索引を引いているときは、
+    答えられた索引の結果を返す。"""
+    import shutil
+
+    from context_foundation import mcp_server
+    from context_foundation.cli import main as cli_main
+    from context_foundation.search import Searcher
+    other = tmp_path / "other"
+    shutil.copytree(indexed_workspace / ".cf", other / ".cf")
+    keyword = Searcher._keyword
+
+    def no_room(self, *args):
+        if self.index_path.is_relative_to(other):
+            raise MemoryError
+        return keyword(self, *args)
+    monkeypatch.setattr(Searcher, "_keyword", no_room)
+    state = mcp_server._State(None)
+    ask = {"query": "job scheduler steal", "mode": "keyword"}
+    assert mcp_server.call_tool(state, "search", {**ask, "directory": str(other)}) == (True, NO_MEMORY_AGENT)
+    is_error, text = mcp_server.call_tool(state, "search", {**ask, "directories": [str(other), str(indexed_workspace)]})
+    assert is_error is False and "Core/JobScheduler.cpp" in text and f"not searched: {other}: {NO_MEMORY_AGENT}" in text
+    is_error, text = mcp_server.call_tool(state, "search", {**ask, "directories": [str(other)]})
+    assert is_error is True and f"{other}: {NO_MEMORY_AGENT}" in text
+
+    for fmt, said in (("agent", NO_MEMORY_AGENT), ("json", NO_MEMORY_HUMAN), ("human", NO_MEMORY_HUMAN)):
+        assert cli_main(["search", "job scheduler", "--config", str(other), "--mode", "keyword", "--format", fmt]) == 1
+        assert capsys.readouterr() == ("", said + "\n")
 
 
 def test_snapshot_searches_indexed_content_after_source_removal(tmp_path, corpus_copy):

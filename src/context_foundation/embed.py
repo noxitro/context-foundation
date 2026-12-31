@@ -10,10 +10,13 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import sys
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -636,8 +639,26 @@ GPU_REOPEN_LIMIT = 1
 # 束で、2 回目からは束を半分ずつにする。どれも通らなければ MemoryError で止まる(GPU での割り当ての失敗なら、GPU の
 # 誤りの続け方に進む)
 MEMORY_RETRY_WAITS = (2, 10, 30)
+# onnxruntime と tokenizers を初めて読み込む前に、取れるかを確かめる大きさ(読み込みで増えるのは、合わせて 12 MB ほど)。
+# 足りないまま読み込むと、入っていないときと同じ ImportError になるか、プロセスごと終わる
+LOAD_ROOM = 32 << 20
+# 質問の文を分ける前に、取れるかを確かめる大きさ。1 つの塊で取るのは、放すとすぐ OS に返るから(小さく分けて取ると、放しても
+# プロセスに残り、keyword で答える分が減る)
+TEXT_ROOM = 2 << 20
+# 計算のスレッドのスタックを先に伸ばす(_stretch_stacks)前に、取れるかを確かめる大きさ。伸びるのは 1 スレッドで 64 KB(96 スレッド
+# でも 6 MB)で、そのための小さな計算に 2〜4 MB を使う
+STACK_ROOM = 16 << 20
+# 残りがこれより少なければ、計算が終わるたびに、使ったメモリを OS に返す(_run_options)。1 回の計算に要る分より大きくする
+# (実測で、512 トークンの文を 8 つで 350 MB ほど、16 で 700 MB ほど)
+SPARE_ROOM = 1 << 30
 GPU_HOWTO = ("GPU で計算するには、仮想環境の onnxruntime を、GPU の実行先を持つもの(Windows なら onnxruntime-directml)"
              "に入れ替えます。手順は docs/design.md の「GPU で計算する」")
+
+
+def _check_room_to_import(name: str) -> None:
+    """部品(name)を初めて読み込む前に、メモリが足りるかを確かめる(LOAD_ROOM)。足りなければ MemoryError。"""
+    if name not in sys.modules:
+        np.empty(LOAD_ROOM, np.uint8)
 
 
 def load_onnxruntime():
@@ -646,6 +667,7 @@ def load_onnxruntime():
     Microsoft へ直接送る版(1.29 から。Windows 版は 1.31 から)は、環境変数(__init__.py の NO_TELEMETRY)で止まって
     いる。それより前の Windows 版は、Windows の診断データの仕組みに記録を渡すので、ここで切る(読み込んだときの、版の
     番号などの 1 件だけは、切る前に出る)。"""
+    _check_room_to_import("onnxruntime")
     import onnxruntime as ort
     disable = getattr(ort, "disable_telemetry_events", None)
     if disable is not None:
@@ -684,6 +706,7 @@ def load_tokenizer(path: Path, max_length: int):
     tokenizers は 1.0 で使い方が変わった。読んだもの(Tokenizer)は設定だけを持ち、切り方と埋め方は属性で
     決めて、compile() が返すもの(CompiledTokenizer)で文を分ける(0.x の enable_truncation・no_padding は無い)。
     0.x(上限より前に用意した仮想環境や、依存を下限にした CI)では、前と同じ形で使う"""
+    _check_room_to_import("tokenizers")
     import tokenizers
 
     compiled = hasattr(tokenizers.Tokenizer, "compile")  # 1.0 から
@@ -716,6 +739,8 @@ class OnnxEmbedder(Embedder):
         self.gpu_fallback = ""             # 途中で GPU から CPU に替えたときの、わけ(替えていなければ空)
         self._dead = ""                    # 続けられなくなったときの文面(空でなければ、計算せずに止まる)
         self._gpu_full = False             # 待っても GPU で割り当てられないので、GPU の誤りとして扱う(_embed が決める)
+        self._stretched = False            # onnxruntime のスレッドのスタックを伸ばしたか(_stretch_stacks)
+        self._caller = threading.local()   # 計算を呼んだスレッドのスタックを伸ばしたか(同)
         self.session = self._open_session(provider)
         self.provider = provider
         # tokenizer は、セッションの後に読む。既定のモデルでは、セッションを作る間がいちばん多くメモリを使い、足りなければ
@@ -755,7 +780,13 @@ class OnnxEmbedder(Embedder):
     def _run(self, texts: list[str]) -> np.ndarray:
         if self._dead:
             raise EmbedRunError(self._dead)
-        encs = self.tok.encode_batch(texts)
+        # encode_batch は、初めに CPU の数だけスレッドを作る。メモリが足りないと、そのスレッドが、例外にせずにプロセスを終わらせる
+        # (動き始めたところで、計算にメモリを取られることもある)。CPU で計算するときは使わない: 1 つずつ分けても、結果は同じで、
+        # 索引づくりは 1〜2% 遅くなるだけ(GPU では、計算が速いので、7% ほど遅くなる)
+        if self.provider == CPU_PROVIDER:
+            encs = [self.tok.encode(t) for t in texts]
+        else:
+            encs = self.tok.encode_batch(texts)
         width = max(len(e.ids) for e in encs)
         ids = np.full((len(encs), width), self.pad_id, dtype=np.int64)
         mask = np.zeros((len(encs), width), dtype=np.int64)
@@ -838,7 +869,8 @@ class OnnxEmbedder(Embedder):
         if "token_type_ids" in self.input_names:
             feeds["token_type_ids"] = np.zeros_like(ids)
         try:
-            out = self.session.run([self.output_name], {k: v for k, v in feeds.items() if k in self.input_names})[0]
+            out = self.session.run([self.output_name], {k: v for k, v in feeds.items() if k in self.input_names},
+                                   self._run_options())[0]
         except MemoryError:
             raise
         except Exception as e:
@@ -853,6 +885,39 @@ class OnnxEmbedder(Embedder):
             vec = out                                   # すでに文のベクトルを出すモデル
         vec = vec.astype(np.float32)
         return vec / np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-12)
+
+    def _run_options(self):
+        """計算の設定。残りが少ない(SPARE_ROOM を取れない)ときは、計算が終わるたびに(足りずに止まったときも)、使ったメモリを OS に
+        返させる。何もしないと、onnxruntime は次の計算のために持ち続けるので、足りずに止まった後に、残りがほとんど無くなる(束を
+        小さくしてやり直す分も、keyword で答える分も無く、プロセスごと終わることもある)。いつも返すと、計算が 1 割ほど遅い。"""
+        if self.provider != CPU_PROVIDER:
+            return None
+        try:
+            np.empty(SPARE_ROOM, np.uint8)
+            return None
+        except MemoryError:
+            options = load_onnxruntime().RunOptions()
+            options.add_run_config_entry("memory.enable_memory_arena_shrinkage", "cpu:0")
+            return options
+
+    def _stretch_stacks(self) -> None:
+        """計算に加わるスレッドのスタックを、小さな計算で先に伸ばしておく。計算の途中で足りなくなると、onnxruntime が残りのほとんどを
+        取るので、スタックを伸ばせないスレッドが、例外にせずにプロセスを終わらせる。伸ばしてあれば、例外で済む。
+
+        onnxruntime のスレッドは、初めの計算の前に 1 度。スタックを深く使う計算は、文の数 × ヘッドの数に分けて配られるので、短い文を
+        いくつか並べると、全部のスレッドに行き渡る。くり返すのは、PC が混んでいると、1 回では出遅れるスレッドがあるから。計算を
+        呼んだスレッドも加わるので、初めて呼ぶスレッドごとに 1 度(画面のサーバーは、検索のたびに新しいスレッドで呼ぶ)。"""
+        if getattr(self._caller, "stretched", False):
+            return
+        shape, times = (1, 1), 1
+        if not self._stretched:
+            np.empty(STACK_ROOM, np.uint8)
+            shape, times = (8, 8), 4
+        ids = np.ones(shape, dtype=np.int64)
+        with contextlib.suppress(EmbedRunError):        # この形で計算できないモデルもある。本当の誤りなら、この後の計算で分かる
+            for _ in range(times):
+                self._infer(ids, np.ones_like(ids))
+        self._stretched = self._caller.stretched = True
 
     def _run_error(self, e: Exception) -> Exception:
         """モデルの実行の誤り e を、投げ直す形にして返す(割り当ての失敗なら MemoryError、ほかは EmbedRunError)。
@@ -877,11 +942,15 @@ class OnnxEmbedder(Embedder):
             idx = order[done:done + self.batch_size]
             short = None
             try:
-                if failures or not memory_waits:
-                    # 小さな割り当てが通るかを、先に確かめる。文を分ける tokenizers は、例外にせずにプロセスを終わらせる
-                    # ので(load_tokenizer)、足りないまま進むと、わけを残さずに消える。索引づくりは、やり直すときだけ
-                    # (いつも確かめると、通るはずのものまで止まる)。質問は、keyword で答えられるので、いつも確かめる
+                # 足りないまま文を分けると、わけを残さずに、プロセスごと終わる(tokenizers は、例外にしない)ので、先に確かめる。
+                # 質問は、keyword で答えられるので、いつも。索引づくりは、やり直すときだけ(いつも確かめると、通るはずのものまで
+                # 止まる)で、小さく分けて取る(放した後も手元に残り、やり直しに使えるので、通りやすい)
+                if failures:
                     [bytearray(32 << 10) for _ in range(64)]
+                elif not memory_waits:
+                    np.empty(TEXT_ROOM, np.uint8)
+                if self.provider == CPU_PROVIDER:
+                    self._stretch_stacks()
                 out[idx] = self._run([texts[i] for i in idx])
             except MemoryError as e:
                 short, gpu = " ".join(str(e).split()), isinstance(e, GpuMemoryError)
@@ -998,11 +1067,12 @@ def make_embedder(cfg: EmbeddingConfig, for_index: bool = False, log=None) -> Em
     if os.environ.get("CF_TEST_EMBEDDER") == "hash" or cfg.model == HashEmbedder.name:
         return HashEmbedder()
     spec = resolve_model(cfg)
-    gpu = gpu_provider() if for_index and cfg.device != "cpu" else None
-    if for_index and cfg.device == "gpu" and gpu is None:
-        raise ModelUnavailable('[embedding] device = "gpu" ですが、入っている onnxruntime に GPU の実行先がありません。'
-                               + GPU_HOWTO)
     try:
+        gpu = gpu_provider() if for_index and cfg.device != "cpu" else None
+        if for_index and cfg.device == "gpu" and gpu is None:
+            load_onnxruntime()           # 読み込めなかったのなら、そのわけ(メモリが足りないなど)で止まる
+            raise ModelUnavailable('[embedding] device = "gpu" ですが、入っている onnxruntime に GPU の実行先がありません。'
+                                   + GPU_HOWTO)
         if gpu is not None:
             try:
                 # 途中の誤りで CPU に替えるのは auto のときだけ(gpu と決めた人には、黙って遅くしない)

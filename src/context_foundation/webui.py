@@ -270,7 +270,7 @@ from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
 from . import NUMPY_THREADS, __version__
-from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, Config
+from .config import CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, NO_MEMORY_HUMAN, Config
 
 UI_DIR = Path(__file__).parent / "ui"
 TOKEN_PLACEHOLDER = b"__CF_TOKEN__"
@@ -504,6 +504,13 @@ def _no_index(e: Exception) -> ApiError:
     return ApiError(503, "no_index", f"索引を読めません: {_hide_paths(detail)[:300]}"
                     "(索引のファイル(.cf フォルダの index.db)を消すか、別の名前に変えると、設定の表示から作り直せます。"
                     "CF_CONFIG で索引を指しているときは、ターミナルで作り直してください。詳しい文は標準エラーにあります)")
+
+
+def _unexpected(e: Exception) -> ApiError:
+    """思わぬ誤りの答え(中身は書かない)。メモリが足りないだけのときは、そのことと、することを伝える。"""
+    if isinstance(e, MemoryError):
+        return ApiError(503, "no_memory", NO_MEMORY_HUMAN)
+    return ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}")
 
 
 def _hide_job(job: dict | None) -> dict | None:
@@ -1778,7 +1785,7 @@ class Handler(BaseHTTPRequestHandler):
             except ApiError as e:
                 self._error(e)
             except Exception as e:      # 思わぬ誤りでも、つながりを黙って切らずに JSON で答える(中身は書かない)
-                self._error(ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}"))
+                self._error(_unexpected(e))
             return
         name = url.path[1:]
         path = self.server.files.get(name)
@@ -1853,7 +1860,7 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError as e:
             self._error(e)                         # 200 のほかは、つながりを閉じる(_send)
         except Exception as e:
-            self._error(ApiError(500, "internal", f"サーバーの誤りです: {type(e).__name__}"))
+            self._error(_unexpected(e))
 
     def _not_allowed(self):
         if not self._guard():

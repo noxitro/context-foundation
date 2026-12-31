@@ -431,10 +431,12 @@ def test_a_lack_of_memory_is_not_blamed_on_the_model_folder(open_page, server, m
     assert "ONNX" not in page.locator("#setv .led-flag", has_text=text).text_content()
 
 
-@pytest.mark.parametrize("locale, text", [
-    ("ja-JP", "PC のメモリが足りないため、「意味」ではなく「語の一致」で引きました"),
-    ("en-US", "This PC is low on memory, so this used Keyword instead of Meaning")])
-def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypatch, locale, text):
+@pytest.mark.parametrize("locale, text, failed", [
+    ("ja-JP", "PC のメモリが足りないため、「意味」ではなく「語の一致」で引きました",
+     "PC のメモリが足りません。ほかのプログラムを閉じてから、もう一度試してください"),
+    ("en-US", "This PC is low on memory, so this used Keyword instead of Meaning",
+     "This PC is low on memory. Close other programs, then try again")])
+def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypatch, locale, text, failed):
     page = open_page(server, locale=locale)
     expect(page.locator("#ws")).to_have_attribute("title", re.compile(r".+"))     # 状態を読むまでは、方法を選べない
     page.locator("#mode").select_option("semantic")
@@ -447,15 +449,19 @@ def test_every_search_that_ran_out_of_memory_says_so(open_page, server, monkeypa
             search(page, q)
             expect(page).to_have_url(re.compile("#q=" + q.split()[0]))
             expect(page.locator("#notes")).to_contain_text(text)
+        assert page.errors == []
+        m.setattr(search_module.Searcher, "_keyword", lambda self, *args: no_room(self, args))       # keyword でも足りない
+        search(page, "save game slot")
+        expect(page.locator("#notes")).to_contain_text(failed)
     search(page, "buffer pool")
     expect(page.locator("#notes")).not_to_contain_text(text)
-    assert page.errors == []
+    expect(page.locator("#notes")).not_to_contain_text(failed)
 
 
 @pytest.mark.parametrize("locale, why, told", [
     ("ja-JP", "PC のメモリが足りず、「組み合わせ・意味」を使えません。ほかのプログラムを閉じてから、検索の画面を起動し直してください",
      "PC のメモリが足りないため、「組み合わせ」ではなく「語の一致」で引きました"),
-    ("en-US", "Not available because this PC is low on memory: Combined, Meaning. Close other programs, then restart the search page",
+    ("en-US", "Not available because this PC is low on memory: Combined, Meaning. Close other programs, then start the search page again with ctxf ui or search-ui.bat",
      "This PC is low on memory, so this used Keyword instead of Combined")])
 def test_a_model_that_did_not_fit_in_memory_is_not_blamed_on_the_index(open_page, indexed_workspace, monkeypatch, locale, why,
                                                                        told):

@@ -17,8 +17,9 @@ from urllib.parse import quote
 import pytest
 
 from context_foundation import __version__
-from context_foundation.config import find_config, load_config
+from context_foundation.config import NO_MEMORY_HUMAN, find_config, load_config
 from context_foundation.embed import HashEmbedder
+from context_foundation.search import Searcher
 from context_foundation.webui import CSP, MAX_OPEN_BODY, UiServer, UiState, find_vscode
 
 from conftest import write_config
@@ -1223,16 +1224,19 @@ def test_meaning_search_comes_back_when_the_index_changes_after_unavailable(tmp_
 def test_a_search_that_ran_out_of_memory_says_so_and_the_next_one_comes_back(indexed_workspace, monkeypatch):
     ui = start(load_config(indexed_workspace / ".cf" / "config.toml"))
 
-    def no_room(self, q):
+    def no_room(*args):
         raise MemoryError("Unable to allocate 9 GiB")
     try:
         with monkeypatch.context() as m:
             m.setattr(HashEmbedder, "embed_query", no_room)
             status, r = api(ui, "/api/search?q=buffer&mode=semantic")
-        assert status == 200 and r["mode"] == "keyword" and r["passages"] and r["embedding"] == "ready"
-        assert r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "memory"}
-        _, r = api(ui, "/api/search?q=buffer&mode=semantic")
-        assert r["mode"] == "semantic" and r["fallback"] is None
+            assert status == 200 and r["mode"] == "keyword" and r["passages"] and r["embedding"] == "ready"
+            assert r["fallback"] == {"from": "semantic", "to": "keyword", "reason": "memory"}
+            m.setattr(Searcher, "_keyword", no_room)                       # keyword でも答えられないほど足りない
+            status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+            assert status == 503 and r["error"] == {"code": "no_memory", "message": NO_MEMORY_HUMAN}
+        status, r = api(ui, "/api/search?q=buffer&mode=semantic")
+        assert status == 200 and r["mode"] == "semantic" and r["fallback"] is None
     finally:
         stop(ui)
 

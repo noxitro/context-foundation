@@ -82,7 +82,7 @@ DOCUMENT_SHARE = 0.5
 SAME_LANGUAGE_COVERAGE = 0.5
 # 点でまとめるときに、keyword・semantic それぞれから取る候補の数の下限(設定の candidates がこれより多ければ、そちら)
 SCORE_CANDIDATES = 100
-# メモリが足りずに keyword で答えたときの、note のわけの頭(画面のサーバーも、これで見分ける)
+# メモリが足りずに keyword で答えたときの、note のわけの頭(画面のサーバーと eval も、これで見分ける)
 NO_MEMORY = "this PC has too little free memory"
 
 
@@ -379,7 +379,8 @@ class Searcher:
         # 引いてしまう(作り直すと id が振り直される)。開いた索引が違えば、読み込み直してやり直す
         # (3 回目は確かめずに進める。続けて作り直されることは、まず無い)。
         # モデルは読めても、索引のベクトルを読むとき・質問を計算するとき・点を並べるときに、PC のメモリが足りなくなることが
-        # ある。1 度だけ、keyword で答え直す(4 回目は、そのための分)。覚えておかないので、メモリが空けば、次の検索から戻る
+        # ある。1 度だけ、keyword で答え直す(4 回目は、そのための分)。それも足りなければ、MemoryError。覚えておかないので、
+        # どちらも、メモリが空けば、次の検索から戻る
         no_memory = ""
         for attempt in range(4):
             try:

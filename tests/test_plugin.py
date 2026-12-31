@@ -221,12 +221,17 @@ const event = (type, timestamp, data = {}) => fake.events.push({ type, timestamp
 const hookRan = (time) => event("hook.start", time, { hookType: "sessionStart" });
 const state = (data) => writeFileSync(join(ws, ".cf", "auto-index.json"), JSON.stringify(data));
 const updateDied = (time) => state({ state: "running", pid: Number(pid), started: time });   // 始まって、すぐに消えた更新
-const own = scene === "restarted" || scene === "again";      // 読み直された拡張が、自分で更新を始める
+const twice = scene === "together" || scene === "apart";     // hook の更新が書き直した後に、拡張の更新が、変わりなしで済む
+const own = twice || scene === "restarted" || scene === "again";      // 拡張が、自分で更新を始める
 globalThis.fake = { reads: 0, said: [], events: [] };
 event("session.start", at(7200), { context: { cwd: ws } });
 if (scene === "again") {                                     // すぐ前の更新の結果が残っている
   hookRan(at(20));
   state({ state: "done", pid: 1, started: at(20), seconds: 1, result: "failed", message: "前の回の失敗" });
+} else if (twice) {                                          // together の hook は、拡張とほぼ同時に動いた
+  const time = at(scene === "together" ? 1 : 20);
+  hookRan(time);
+  state({ state: "done", pid: 1, started: time, seconds: 1, result: "updated", message: "書き直した" });
 } else if (scene !== "now") {
   hookRan(at(3600));
   updateDied(at(3600));
@@ -246,7 +251,9 @@ if (scene === "reloaded") {
 } else {
   const time = at(0), read = fake.reads;
   polls = 0;
-  updateDied(time);
+  if (twice)
+    state({ state: "done", pid: 2, started: time, seconds: 0, result: "skipped", message: "変わったファイルはありません" });
+  else updateDied(time);
   if (scene === "late") await until(() => fake.reads > read);      // hook の出来事が、更新の様子より後に届く
   if (!own) hookRan(time);
   await until(() => fake.said.length > 0);
@@ -260,7 +267,8 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     """途中で消えた自動の更新を、1 時間前の記録のまま、拡張が読み直されるたびに知らせない。再開して、依頼を送らずに置いた
     セッションでは、出来事(読むたびに、履歴の全部が届く)を読み続けず、更新が始まれば、次の見回りで気づく。hook の
     出来事が遅れて届いたときは、30 秒おきの読み直しで気づく。読み直された拡張が自分で始めた更新は、前の hook の時刻や、
-    すぐ前の更新の結果が残っていても追う(本物の extension.mjs を、偽の SDK で動かす)。"""
+    すぐ前の更新の結果が残っていても追う。始めた更新が変わりなしで済んだときは、そのことを知らせるが、ほぼ同時に動いた
+    hook の更新が、もう書き直していたら、そちらの結果を知らせる(本物の extension.mjs を、偽の SDK で動かす)。"""
     from test_auto_index import dead_pid
     plugin, name = tmp_path / "plugin", "com.github.copilot/extensions/context-foundation"
     shutil.copytree(REPO / name, plugin / name)
@@ -273,15 +281,15 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
     (sdk / "extension.mjs").write_text(FAKE_SDK, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CF_", "COPILOT_")) and k.upper() != "PATH"}
     out = {}
-    for scene in ("reloaded", "now", "resumed", "late", "restarted", "again"):
+    for scene in ("reloaded", "now", "resumed", "late", "restarted", "again", "together", "apart"):
         ws = tmp_path / scene
         (ws / ".cf").mkdir(parents=True)
         (ws / ".cf" / "index.db").write_bytes(b"")
         (ws / ".cf" / "auto-index.log").write_text("memory allocation of 340 bytes failed\n", encoding="utf-8")
-        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)。終わりの 2 つは、始めたと
+        # PATH を空にして、拡張が自分では更新を始められないようにする(python を見つけられない)。終わりの 4 つは、始めたと
         # 答える入口を置く
         path = str(ws)
-        if scene in ("restarted", "again"):
+        if scene in ("restarted", "again", "together", "apart"):
             path = str(Path(sys.executable).parent)
             (plugin / "ctxf.py").write_text("import json; print(json.dumps({'started': 1}))\n", encoding="utf-8")
         r = run_node("--input-type=module", "-e", DRIVE, (plugin / name / "extension.mjs").as_uri(), str(ws),
@@ -293,6 +301,10 @@ def test_the_extension_tells_an_update_that_died_only_in_the_session_it_belongs_
         (said,) = out[scene]["said"]
         assert said.startswith("[warning] ") and "自動の更新が、PC のメモリが足りず、終わる前に止まりました" in said
         assert out[scene]["waited"] <= polls, out
+    (said,) = out["together"]["said"]
+    assert "索引の自動の更新が終わりました(1 秒)。書き直した。" in said and "変わったファイルはありません" not in said, said
+    (said,) = out["apart"]["said"]
+    assert "索引は最新です" in said and "変わったファイルはありません" in said and "書き直した" not in said, said
     # 作業フォルダが分かるまでに 1 回、前の様子に気づいて 1 回、あとは 30 秒おき
     idle = out["resumed"]
     assert idle["polls"] > 10 and idle["early"] == 0 and 0 < idle["reads"] <= 2 + idle["seconds"] // 30, out

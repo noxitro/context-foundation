@@ -102,7 +102,7 @@ def run_retrieval(cases: dict[str, dict], searcher, methods: list[str], run_id: 
         resp = searcher.search(question, mode=m, **kw)
         for note in resp.notes:
             if NO_MEMORY in note:
-                raise MemoryError(note)
+                raise MemoryError(note.removesuffix(" Fell back to keyword."))
         return resp
 
     rows: list[dict] = []

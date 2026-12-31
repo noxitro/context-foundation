@@ -32,9 +32,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   commandHandler, commandSafe, indexFile, joinOptions, lastCwd, loadSdk, makeNotifier, NO_SESSION_FOLDER_TEXT,
-  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_EVENTS_MS, AUTO_POLL_MS, AUTO_WAIT_MS,
-  autoAnchor, autoIndexDir, autoIndexStep, autoStarted, browserCommand, canOpenCanvas, canvasDeclineText,
-  canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
+  pluginRoot, searchTarget, sessionFolder, stablePathKey, workspaceOf, AUTO_EVENTS_MS, AUTO_FRESH_MS, AUTO_POLL_MS,
+  AUTO_WAIT_MS, autoAnchor, autoIndexDir, autoIndexStep, autoStarted, autoStartedAt, browserCommand, canOpenCanvas,
+  canvasDeclineText, canvasOptions, FIND_COMMAND, joinWithCanvas, killTreeCommand, SEARCH_CANVAS_ID, SEARCH_READY_MS,
   searchCanvasDeclaration, searchFailureMessage, searchOpenedText, settingsCanvasDeclaration,
   settingsCanvasDeclineText, searchUrl, uiArgs, uiServerPool, childEnv, findOnPath, hideToken, neutralCwd,
   pythonMissingMessage, noArgsText, readAutoIndex
@@ -300,7 +300,8 @@ async function watchAutoIndex() {
   const born = Date.now();
   let cf = "";
   let anchor = null;      // 待ちの起点: 拡張が更新を始めた時刻か、hook が動いた時刻(lib.mjs の autoAnchor)
-  let old = "";           // 拡張が更新を始める前からある様子。始めた更新が書き直すまでは、前の回のものなので、見ない
+  let old = null;         // 拡張が更新を始める前からある様子。始めた更新が書き直すまでは、前の回のものなので、見ない
+  let twin = false;       // old が、拡張とほぼ同時に動いた hook の更新のもの(copilot -p など)
   let readAt = 0;         // 出来事を読んだ時刻と、そのときの auto-index.json の更新時刻
   let readMtime = 0;
   let prev = {};
@@ -325,16 +326,21 @@ async function watchAutoIndex() {
         cf = autoIndexDir(cwd);
         if (!cf) return;               // 索引が無い作業フォルダでは、hook も何も始めない
         const t0 = Date.now();
-        const before = autoRun(readAutoIndex(cf).st);
+        const before = readAutoIndex(cf).st;
         sessionDir = cwd;                // python を探すとき、作業フォルダの下のものを使わない(コマンドより先に動く)
         const r = await runText([ctxfPath(), "auto-index-start", cwd]);
         // 始めたなら、その時刻から待ち、始める前の様子は見ない。拡張だけが読み直されると、hook の時刻と、前の回の結果が残って
         // いる。それを使うと、始めた更新が現れる前に見回りをやめたり、前の回の結果を、いまのこととして出したりする
-        if (!r.error && autoStarted(r.out)) [anchor, old] = [t0, before];
+        if (!r.error && autoStarted(r.out)) {
+          twin = Math.min(anchor, autoStartedAt(before?.started)) >= born - AUTO_FRESH_MS;      // どちらかが無ければ null(0 と数える)
+          [anchor, old] = [t0, before];
+        }
       }
     }
     const auto = readAutoIndex(cf);
-    if (old && autoRun(auto.st) === old) auto.st = null;
+    if (old && autoRun(auto.st) === autoRun(old)) [old, auto.st] = [auto.st, null];
+    // 始めた更新は変わりなしで済んだが、その直前に hook の更新が書き直していた。知らせるのは、書き直したほう
+    else if (twin && auto.st?.result === "skipped" && old.result === "updated") auto.st = old;
     const r = autoIndexStep(prev, { ...auto, now, since: anchor ?? Infinity, born, alive: pidAlive });
     for (const n of r.notes) await say(n.text, n.level || undefined).catch(() => { });
     prev = r.state;

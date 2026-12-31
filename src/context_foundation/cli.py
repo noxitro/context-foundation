@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, command_hint
-from .config import MODES, ConfigError, find_config, load_config
+from .config import MODES, NO_MEMORY_AGENT, NO_MEMORY_HUMAN, ConfigError, find_config, load_config
 
 EXIT_USAGE, EXIT_NO_INDEX = 2, 3
 # index: 埋め込みの計算が途中で誤りになったか、メモリが足りなくて止まった(計算した分は残してあり、もう一度流すと
@@ -527,6 +527,9 @@ def cmd_search(args) -> int:
     except ValueError as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
+    except MemoryError:
+        sys.stderr.write((NO_MEMORY_AGENT if fmt == "agent" else NO_MEMORY_HUMAN) + "\n")
+        return 1
     if fmt == "json":
         sys.stdout.write(to_json(resp))
     elif fmt == "human":

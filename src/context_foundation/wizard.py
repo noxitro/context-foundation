@@ -16,8 +16,8 @@ import time
 from pathlib import Path
 
 from . import command_hint
-from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, ConfigError, linked_sources,
-                     load_config, new_config, source_root)
+from .config import (CONFIG_DIR_NAME, CONFIG_FILE_NAME, INDEX_FILE_NAME, MODES, NO_MEMORY_HUMAN, ConfigError,
+                     linked_sources, load_config, new_config, source_root)
 
 
 def _state_file() -> Path:
@@ -316,6 +316,8 @@ def wizard_search() -> int:
             sys.stdout.write(to_human(searcher.search(q, mode=mode)))
         except (IndexError_, ValueError) as e:
             print(e)
+        except MemoryError:
+            print(NO_MEMORY_HUMAN)
     return 0
 
 

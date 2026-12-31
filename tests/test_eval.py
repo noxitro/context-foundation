@@ -6,7 +6,8 @@ from argparse import Namespace
 
 import pytest
 
-from context_foundation.embed import HashEmbedder
+import context_foundation.search as search_module
+from context_foundation.embed import HashEmbedder, ModelNeedsMemory
 from context_foundation.evalkit.data import check_cases, check_results, load_cases, read_jsonl
 from context_foundation.evalkit.metrics import acceptable, aggregate, percentile, score_result
 from context_foundation.evalkit.runner import main as eval_main
@@ -314,9 +315,10 @@ def test_eval_marks_the_methods_chosen_before_the_run(indexed_workspace, tmp_pat
     assert "| hybrid | fixture-run | ○ |" in (out / "summary.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("room", [0, 7])
+@pytest.mark.parametrize("room", [None, 0, 7])
 def test_eval_stops_when_memory_runs_out(indexed_workspace, tmp_path, monkeypatch, capsys, room):
-    """メモリが足りないと、検索は keyword で答える。その結果を、ほかの手法の成績に混ぜない(空打ちでも、途中の質問でも)。"""
+    """メモリが足りないと、検索は keyword で答える。その結果を、ほかの手法の成績に混ぜない(モデルを読めないとき(None)でも、
+    空打ちでも、途中の質問でも)。"""
     real, asked = HashEmbedder.embed_query, []
 
     def embed_query(self, text):
@@ -325,11 +327,17 @@ def test_eval_stops_when_memory_runs_out(indexed_workspace, tmp_path, monkeypatc
             raise MemoryError("Unable to allocate 9 GiB")
         return real(self, text)
     monkeypatch.setattr(HashEmbedder, "embed_query", embed_query)
+    if room is None:
+        def make_embedder(cfg):
+            asked.append("モデル")
+            raise ModelNeedsMemory("PC のメモリが足りません(MemoryError: Unable to allocate 9 GiB)")
+        monkeypatch.setattr(search_module, "make_embedder", make_embedder)
     out = tmp_path / "eval"
     assert eval_main(eval_args(indexed_workspace, out)) == 1
     err = capsys.readouterr().err
     assert "PC のメモリが足りないので、評価を止めました" in err and "Unable to allocate 9 GiB" in err
-    assert len(asked) == room + 1 and list(out.iterdir()) == []
+    assert "keyword" not in err.split("評価を止めました")[1]               # 止めたので、「keyword で答えた」とは書かない
+    assert len(asked) == (room or 0) + 1 and list(out.iterdir()) == []
 
 
 def test_eval_rejects_invalid_cases(indexed_workspace, tmp_path, capsys):
