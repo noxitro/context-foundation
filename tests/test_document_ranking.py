@@ -63,7 +63,7 @@ def test_long_page_does_not_fill_the_top(tmp_path):
 def test_code_index_keeps_rank_fusion_and_document_source_uses_scores(indexed_workspace):
     s = Searcher.from_config(load_config(indexed_workspace / ".cf" / "config.toml"))
     q = "a worker takes a job from the queue of another worker"
-    assert s._document_query(q, None) == (False, True)               # コードが主: 前のまま
+    assert s._document_query(q, None) == (False, True, False)             # コードが主: 前のまま
     assert s._document_query(q, ["docs"])[0] is True                 # 文書の source だけを探すとき
     assert s.search(q, source_ids=["docs"]).timings["keyword_weight"] == pytest.approx(0.3)
     assert s.search(q).timings["keyword_weight"] > 0.5

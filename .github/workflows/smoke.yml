@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cf-home/models
-          key: cf-model-${{ runner.os }}-${{ hashFiles('src/context_foundation/embed.py') }}
+          key: cf-model-${{ runner.os }}-${{ hashFiles('src/context_foundation/embed.py', 'src/context_foundation/rerank.py') }}
 
       - name: Run the smoke test
         run: python .github/scripts/plugin_smoke.py
@@ -77,5 +77,6 @@ jobs:
         shell: bash
         run: |
           python -m pip install -e ".[dev]"
+          python -m context_foundation.cli model download --reranker
           python -m pytest -m model -rs | tee "$RUNNER_TEMP/model-tests.txt"
           ! grep -q SKIPPED "$RUNNER_TEMP/model-tests.txt"

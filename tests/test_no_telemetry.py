@@ -85,7 +85,7 @@ def test_loading_onnxruntime_starts_no_sender(tmp_path):
 
 @pytest.mark.parametrize(("repo", "endpoint", "token"), [
     ("intfloat/multilingual-e5-small", "", False), ("intfloat/multilingual-e5-small", "https://mirror.example", None),
-    ("some-org/some-model", "", None)])
+    ("hotchpotch/japanese-reranker-xsmall-v2", "", False), ("some-org/some-model", "", None)])
 def test_a_public_model_is_fetched_without_the_saved_token(tmp_path, monkeypatch, repo, endpoint, token):
     import huggingface_hub
     seen = []
