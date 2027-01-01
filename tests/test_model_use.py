@@ -63,13 +63,27 @@ def loads(monkeypatch):
     return loaded
 
 
+def mark_sparse(f) -> None:
+    """書いていない所が、ディスクを使わないようにする。Linux では、はじめからそうなる。Windows では、印が要る(付けられない
+    ドライブでは、何も起きず、大きさの分だけ使う)。"""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        fsctl_set_sparse = 0x900C4
+        ctypes.windll.kernel32.DeviceIoControl(wintypes.HANDLE(msvcrt.get_osfhandle(f.fileno())), fsctl_set_sparse,
+                                               None, 0, None, 0, ctypes.byref(wintypes.DWORD()), None)
+
+
 def put_model(folder: Path, onnx_name: str = "onnx/model.onnx", model: str = DEFAULT_MODEL) -> Path:
     """偽のモデルのファイル。大きさは、控えてある値に合わせる(中身は読まない。sparse なファイルにする)。"""
     files = embed.MODEL_PRESETS[model].files
     for name, rel in ((onnx_name, embed.MODEL_PRESETS[model].onnx_file), ("tokenizer.json", "tokenizer.json")):
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         with open(folder / name, "wb") as f:
-            f.truncate(files.get(name, files.get(rel, (4, "")))[0])
+            mark_sparse(f)
+            f.seek(files.get(name, files.get(rel, (4, "")))[0] - 1)
+            f.write(b"\0")                    # truncate は、Windows では、その大きさまで 0 を書き込む(全テストで 12 GB)
     return folder
 
 
