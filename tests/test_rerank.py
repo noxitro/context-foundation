@@ -86,7 +86,7 @@ def test_keeps_the_original_order_when_it_cannot_rerank_and_recovers(tmp_path, m
         assert paths(resp) == want and any("rerank was skipped" in n for n in resp.notes)
     monkeypatch.setattr(search, "make_reranker", lambda cfg: Fake())
     assert "rerank_ms" in s.search(Q).timings               # 取得した後・メモリが空いた後は、次の検索から
-    for error in (MemoryError("bad allocation"), EmbedRunError("failed")):
+    for error in (MemoryError("bad allocation"), EmbedRunError("failed"), TypeError("x")):
         monkeypatch.setattr(Fake, "scores", lambda self, q, t, e=error: (_ for _ in ()).throw(e))
         resp = s.search(Q, top_k=12)
         assert paths(resp) == want and resp.mode == "hybrid" and any("rerank was skipped" in n for n in resp.notes)

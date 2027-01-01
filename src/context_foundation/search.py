@@ -330,6 +330,9 @@ class Searcher:
         except (ModelUnavailable, EmbedRunError) as e:
             notes.append(f"{RERANK_SKIPPED}: {(str(e).splitlines() or [''])[0]}. Results keep the original order.")
             return passages
+        except Exception as e:       # 並べ直しは足すだけのもの。思わぬ誤りでも、検索は止めない
+            notes.append(f"{RERANK_SKIPPED}: unexpected {type(e).__name__}. Results keep the original order.")
+            return passages
         timings["rerank_ms"] = round((time.perf_counter() - t) * 1000, 1)
         if not np.isfinite(scores).all():
             notes.append(f"{RERANK_SKIPPED}: the model returned invalid scores. Results keep the original order.")

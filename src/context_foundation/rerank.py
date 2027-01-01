@@ -45,7 +45,8 @@ class OnnxReranker(OnnxEmbedder):
         return len(item[1])
 
     def _encode(self, item):
-        return self.tok.encode(*item)
+        # tokenizers 1.0 は組を 1 つの引数で、0.x は 2 つの引数で受け取る(load_tokenizer が返すものが違う)
+        return self.tok.encode(*item) if hasattr(self.tok, "enable_truncation") else self.tok.encode(item)
 
     def _output(self, out: np.ndarray, mask: np.ndarray) -> np.ndarray:
         return out.reshape(len(mask), -1)[:, :1].astype(np.float32)
