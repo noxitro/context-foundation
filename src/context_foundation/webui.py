@@ -171,6 +171,7 @@ GET /api/search?q=<質問>&mode=<hybrid|keyword|semantic>&top_k=<N>&source=<id>(
                                              埋め込みが使えず keyword に切り替えたとき(loading は、少し待って
                                              検索し直せば意味検索も使える。memory は、この検索の途中で PC のメモリが
                                              足りなくなったとき。空けば、次の検索から戻る)
+    "rerank_skipped": null | "unavailable" | "memory",   [search] rerank = true なのに、並べ直せなかったとき
     "passages": [{
         "rank": 1, "source": "engine", "source_id": "engine", "path": "Render/BufferPool.cpp",
         "start_line": 10, "end_line": 42, "kind": "function", "part": null,
@@ -614,7 +615,7 @@ class UiState:
         return tuple(out)
 
     def refresh_config(self) -> bool:
-        """検索するフォルダの設定が替わっていたら(この画面やターミナルで、フォルダを変えた)、読み直す。
+        """検索するフォルダか、検索の設定([search])が替わっていたら(この画面やターミナルで変えた)、読み直す。
         読み直したら True。設定や索引のファイルが替わったときだけ、中を見る。"""
         if self.cfg is None:
             return False
@@ -626,7 +627,7 @@ class UiState:
             fresh = load_config(self.cfg.config_path)
         except Exception:               # 書きかけ・壊れた設定。前の設定のまま使う(次の問い合わせで見直す)
             return False
-        key = lambda c: [(s.id, str(s.root)) for s in c.sources]     # noqa: E731
+        key = lambda c: ([(s.id, str(s.root)) for s in c.sources], c.search)     # noqa: E731
         with self.lock:
             self.cfg_stamp = stamp
             if key(fresh) == key(self.cfg):
@@ -758,6 +759,7 @@ class UiState:
             try:
                 s._load_vectors()
                 emb.embed_query("warm up")
+                s._warm_up_reranker()
             except MemoryError:
                 pass    # モデルは読めた。足りない間は、検索のたびに keyword で答え、メモリが空けば戻る(Searcher.search)
         except Exception as e:      # 誤りで裏のスレッドを黙って終わらせない(状態に、わけを残す)
@@ -1355,7 +1357,7 @@ class UiState:
                     "notes": notes, "default_changed": bool(before and after != before)}
 
     def search(self, params: dict[str, list[str]]) -> dict:
-        from .search import NO_MEMORY, UnknownSourceError
+        from .search import NO_MEMORY, RERANK_NO_MEMORY, RERANK_SKIPPED, UnknownSourceError
         self.adopt()
         if self.cfg is None:
             raise ApiError(409, "no_index_yet", "索引がまだありません。設定の表示で作れます")
@@ -1414,6 +1416,8 @@ class UiState:
             p["source_id"] for p in out["passages"])}
         out["embedding"] = embedding
         out["fallback"] = fallback
+        skipped = next((n for n in resp.notes if n.startswith(RERANK_SKIPPED)), None)
+        out["rerank_skipped"] = None if skipped is None else "memory" if RERANK_NO_MEMORY in skipped else "unavailable"
         out["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         return out
 

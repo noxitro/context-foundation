@@ -10,7 +10,7 @@
   ctxf serve                    読み取り専用の MCP サーバー(stdio)
   ctxf ui                       人が使う検索の画面(手元だけの HTTP サーバー。ブラウザーで開く)
   ctxf validate --cases ...     cases.jsonl / results.jsonl の検査
-  ctxf model download           埋め込みモデルを取得する
+  ctxf model download           埋め込みモデルを取得する(--reranker なら、検索結果を並べ直すモデル)
   ctxf model use <フォルダ>     手元に置いた埋め込みモデルを使う(利用者ごとの設定に覚える)
   ctxf copilot register         Copilot CLI・アプリへの登録(unregister で解除)
   ctxf wizard index|search|ui|eval .bat から呼ぶ、対話の形
@@ -622,6 +622,7 @@ def cmd_model(args) -> int:
     from .config import EmbeddingConfig
     from .embed import (MODEL_PRESETS, USE_HINT, ModelUnavailable, download_model, model_files, model_folder,
                         resolve_model)
+    from .rerank import RERANKER, check_files, reranker_spec
 
     path = find_config(getattr(args, "config", None))
     ecfg = load_config(path).embedding if path else EmbeddingConfig()
@@ -630,12 +631,15 @@ def cmd_model(args) -> int:
     if only_use and args.action != "use":
         sys.stderr.write(f"{', '.join(only_use)} は model use にだけ使えます\n")
         return EXIT_USAGE
+    if args.reranker and (args.model or args.action in ("use", "forget")):
+        sys.stderr.write("--reranker は model download と model info にだけ使えます(--model とは一緒に使えません)\n")
+        return EXIT_USAGE
     if args.action in ("use", "forget"):
         return _model_folder_command(args, ecfg, path)
     if args.model:
         ecfg.model = args.model
     try:
-        spec = resolve_model(ecfg)
+        spec = reranker_spec(ecfg) if args.reranker else resolve_model(ecfg)
     except ModelUnavailable as e:
         sys.stderr.write(f"{e}\n")
         return EXIT_USAGE
@@ -650,18 +654,32 @@ def cmd_model(args) -> int:
             sys.stderr.write(f"{e}\n")
             return EXIT_USAGE
         print(f"モデルを置きました: {folder}")
+        if args.reranker:
+            print("使うには、設定の [search] に rerank = true を書きます(設定を索引に持たせているなら、"
+                  f"`{command_hint('index --reconfigure --set search.rerank=true')}`)")
         return 0
-    preset = MODEL_PRESETS.get(spec.name)
+    preset = RERANKER if args.reranker else MODEL_PRESETS.get(spec.name)
     print(f"モデル: {spec.name}(版 {spec.revision[:12]}、ライセンス {spec.license or '不明'})")
     if preset:
         size = sum(preset.files[n][0] for n in (spec.onnx_file, spec.tokenizer_file) if n in preset.files)
-        print(f"  大きさ: 約 {size / 1e6:.0f} MB  次元: {preset.dim}  {preset.note}")
+        print(f"  大きさ: 約 {size / 1e6:.0f} MB" + ("" if args.reranker else f"  次元: {preset.dim}") + f"  {preset.note}")
     origin = {"config": "(設定の [embedding] model_dir)", "user": "(`model use` で指定したフォルダ)"}
     print(f"  置き場: {model_folder(spec)}{origin.get(spec.model_dir_source, '')}")
     try:
         model_files(spec)
+        if args.reranker:
+            try:
+                check_files(spec)
+            except ModelUnavailable:
+                print("  状態: ファイルはありますが、配布元のものと違うので使いません。置き場のファイルを消して、"
+                      f"`{command_hint('model download --reranker')}` で取り直してください")
+                return 0
         print("  状態: 手元にあります")
     except ModelUnavailable:
+        if args.reranker:
+            print(f"  状態: まだありません(`{command_hint('model download --reranker')}` で取得。手元にあれば、"
+                  f"{spec.onnx_file} と {spec.tokenizer_file} を上の置き場に置く)")
+            return 0
         print(f"  状態: まだありません(`{command_hint('model download')}` で取得。手元にあれば "
               f"`{command_hint(USE_HINT)}`)")
     return 0
@@ -1020,6 +1038,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="download: 取得する / info: 確かめる / use <フォルダ>: 手元に置いたモデルを使う / forget: use を外す")
     p.add_argument("folder", nargs="?", help="use: モデルのフォルダ(ONNX と tokenizer.json が入ったもの)")
     p.add_argument("--model", help="モデルの名前(省くと設定か既定のもの)")
+    p.add_argument("--reranker", action="store_true", help="download・info: 検索結果を並べ直すモデル([search] rerank で使う)")
     p.add_argument("--no-check", action="store_true", help="use: モデルを読み込んで確かめるのを省く")
     p.add_argument("--onnx-file", help="use: 既定と違う名前の ONNX(フォルダからの相対パス。量子化したものなど)")
     p.add_argument("--yes", action="store_true", help="use: 確かめて気になる点があっても覚える")

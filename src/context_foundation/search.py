@@ -1,7 +1,8 @@
 """検索: keyword(BM25)、semantic(手元の埋め込みの総当たり)、hybrid(2 つをまとめる。コードは順位で、文書は点で)。
 
 検索だけをする(回答は作らない)。返すのは、順位つきの passage(場所・スコープ・シグネチャ・本文)。
-reranker は後段に差し込める(Python から Searcher(reranker=関数) で渡したときだけ。設定ファイルからは読まない)。
+`[search] rerank = true` なら、文書が主の範囲の hybrid の上位を、手元のモデルで並べ直す(rerank.py)。
+別の reranker は、Python から Searcher(reranker=関数) で渡したときだけ使う(設定ファイルからは読まない)。
 """
 from __future__ import annotations
 
@@ -16,10 +17,11 @@ import numpy as np
 
 from . import command_hint
 from .config import MODES, Config, ConfigError, EmbeddingConfig, SearchConfig
-from .embed import Embedder, ModelNeedsMemory, ModelUnavailable, make_embedder
+from .embed import EmbedRunError, Embedder, ModelNeedsMemory, ModelUnavailable, make_embedder
 from .glossary import Glossary, GlossaryError, resolve_workspace_file
 from .indexer import query_signature, signature_diff
 from .ingest import DOCUMENT_EXT, IngestStats, _long_path, iter_source_files
+from .rerank import CANDIDATES, RERANKER, OnnxReranker, make_reranker, rerank_order
 from .store import IndexError_, IndexMissing, fetch_passages, load_vectors, open_readonly, read_meta
 from .textproc import MAX_QUERY_TOKENS, fts_query, query_tokens, query_tokens_cut
 
@@ -84,6 +86,9 @@ SAME_LANGUAGE_COVERAGE = 0.5
 SCORE_CANDIDATES = 100
 # メモリが足りずに keyword で答えたときの、note のわけの頭(画面のサーバーと eval も、これで見分ける)
 NO_MEMORY = "this PC has too little free memory"
+# 並べ直せずに元の順位で返したときの、note の頭(eval も、これで見分ける)
+RERANK_SKIPPED = "rerank was skipped"
+RERANK_NO_MEMORY = "not enough free memory right now"
 
 
 def fuse_scores(kw: list[tuple[int, float]], sem: list[tuple[int, float]], scores: np.ndarray,
@@ -203,6 +208,7 @@ class Searcher:
         self._unembedded: np.ndarray | None = None     # 埋め込みの無い passage(行がすべて 0)の位置。無ければ None
         self._reranker = reranker
         self._rerank_candidates = rerank_candidates
+        self._rerank_model: OnnxReranker | None = None     # [search] rerank のモデル(使うときに読み込む)
         self._source_roots = {k: str(v) for k, v in (source_roots or {}).items()}
         self._workspace = str(workspace) if workspace else None
         self._glossary = glossary
@@ -295,7 +301,50 @@ class Searcher:
             return False
         self._load_vectors()
         emb.embed_query("warm up")       # 最初の計算でだけ起きる用意も、済ませておく
+        self._warm_up_reranker()
         return True
+
+    def _warm_up_reranker(self) -> None:
+        """並べ直しを使う設定で、文書が主の索引なら、そのモデルも読み込んでおく。読めなければ、検索のときに知らせる。"""
+        if not self.search_cfg.rerank or self._reranker:
+            return
+        with closing(open_readonly(self.index_path)) as db:
+            if not self._mostly_documents(db, None):
+                return
+        self._rerank("warm up", [{"text": "warm up"}], {}, [])
+
+    def _rerank(self, query: str, passages: list[dict], timings: dict, notes: list[str]) -> list[dict]:
+        """上位の CANDIDATES 件を、[search] rerank のモデルで並べ直す。できなければ、わけを notes に書いて、元の順のまま
+        返す(覚えておかない。取得した後と、メモリが空いた後は、次の検索から並べ直す)。"""
+        head = passages[:CANDIDATES]
+        t = time.perf_counter()
+        try:
+            if self._rerank_model is None:
+                self._rerank_model = make_reranker(self.embedding_cfg)
+                timings["load_ms"] = round(timings.get("load_ms", 0.0) + (time.perf_counter() - t) * 1000, 1)
+                t = time.perf_counter()
+            scores = self._rerank_model.scores(query, [p["text"] for p in head])
+        except (ModelNeedsMemory, MemoryError):
+            notes.append(f"{RERANK_SKIPPED}: {RERANK_NO_MEMORY}. Results keep the original order.")
+            return passages
+        except (ModelUnavailable, EmbedRunError) as e:
+            notes.append(f"{RERANK_SKIPPED}: {(str(e).splitlines() or [''])[0]}. Results keep the original order.")
+            return passages
+        timings["rerank_ms"] = round((time.perf_counter() - t) * 1000, 1)
+        if not np.isfinite(scores).all():
+            notes.append(f"{RERANK_SKIPPED}: the model returned invalid scores. Results keep the original order.")
+            return passages
+        for p, s in zip(head, scores):
+            p["rerank_score"] = round(float(s), 4)
+        return [head[i] for i in rerank_order(scores)] + passages[CANDIDATES:]
+
+    def reranker_name(self, mode: str) -> str | None:
+        """mode で索引の全部を探すときに、[search] rerank で使うモデルの名前(使わないなら None)。評価の記録に残す。"""
+        if not self.search_cfg.rerank or mode != "hybrid":
+            return None
+        self._refresh()
+        with closing(open_readonly(self.index_path)) as db:
+            return RERANKER.repo if self._mostly_documents(db, None) else None
 
     def _mostly_documents(self, db, sources: list[str] | None) -> bool:
         """探す範囲(sources。None なら索引の全部)の passage の半分より多くが、文書(Markdown・テキストなど)か。"""
@@ -309,14 +358,14 @@ class Searcher:
         picked = [v for sid, v in self._documents.items() if not sources or sid in sources]
         return sum(d for d, _ in picked) > DOCUMENT_SHARE * sum(n for _, n in picked)
 
-    def _document_query(self, query: str, sources: list[str] | None) -> tuple[bool, bool]:
-        """(点でまとめるか, 既定の対応表を当てるか)。文書が主の範囲で、質問の語のほとんどが索引にあるなら、文書は
+    def _document_query(self, query: str, sources: list[str] | None) -> tuple[bool, bool, bool]:
+        """(点でまとめるか, 既定の対応表を当てるか, 文書が主の範囲か)。文書が主の範囲で、質問の語のほとんどが索引にあるなら、文書は
         質問と同じ言語なので、日本語 → 英語の既定の対応表は当てない(関係の無い英語の語が混ざり、順位が下がる)。"""
         with closing(open_readonly(self.index_path)) as db:
             documents = self._mostly_documents(db, sources)
             same = documents and keyword_coverage(db, query_tokens(query)) > SAME_LANGUAGE_COVERAGE
         fusion = self.search_cfg.fusion
-        return fusion == "score" or (fusion == "auto" and documents), not same
+        return fusion == "score" or (fusion == "auto" and documents), not same, documents
 
     def index_info(self) -> dict:
         m = self.meta()
@@ -417,7 +466,7 @@ class Searcher:
             raise UnknownSourceError(unknown, known)
 
         # 用語の対応表で、質問に語を足す(日本語だけの質問で、英語のコードと文書を引くため)
-        by_score, use_builtin = self._document_query(query, sources or None)
+        by_score, use_builtin, documents = self._document_query(query, sources or None)
         added = self._glossary.expand(query, builtin=use_builtin) if self._glossary else []
         q = query + " " + " ".join(added) if added else query
         if added:
@@ -465,6 +514,7 @@ class Searcher:
                 notes.append(f"mode {requested} is unavailable: {reason}. Fell back to keyword.")
 
         by_score = by_score and effective == "hybrid"
+        rerank = c.rerank and documents and effective == "hybrid" and not self._reranker
         n_cand = max(c.candidates, top_k, SCORE_CANDIDATES if by_score else 0)
         kw: list[tuple[int, float]] = []
         sem: list[tuple[int, float]] = []
@@ -508,7 +558,8 @@ class Searcher:
                 ranked = rrf([[cid for cid, _ in kw], [cid for cid, _ in sem]], c.rrf_k, [w_kw, 1.0])
 
             t = time.perf_counter()
-            keep = ranked[:max(top_k, self._rerank_candidates) if self._reranker else top_k]
+            more = self._rerank_candidates if self._reranker else CANDIDATES if rerank else 0
+            keep = ranked[:max(top_k, more)]
             found = fetch_passages(db, [cid for cid, _ in keep])
             passages = []
             for cid, score in keep:
@@ -520,13 +571,21 @@ class Searcher:
                 passages.append(p)
             if self._reranker and passages:
                 passages = list(self._reranker(query, passages))[:top_k]
+            timings["fetch_ms"] = round((time.perf_counter() - t) * 1000, 1)
+            if rerank and passages:
+                passages = self._rerank(query, passages, timings, notes)
+                if by_score:         # 並べ直すと、同じファイルの passage がまた上位に続くことがある
+                    by_id = {p["chunk_id"]: p for p in passages}
+                    passages = [by_id[cid] for cid, _ in limit_per_file(db, [(cid, 0.0) for cid in by_id], c.per_file)]
+                passages = passages[:top_k]
+            t = time.perf_counter()
             if meta.get("snapshot") is True and any(_outside_root(p["path"]) for p in passages):
                 raise IndexError_("Snapshot index contains a path outside its source root; refusing to return it.")
             if check_stale and passages and meta.get("snapshot") is not True:
                 self._mark_stale(db, passages, meta, notes)
             if self.search_cfg.related > 0 and passages:
                 _add_related(db, passages, self.search_cfg.related)
-            timings["fetch_ms"] = round((time.perf_counter() - t) * 1000, 1)
+            timings["fetch_ms"] = round(timings["fetch_ms"] + (time.perf_counter() - t) * 1000, 1)
 
         for rank, p in enumerate(passages, 1):
             p["rank"] = rank

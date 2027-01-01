@@ -2413,6 +2413,9 @@
         (S.status && S.status.embedding.cause === "memory" ? "fbNoMemory" : "fbUnavailable");
       box.append(note("warn", "info", t(key, { from: modeName(from) })));
     }
+    if (r.rerank_skipped) {
+      box.append(note("warn", "info", t(r.rerank_skipped === "memory" ? "rerankMemory" : "rerankUnavailable")));
+    }
     if (Array.isArray(r.added_terms) && r.added_terms.length) {
       box.append(note("info", "info", t("addedTerms", { terms: r.added_terms.join(", ") })));
     }

@@ -64,7 +64,8 @@ def run_metadata(run_id: str, searcher, methods: list[str], top_k: int, corpus_r
                         "per_file": search_cfg.per_file,
                         "bm25_weights": {"body": search_cfg.weight_body, "symbols": search_cfg.weight_symbols,
                                          "path": search_cfg.weight_path},
-                        "reranker": _callable_name(getattr(searcher, "_reranker", None)),
+                        "reranker": _callable_name(getattr(searcher, "_reranker", None))
+                        or searcher.reranker_name(m),
                         "glossary": glossary_info(searcher)} for m in methods},
         "corpus": {"files": stats["files"], "lines": stats["lines"], "chunks": stats["chunks"],
                    "sources": [{"source_id": s["id"], "files": s["files"], "lines": s["lines"], "chunks": s["chunks"]}
@@ -93,16 +94,23 @@ def run_metadata(run_id: str, searcher, methods: list[str], top_k: int, corpus_r
     }
 
 
+class RerankSkipped(RuntimeError):
+    """[search] rerank = true なのに、並べ直せなかった(並べ直した結果と混ぜない)。"""
+
+
 def run_retrieval(cases: dict[str, dict], searcher, methods: list[str], run_id: str, top_k: int,
                   log=lambda s: None, max_output_bytes: int = 12_000) -> list[dict]:
-    from ..search import NO_MEMORY
+    from ..search import NO_MEMORY, RERANK_SKIPPED
 
     def run(question: str, m: str, **kw):
-        """質問を方法 m で引く。メモリが足りずに keyword で答えたら、MemoryError(m の成績に、keyword の結果を混ぜない)。"""
+        """質問を方法 m で引く。メモリが足りずに keyword で答えたら、MemoryError(m の成績に、keyword の結果を混ぜない)。
+        並べ直す設定なのに並べ直せなければ、RerankSkipped。"""
         resp = searcher.search(question, mode=m, **kw)
         for note in resp.notes:
             if NO_MEMORY in note:
                 raise MemoryError(note.removesuffix(" Fell back to keyword."))
+            if note.startswith(RERANK_SKIPPED):
+                raise RerankSkipped(note)
         return resp
 
     rows: list[dict] = []
@@ -190,6 +198,10 @@ def main(args) -> int:
         except MemoryError as e:
             sys.stderr.write("PC のメモリが足りないので、評価を止めました。ほかのプログラムを閉じてから、もう一度流してください"
                              f"({' '.join(str(e).split()) or 'MemoryError'})\n")
+            return 1
+        except RerankSkipped as e:
+            sys.stderr.write("検索の結果を並べ直せないので、評価を止めました。わけを直すか、設定の [search] rerank を false に"
+                             f"してから、もう一度流してください({e})\n")
             return 1
         runs.append(run_metadata(run_id, searcher, methods, args.top_k, args.corpus_revision, cfg.search,
                                  candidates))

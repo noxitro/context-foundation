@@ -413,7 +413,8 @@ def download_model(spec: ModelSpec, log=print) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     # 既定の候補は、誰でも取得できる公開のモデル。PC に保存された Hugging Face の鍵(利用者が分かる)を付けない。
     # 別の配布元(HF_ENDPOINT のミラー)は、鍵が要ることがあるので、そのまま
-    public = any(p.repo == spec.repo for p in MODEL_PRESETS.values()) and not os.environ.get("HF_ENDPOINT")
+    from .rerank import RERANKER
+    public = any(p.repo == spec.repo for p in (*MODEL_PRESETS.values(), RERANKER)) and not os.environ.get("HF_ENDPOINT")
     for name in (spec.onnx_file, spec.tokenizer_file):
         target = folder / name
         want = spec.files.get(name)
@@ -784,7 +785,7 @@ class OnnxEmbedder(Embedder):
         # (動き始めたところで、計算にメモリを取られることもある)。CPU で計算するときは使わない: 1 つずつ分けても、結果は同じで、
         # 索引づくりは 1〜2% 遅くなるだけ(GPU では、計算が速いので、7% ほど遅くなる)
         if self.provider == CPU_PROVIDER:
-            encs = [self.tok.encode(t) for t in texts]
+            encs = [self._encode(t) for t in texts]
         else:
             encs = self.tok.encode_batch(texts)
         width = max(len(e.ids) for e in encs)
@@ -796,6 +797,12 @@ class OnnxEmbedder(Embedder):
         if self.provider == CPU_PROVIDER or not self._started:
             return self._infer(ids, mask)
         return self._infer_on_gpu(ids, mask)
+
+    def _encode(self, item):
+        return self.tok.encode(item)
+
+    def _length(self, item) -> int:
+        return len(item)
 
     def _say(self, text: str) -> None:
         if self.log:
@@ -875,6 +882,10 @@ class OnnxEmbedder(Embedder):
             raise
         except Exception as e:
             raise self._run_error(e) from e
+        return self._output(out, mask)
+
+    def _output(self, out: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """モデルの出力を、長さ 1 のベクトルにする。"""
         if out.ndim == 3:
             if self.spec.pooling == "cls":
                 vec = out[:, 0, :]
@@ -934,7 +945,7 @@ class OnnxEmbedder(Embedder):
         if not texts:
             return np.zeros((0, self.dim), dtype=np.float32)
         # 長さの近いものを同じ束にして、埋め草を減らす
-        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        order = sorted(range(len(texts)), key=lambda i: self._length(texts[i]))
         out = np.zeros((len(texts), self.dim), dtype=np.float32)
         done = failures = 0
         while done < len(order):

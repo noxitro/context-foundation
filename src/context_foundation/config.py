@@ -102,6 +102,7 @@ class SearchConfig:
     fusion: str = "auto"
     semantic_weight: float = 0.7       # score でまとめるときの、意味検索の点の重み(残りが keyword)
     per_file: int = 2                  # score でまとめるとき、上位に続けて出す、同じファイルの passage の数(0 なら制限なし)
+    rerank: bool = False               # 文書が主の範囲の hybrid で、上位を並べ直すか(モデルは `model download --reranker`)
     weight_body: float = 1.0           # BM25 の列ごとの重み
     weight_symbols: float = 4.0
     weight_path: float = 2.0
@@ -267,8 +268,11 @@ def config_data(cfg: Config) -> dict:
     index["path"] = str(index["path"])
     embedding = {key: value for key, value in asdict(cfg.embedding).items()
                  if value is not None and key != "base_dir"}
+    search = asdict(cfg.search)
+    if not search["rerank"]:          # 使わない索引は、この項目を知らない 0.8 でも読めるようにする
+        del search["rerank"]
     return {"source": sources, "index": index, "chunk": asdict(cfg.chunk),
-            "embedding": embedding, "search": asdict(cfg.search)}
+            "embedding": embedding, "search": search}
 
 
 def new_config(workspace: Path, folders: list[str]) -> Config:
@@ -434,14 +438,14 @@ def _config_from_data(data: dict, path: Path, *, reject_index_links: bool = Fals
 
     t = data.get("search", {})
     _check_keys(t, {"mode", "top_k", "candidates", "rrf_k", "hybrid_weighting", "fusion", "semantic_weight",
-                    "per_file", "weight_body", "weight_symbols",
+                    "per_file", "rerank", "weight_body", "weight_symbols",
                     "weight_path", "glossary", "builtin_glossary", "preload", "max_output_bytes", "related"}, "search")
     cfg.search = SearchConfig(
         mode=_take(t, "mode", str, "hybrid"), top_k=_take(t, "top_k", int, 8),
         candidates=_take(t, "candidates", int, 50), rrf_k=_take(t, "rrf_k", int, 60),
         hybrid_weighting=_take(t, "hybrid_weighting", str, "coverage"),
         fusion=_take(t, "fusion", str, "auto"), semantic_weight=_take(t, "semantic_weight", float, 0.7),
-        per_file=_take(t, "per_file", int, 2),
+        per_file=_take(t, "per_file", int, 2), rerank=_take(t, "rerank", bool, False),
         weight_body=_take(t, "weight_body", float, 1.0), weight_symbols=_take(t, "weight_symbols", float, 4.0),
         weight_path=_take(t, "weight_path", float, 2.0),
         max_output_bytes=_take(t, "max_output_bytes", int, 12_000),

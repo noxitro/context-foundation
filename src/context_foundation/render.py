@@ -231,7 +231,8 @@ def to_human(resp: SearchResponse, max_lines: int = 14) -> str:
             out.append(f"    スコープ: {p['scope']}")
         if p.get("signature"):
             out.append(f"    {p['signature']}")
-        out.append(f"    点: {p['score']}" + (f"({via})" if via else ""))
+        again = f"  並べ直しの点: {p['rerank_score']}" if "rerank_score" in p else ""
+        out.append(f"    点: {p['score']}" + (f"({via})" if via else "") + again)
         lines = p["text"].split("\n")
         for n, line in enumerate(lines[:max_lines]):
             out.append(f"    {p['start_line'] + n:>6}| {line}")

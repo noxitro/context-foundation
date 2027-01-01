@@ -244,6 +244,7 @@ Copilot CLI なら、入れるところから、すべてセッションで打�
 | --- | --- | --- | --- | --- |
 | Python のパッケージ(tree-sitter と C・C++・C# の文法、numpy、onnxruntime、tokenizers、huggingface_hub、jsonschema、pytest と、その依存) | PyPI | 仮想環境で約 190 MB | MIT・BSD・Apache-2.0 など | `setup.bat`・`ctxf.py setup`・検索の画面の「用意を始める」 |
 | 埋め込みモデル `intfloat/multilingual-e5-small`(ONNX と tokenizer) | Hugging Face | 約 490 MB | MIT | 利用者が自分で `model download` を実行したときだけ |
+| 並べ直しのモデル `hotchpotch/japanese-reranker-xsmall-v2`(ONNX と tokenizer。使わなくてもよい) | Hugging Face | 約 44 MB | MIT | 利用者が自分で `model download --reranker` を実行したときだけ |
 
 時間の目安(16 コアの CPU で測ったもの。GPU は使いません):
 
@@ -522,7 +523,7 @@ GitHub Copilot app では、
 | `validate --cases <cases.jsonl>` | 評価データの形式を検査する |
 | `serve` | 読み取り専用の MCP サーバー(stdio) |
 | `ui` | 人が使う検索の画面(下の「検索の画面」)。127.0.0.1 だけの HTTP サーバーを起こし、ブラウザーで開く。`--port`、`--no-open`、`--idle-minutes`(既定 30) |
-| `model download` / `model info` | 埋め込みモデルの取得と確認(取得は、利用者が自分で実行するもの。setup などからは動かさない) |
+| `model download` / `model info` | 埋め込みモデルの取得と確認(取得は、利用者が自分で実行するもの。setup などからは動かさない)。`--reranker` を付けると、検索の結果を並べ直すモデル |
 | `model use <フォルダ>` / `model forget` | 手元に置いた埋め込みモデルのフォルダを、確かめてから利用者ごとの設定に覚える・外す(`--model <名前>` で既定と違うモデル、`--onnx-file <名前>` で別の名前の ONNX、`--no-check` で読み込みの確かめを省く、`--yes` で確かめて気になる点があっても覚える)。終了コード: 0 覚えた、2 覚えられない、4 気になる点があって覚えていない |
 | `copilot register` / `unregister` / `status` | このフォルダを手元の Marketplace としてプラグインを入れる・外す・状態を見る(取得したリポジトリのフォルダからだけ) |
 
@@ -600,6 +601,7 @@ top_k = 8
 # fusion = 'auto'             # hybrid のまとめ方。rank(順位)・score(点)で固定できる
 # semantic_weight = 0.7       # score のときの、意味検索の重み(0〜1。残りが keyword)
 # per_file = 2                # score のとき、同じファイルから先に出す passage の数(0 で制限なし)
+# rerank = true               # 文書の検索で、上位の結果を並べ直す(下の「検索の結果を並べ直す」)
 # preload = false             # MCP サーバーが、起動のときにモデルとベクトルを先に読み込まない
 # related = 8                 # 上位 3 件の passage に添える、同じファイルのほかの名前の数(0 で添えない)
 ```
@@ -685,6 +687,38 @@ top_k = 8
   Python のコードを読み込ませないため)
 - そのほかの項目(分割の大きさ、埋め込みモデルの差し替え、順位の重み)は
   [docs/design.md](docs/design.md) にあります
+
+### 検索の結果を並べ直す
+
+日本語の文書(Markdown・テキストなど)が主の索引では、検索の上位 30 件を、
+質問と本文を一緒に読むモデルで並べ直せます。正解が上位に入りやすくなる
+代わりに、検索 1 回が 0.15〜0.6 秒ほど延び、メモリを約 300 MB 多く使います
+(測った値は [docs/design.md](docs/design.md) の「reranker」)。既定では
+使いません。
+
+1. モデルの入手先とライセンス(`model info --reranker` で出ます)を確かめて、
+   取得します
+
+   ```text
+   python -I "<…>\ctxf.py" model download --reranker
+   ```
+
+2. 設定で使うようにします。設定を索引に持たせているときは、次を実行します。
+   `.cf\config.toml` があるときは、`[search]` に `rerank = true` を書きます
+
+   ```text
+   python -I "<…>\ctxf.py" index --reconfigure --set search.rerank=true
+   ```
+
+3. エージェントから使うときは、新しいセッションを始めます
+
+- モデルは手元の CPU で動き、質問も本文も外へ送りません
+- 並べ直すのは、探す範囲の半分より多くが文書で、`hybrid` で探すときだけ
+  です。コードの検索は変わりません
+- モデルが無いときとメモリが足りないときは、元の順位のまま返し、わけを
+  結果の note(`rerank was skipped: …`)と検索の画面に出します
+- インターネットにつながらない PC では、`model info --reranker` が出す
+  置き場に、`onnx\model_qint8_avx2.onnx` と `tokenizer.json` を置きます
 
 ### 複数のリポジトリを横断して検索する
 
@@ -1018,7 +1052,8 @@ ctxf references dev\cf "<質問>" --format json
   [docs/copilot.md](docs/copilot.md) の「保存されるものと消し方」にあります
 - 埋め込みは、この PC の中で計算します(CPU。索引づくりは、設定によっては
   GPU)。外へつなぐのは、setup(PyPI からパッケージを取得)と、
-  `model download`(Hugging Face からモデルを取得)だけで、どちらも利用者が
+  `model download`(Hugging Face からモデルを取得。`--reranker` も同じ)
+  だけで、どちらも利用者が
   始めたときだけ動きます。文書や質問は送りません
 - 使っている部品(onnxruntime など)が、動作の記録を開発元へ送る機能は、
   この道具から切れるものを切ってあります。この道具が異常終了したときの、
