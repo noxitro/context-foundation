@@ -3113,7 +3113,8 @@
       S.edit = null;
       renderSettings();
       focusAct("fold-edit");
-      document.activeElement.scrollIntoView({ block: "nearest" });   // ボタンは見出しの右。一覧の下まで送っていると、画面の外にある
+      // ボタンは見出しの右。一覧の下まで送っていると画面の外にあるので、見出しから見えるようにする
+      document.activeElement.closest(".act-r")?.scrollIntoView({ block: "nearest" });
     },
     "pick-add": () => addTyped(),
     "setup-start": () => startSetup(),
