@@ -257,6 +257,16 @@ def test_settings_is_one_column_with_folded_details_and_a_way_back(open_page, se
     assert page.errors == []
 
 
+def test_leaving_the_folder_list_shows_the_button_that_gets_the_focus(open_page, server):
+    page = open_page(server, width=900, height=260, hash_="#view=settings")
+    page.locator('#setv [data-act="fold-edit"]').click()
+    page.locator('#setv [data-act="fold-cancel"]').click()     # 一覧の下まで送ってから押す
+    button = page.locator('#setv [data-act="fold-edit"]')
+    expect(button).to_be_focused()
+    expect(button).to_be_in_viewport(ratio=1)
+    assert page.errors == []
+
+
 def test_a_workspace_without_an_index_starts_in_settings_with_one_guide(open_page, corpus_copy):
     ui = start_empty(corpus_copy)
     try:
