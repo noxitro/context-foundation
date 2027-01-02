@@ -1233,6 +1233,44 @@ body.is-dead .mode-why {
   padding-top: 12px;
 }
 
+/* 操作の行。名前と説明が左、ボタンが右 */
+
+.act-r {
+  display: flex;
+  align-items: center;
+  gap: 8px 24px;
+}
+
+.act-t {
+  flex: 1;
+  min-width: 0;
+}
+
+.act-n {
+  font-weight: 600;
+}
+
+.act-r .set-hint {
+  margin-top: 0;
+}
+
+.act-r .set-acts {
+  justify-content: flex-end;
+}
+
+.act-r.is-head {
+  margin-bottom: 4px;
+}
+
+.act-r.is-head .set-lead {
+  margin-bottom: 0;
+}
+
+.led + .set-do > .act-r:first-child {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
 .set-hint {
   margin-top: 6px;
   color: var(--text-3);
@@ -1586,6 +1624,15 @@ body.is-dead .mode-why {
   .led-r {
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
+  }
+
+  .act-r {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .act-r .set-acts {
+    justify-content: flex-start;
   }
 
   .prog {
