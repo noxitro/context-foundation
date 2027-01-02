@@ -265,7 +265,7 @@ def test_leaving_the_folder_list_shows_the_button_that_gets_the_focus(open_page,
     button = page.locator('#setv [data-act="fold-edit"]')
     expect(button).to_be_focused()
     expect(button).to_be_in_viewport(ratio=1)
-    expect(page.locator("#setv .act-r.is-head", has=page.locator('[data-act="fold-edit"]'))).to_be_in_viewport(ratio=1)
+    expect(page.locator("#setv .act-r.is-head", has=page.locator('[data-act="fold-edit"]'))).to_be_in_viewport(ratio=0.97)   # 送る位置は整数に丸まる
     assert page.errors == []
 
 
