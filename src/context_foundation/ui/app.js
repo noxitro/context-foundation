@@ -789,14 +789,34 @@
     return r;
   }
 
-  function section(id, titleKey, leadKey) {
+  // 項の見出しと 1 行の説明。act は、その項の全体を変えるボタン(見出しの右に置く)
+  function section(id, titleKey, leadKey, act) {
     const s = el("section", "set");
     const h = el("h2", "set-h", t(titleKey));
     h.id = "set-h-" + id;
     s.setAttribute("aria-labelledby", h.id);
-    s.append(h);
-    if (leadKey) s.append(el("p", "set-lead", t(leadKey)));
+    const lead = leadKey ? el("p", "set-lead", t(leadKey)) : null;
+    if (!act) {
+      s.append(h);
+      if (lead) s.append(lead);
+      return s;
+    }
+    const head = el("div", "act-r is-head");
+    const text = el("div", "act-t");
+    text.append(h);
+    if (lead) text.append(lead);
+    head.append(text, actsRow(act));
+    s.append(head);
     return s;
+  }
+
+  // 操作の 1 行: 名前と説明を左、ボタンを右に置く(狭い画面では、ボタンを下に移す)
+  function actionRow(titleKey, hint, ...buttons) {
+    const r = el("div", "act-r");
+    const text = el("div", "act-t");
+    text.append(el("p", "act-n", t(titleKey)), hint);
+    r.append(text, actsRow(...buttons));
+    return r;
   }
 
   // 「詳しく」の折りたたみ。開いたかどうかは S.open に覚える(2 秒ごとに描き直しても、閉じない)
@@ -937,7 +957,7 @@
     return b;
   }
 
-  // ボタンの下の 1 行: 送っている間・走っている間は、押せないわけを言う
+  // 操作の行の説明: 送っている間・走っている間は、押せないわけを言う
   function hintLine(idleKey, run) {
     return el("p", "set-hint", t(INDEX_SENDS.includes(S.sending) ? "actSending" : (run ? "actBusy" : idleKey)));
   }
@@ -1002,14 +1022,10 @@
       );
     } else {
       const stale = !!freshNote(S.status);
-      wrap.append(
-        actsRow(
-          actButton("idx-update", "actUpdate", { primary: stale, disabled: off }),
-          actButton("idx-rebuild", "actRebuild", { disabled: off }),
-          run && run.here ? actButton("idx-stop", "actStop", { disabled: !!S.sending }) : null,
-        ),
-        hintLine("actUpdateHint", run),
-      );
+      wrap.append(actionRow("rowIndex", hintLine("actUpdateHint", run),
+        actButton("idx-update", "actUpdate", { primary: stale, disabled: off }),
+        actButton("idx-rebuild", "actRebuild", { disabled: off }),
+        run && run.here ? actButton("idx-stop", "actStop", { disabled: !!S.sending }) : null));
     }
     if (S.actErr) wrap.append(flagLine("err", "error", S.actErr));
     return wrap;
@@ -1327,10 +1343,11 @@
   }
 
   function sourcesSection(d) {
-    const s = section("sources", "setSourcesH", "setSourcesLead");
     const ed = S.edit && S.edit.mode === "folders" ? S.edit : null;
     const run = S.dead ? null : runOf(S.status);
     const off = !!run || !!S.sending || !!S.dead;
+    const s = section("sources", "setSourcesH", "setSourcesLead",
+      ed || (d.index && d.index.snapshot) ? null : actButton("fold-edit", "foldEdit", { disabled: off }));
     if (ed) {
       const body = el("div", "set-do is-first");
       if (ed.plan) {
@@ -1382,11 +1399,6 @@
     }
     table.append(thead, body);
     s.append(table);
-    if (!(d.index && d.index.snapshot)) {
-      const acts = el("div", "set-do");
-      acts.append(actsRow(actButton("fold-edit", "foldEdit", { disabled: off })));
-      s.append(acts);
-    }
     return s;
   }
 
@@ -1575,13 +1587,9 @@
       );
     } else {
       const mine = !!(e.model && e.model.folder_source === "user");
-      wrap.append(
-        actsRow(
-          actButton("model-edit", "modelEdit", { disabled: off }),
-          mine ? actButton("model-forget", "modelForget", { disabled: off }) : null,
-        ),
-        el("p", "set-hint", t(run ? "actBusy" : "modelEditHint")),
-      );
+      wrap.append(actionRow("rowModel", el("p", "set-hint", t(run ? "actBusy" : "modelEditHint")),
+        actButton("model-edit", "modelEdit", { disabled: off }),
+        mine ? actButton("model-forget", "modelForget", { disabled: off }) : null));
     }
     if (S.modelMsg) {
       const ok = el("p", "led-flag");
@@ -1794,10 +1802,8 @@
           actButton("setup-cancel", "actCancel")),
       );
     } else {
-      wrap.append(
-        actsRow(actButton("setup-swap", su.gpu ? "setupToCpu" : "setupToGpu", { disabled: off })),
-        el("p", "set-hint", t(S.sending === "setup" ? "actSending" : (run ? "actBusy" : "setupSwapHint"))),
-      );
+      wrap.append(actionRow("setupCompute", el("p", "set-hint", t(S.sending === "setup" ? "actSending" : (run ? "actBusy" : "setupSwapHint"))),
+        actButton("setup-swap", su.gpu ? "setupToCpu" : "setupToGpu", { disabled: off })));
     }
     if (S.setup.err) wrap.append(flagLine("err", "error", S.setup.err));
     s.append(moreBox("setup", "setMore", rows, wrap));
